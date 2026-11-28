@@ -388,19 +388,22 @@ fn piece(sp: &SubPath, k: usize) -> PathSeg {
 }
 
 /// Where the ray from the origin along `dir` crosses closed `sp` (the farthest crossing), or
-/// `None` when it misses. `reach` is longer than any point of `sp` is from the origin.
+/// `None` when it misses. `reach` is longer than any point of `sp` is from the origin. A hit
+/// just past either end of a segment counts only when no segment holds a hit within its ends,
+/// so a ray beside a corner lands on the side it crosses and not on the corner.
 fn crossing(sp: &SubPath, dir: Vec2, reach: f64) -> Option<Spot> {
     let n = sp.segment_count();
     let ray = Line::new(Point::ZERO, (dir.normalize() * reach).to_point());
-    let mut best: Option<(f64, Spot)> = None;
+    let mut best: Option<(bool, f64, Spot)> = None;
     for k in 0..n {
         for hit in piece(sp, k).intersect_line(ray) {
-            if best.is_none_or(|(far, _)| hit.line_t > far) {
-                best = Some((hit.line_t, (k, hit.segment_t.clamp(0.0, 1.0))));
+            let inside = (0.0..=1.0).contains(&hit.segment_t);
+            if best.is_none_or(|(was_inside, far, _)| (inside, hit.line_t) > (was_inside, far)) {
+                best = Some((inside, hit.line_t, (k, hit.segment_t.clamp(0.0, 1.0))));
             }
         }
     }
-    let (_, (k, t)) = best?;
+    let (_, _, (k, t)) = best?;
     // The end of one segment is the start of the next.
     Some(if t >= 1.0 { ((k + 1) % n, 0.0) } else { (k, t) })
 }
@@ -729,6 +732,15 @@ mod tests {
         assert_eq!(pts.len(), 3, "{pts:?}");
         assert!(pts.iter().zip(want).all(|(a, b)| a.distance(b) < 1e-9), "{pts:?}");
         assert!(p.anchors().all(|(_, _, a)| !a.has_in() && !a.has_out()), "straight sides stay straight");
+    }
+
+    #[test]
+    fn a_thin_slice_beside_a_corner_stays_thin() {
+        // 45° is the corner direction of the 80 × 60 rectangle; the cut runs either side of it.
+        let p = sliced(ShapeKind::Rectangle, 44.999_999_99, 45.000_000_01).path().unwrap();
+        let whole = shape(ShapeKind::Rectangle).path().unwrap().subpaths[0].area().abs();
+        let area = p.subpaths[0].area().abs();
+        assert!(area < whole * 1e-6, "{area} of {whole}");
     }
 
     #[test]
