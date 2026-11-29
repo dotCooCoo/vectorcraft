@@ -496,6 +496,174 @@ fn match_scales_strokes_as_asked() {
     assert!(near(bounds(&s, a), (-5.0, -5.0, 20.0, 20.0)), "{:?}", bounds(&s, a));
 }
 
+/// Running `cmd` with Scale Strokes & Effects on doubles the 2 pt stroke of a 10 pt square, and
+/// replaying its journal entry after the preference is turned off scales the stroke the same way.
+fn replays_the_stroke_scaling_it_ran_with(cmd: &str, p: Value) {
+    let mut s = session();
+    let a = rect(&mut s, 0.0, 0.0, 10.0, 10.0);
+    let b = rect(&mut s, 100.0, 0.0, 20.0, 20.0);
+    select(&mut s, &[a, b]);
+    s.execute("paint.setStroke", &json!({"color": "#000000"})).unwrap();
+    s.execute("stroke.set", &json!({"weight": 2})).unwrap();
+    let weight = |s: &Session| s.doc().unwrap().doc.node(a).unwrap().appearance.stroke_width();
+    s.execute("prefs.set", &json!({"key": "scaleStrokes", "value": true})).unwrap();
+    s.execute(cmd, &p).unwrap();
+    assert!((weight(&s) - 4.0).abs() < 1e-9, "{cmd}: {}", weight(&s));
+    let (id, q) = s.journal.last().unwrap().clone();
+    assert_eq!(id, cmd);
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("prefs.set", &json!({"key": "scaleStrokes", "value": false})).unwrap();
+    select(&mut s, &[a, b]);
+    s.replay(&id, &q).unwrap();
+    assert!((weight(&s) - 4.0).abs() < 1e-9, "{cmd} replayed: {}", weight(&s));
+}
+
+#[test]
+fn match_keeps_a_clipping_path_at_the_bottom() {
+    let mut s = session();
+    let art = rect(&mut s, 0.0, 0.0, 50.0, 50.0);
+    let mask = rect(&mut s, 10.0, 10.0, 20.0, 20.0);
+    select(&mut s, &[art, mask]);
+    s.execute("object.clippingMask.make", &json!({})).unwrap();
+    select(&mut s, &[art, mask]);
+    s.execute("select.key", &json!({"id": art.0})).unwrap();
+    let (before, n) = (s.doc().unwrap().doc.clone(), steps(&s));
+    assert!(s.execute("addon.arrange.match", &json!({"stacking": true})).is_err(), "the clipping path would move above its art");
+    assert_eq!(steps(&s), n);
+    assert_eq!(s.doc().unwrap().doc.layers, before.layers, "nothing moves");
+}
+
+#[test]
+fn match_refuses_a_size_a_flat_target_cannot_take() {
+    let mut s = session();
+    let a = rect(&mut s, 0.0, 0.0, 20.0, 20.0);
+    let line = NodeId(s.execute("shape.line", &json!({"x1": 100, "y1": 0, "x2": 150, "y2": 0})).unwrap()["id"].as_u64().unwrap());
+    select(&mut s, &[a, line]);
+    s.execute("select.key", &json!({"id": a.0})).unwrap();
+    let n = steps(&s);
+    assert!(s.execute("addon.arrange.match", &json!({"size": "both"})).is_err(), "a horizontal line has no height to set");
+    assert_eq!(steps(&s), n);
+    // In proportion to the width, the line takes the width and keeps no height.
+    s.execute("addon.arrange.match", &json!({"size": "width"})).unwrap();
+    assert!((bounds(&s, line).width() - 20.0).abs() < 1e-6, "{:?}", bounds(&s, line));
+}
+
+#[test]
+fn match_sizes_a_flat_target_whose_preview_height_already_matches() {
+    let mut s = session();
+    s.prefs.use_preview_bounds = true;
+    let source = rect(&mut s, 0.0, 0.0, 20.0, 4.0);
+    let line = NodeId(s.execute("shape.line", &json!({"x1": 100, "y1": 0, "x2": 150, "y2": 0})).unwrap()["id"].as_u64().unwrap());
+    select(&mut s, &[line]);
+    s.execute("paint.setStroke", &json!({"color": "#000000"})).unwrap();
+    s.execute("stroke.set", &json!({"weight": 4})).unwrap();
+    select(&mut s, &[source, line]);
+    s.execute("select.key", &json!({"id": source.0})).unwrap();
+    let before = s.transform_box(&[line]).unwrap();
+    let wanted = s.transform_box(&[source]).unwrap();
+    assert!((before.rect.height() - wanted.rect.height()).abs() < 1e-6);
+    assert!(bounds(&s, line).height().abs() < 1e-9);
+    assert!((before.rect.width() - wanted.rect.width()).abs() > 1e-6);
+    let n = steps(&s);
+    s.execute("addon.arrange.match", &json!({"size": "height", "scaleStrokes": false})).unwrap();
+    assert_eq!(steps(&s), n, "the measured height already matches");
+    s.execute("addon.arrange.match", &json!({"size": "both", "scaleStrokes": false})).unwrap();
+    assert_eq!(steps(&s), n + 1, "one undo step");
+    let after = s.transform_box(&[line]).unwrap();
+    assert!((after.rect.width() - wanted.rect.width()).abs() < 1e-6);
+    assert!((after.rect.height() - wanted.rect.height()).abs() < 1e-6);
+    assert!((after.center() - before.center()).hypot() < 1e-6);
+    s.execute("edit.undo", &json!({})).unwrap();
+    let restored = s.transform_box(&[line]).unwrap();
+    assert!((restored.rect.width() - before.rect.width()).abs() < 1e-6);
+    assert!((restored.rect.height() - before.rect.height()).abs() < 1e-6);
+}
+
+#[test]
+fn match_restacks_beside_a_source_with_no_bounds() {
+    let mut s = session();
+    let a = rect(&mut s, 0.0, 0.0, 20.0, 20.0);
+    let b = rect(&mut s, 50.0, 0.0, 20.0, 20.0);
+    select(&mut s, &[a]);
+    let g = NodeId(s.execute("object.group", &json!({})).unwrap()["id"].as_u64().unwrap());
+    // Empty the group: its only member goes back to the layer, above g and below b.
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let inner = d.remove_many(&[a]).unwrap();
+    d.insert_beside(vec![(g, inner.into_iter().map(std::sync::Arc::unwrap_or_clone).collect())], false).unwrap();
+    assert_eq!(layer_order(&s), [g, a, b]);
+    select(&mut s, &[g, b]);
+    s.execute("select.key", &json!({"id": g.0})).unwrap();
+    let n = steps(&s);
+    let r = s.execute("addon.arrange.match", &json!({"stacking": true})).unwrap();
+    assert_eq!(r["count"], json!(1));
+    assert_eq!(steps(&s), n + 1, "one undo step");
+    let order = layer_order(&s);
+    let (at_g, at_b) = (order.iter().position(|i| *i == g).unwrap(), order.iter().position(|i| *i == b).unwrap());
+    assert_eq!(at_b, at_g + 1, "{order:?}");
+    assert_eq!(order, [g, b, a]);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(layer_order(&s), [g, a, b]);
+}
+
+#[test]
+fn match_restacks_beside_a_whole_live_paint_group() {
+    let mut s = session();
+    let a = rect(&mut s, 0.0, 0.0, 100.0, 100.0);
+    let b = rect(&mut s, 50.0, 0.0, 100.0, 100.0);
+    select(&mut s, &[a, b]);
+    let g = NodeId(s.execute("livePaint.make", &json!({})).unwrap()["id"].as_u64().unwrap());
+    let between = rect(&mut s, 200.0, 0.0, 20.0, 20.0);
+    let target = rect(&mut s, 250.0, 0.0, 20.0, 20.0);
+    assert_eq!(layer_order(&s), [g, between, target]);
+    select(&mut s, &[g, target]);
+    s.execute("select.key", &json!({"id": g.0})).unwrap();
+    let before = s.doc().unwrap().doc.node(g).unwrap().clone();
+    let n = steps(&s);
+    let r = s.execute("addon.arrange.match", &json!({"stacking": true})).unwrap();
+    assert_eq!(r, json!({"source": g.0, "count": 1}));
+    assert_eq!(steps(&s), n + 1, "one undo step");
+    assert_eq!(layer_order(&s), [g, target, between]);
+    assert_eq!(s.doc().unwrap().doc.node(g).unwrap(), &before);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(layer_order(&s), [g, between, target]);
+}
+
+#[test]
+fn match_turns_art_with_a_moving_effect_about_its_measured_point() {
+    let mut s = session();
+    s.prefs.use_preview_bounds = true;
+    let a = rect(&mut s, 0.0, 0.0, 20.0, 40.0);
+    select(&mut s, &[a]);
+    s.execute("object.rotate", &json!({"angle": 90})).unwrap();
+    let b = rect(&mut s, 100.0, 100.0, 40.0, 20.0);
+    s.execute("effect.apply", &json!({"ids": [b.0], "effect": "distort.transform", "params": {"moveH": 30}})).unwrap();
+    let center = |s: &Session| {
+        let bx = s.transform_box(&[b]).unwrap();
+        bx.to_doc() * vectorcraft_geom::reference_point(bx.rect, 4)
+    };
+    let before = center(&s);
+    select(&mut s, &[a, b]);
+    s.execute("select.key", &json!({"id": a.0})).unwrap();
+    s.execute("addon.arrange.match", &json!({"rotate": true})).unwrap();
+    let after = center(&s);
+    assert!((after - before).hypot() < 1e-6, "{before:?} -> {after:?}");
+}
+
+#[test]
+fn match_replays_with_the_stroke_scaling_it_ran_with() {
+    replays_the_stroke_scaling_it_ran_with("addon.arrange.match", json!({"size": "both"}));
+}
+
+#[test]
+fn set_size_of_each_replays_with_the_stroke_scaling_it_ran_with() {
+    replays_the_stroke_scaling_it_ran_with("addon.arrange.size", json!({"width": 20, "height": 20}));
+}
+
+#[test]
+fn swap_replays_with_the_stroke_scaling_it_ran_with() {
+    replays_the_stroke_scaling_it_ran_with("addon.arrange.swap", json!({"size": true}));
+}
+
 #[test]
 fn match_refuses_bad_params() {
     let mut s = session();
