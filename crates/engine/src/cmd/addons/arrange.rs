@@ -435,6 +435,10 @@ fn match_objects(s: &mut Session, p: &Value) -> Result<Value> {
         _ => None,
     };
     let angle = s.doc()?.doc.bbox_angle(&[source]);
+    let q = json!({ "strokes": strokes, "patterns": patterns });
+    let mut sc = scaling(s, &q);
+    sc.patterns = patterns;
+    let measure = s.bounds_measure();
     let mut xfs = Vec::with_capacity(targets.len());
     // Where each turned target's reference point is before the match; it stays there.
     let mut pinned: HashMap<NodeId, Point> = HashMap::new();
@@ -445,26 +449,29 @@ fn match_objects(s: &mut Session, p: &Value) -> Result<Value> {
         matched += 1;
         let mut xf = Affine::IDENTITY;
         if let Some(q) = &wanted {
-            // A target whose art has no width (height) can't take one: object.setBounds leaves a
-            // geometric span of 1e-9 and below unscaled. A flat preview of art that has a span
-            // (a live effect's) can still be sized.
-            let geo =
-                effects::preview::oriented_bounds_with(&s.doc()?.doc, &[id], effects::preview::Measure { preview: false, ..s.bounds_measure() });
+            let geo = effects::preview::oriented_bounds_with(&s.doc()?.doc, &[id], effects::preview::Measure { preview: false, ..measure });
             let (tw, th) = geo.map_or((0.0, 0.0), |g| (g.rect.width(), g.rect.height()));
-            let flat_width = tw <= 1e-9 && (b.rect.width() - w).abs() > 1e-6;
-            let flat_height = th <= 1e-9 && (b.rect.height() - h).abs() > 1e-6;
             let flat = match size {
-                "width" => flat_width,
-                "height" => flat_height,
-                _ => flat_width || flat_height,
+                "width" => tw <= 1e-9,
+                "height" => th <= 1e-9,
+                _ => tw <= 1e-9 || th <= 1e-9,
             };
-            if flat {
-                return Err(bad(C, "a target object has no width or no height to match"));
-            }
             let mut q = q.clone();
             q["reference"] = json!(reference);
             q["strokes"] = json!(strokes);
             xf = object_bounds_transform(s, &q, id)?;
+            if flat {
+                let mut trial = (*s.doc()?.doc).clone();
+                if let Some(n) = trial.node_mut(id) {
+                    transform_node(n, xf, sc, true);
+                }
+                let reaches = |actual: f64, wanted: f64| (actual - wanted).abs() <= 1e-6 * wanted.abs().max(1.0);
+                let reached = effects::preview::oriented_bounds_with(&trial, &[id], measure)
+                    .is_some_and(|b| (size == "height" || reaches(b.rect.width(), w)) && (size == "width" || reaches(b.rect.height(), h)));
+                if !reached {
+                    return Err(bad(C, "a target object has no width or no height to match"));
+                }
+            }
         }
         if rotate {
             // Turned about the reference point, which the sizing keeps in place; angles are
@@ -489,11 +496,8 @@ fn match_objects(s: &mut Session, p: &Value) -> Result<Value> {
     if xfs.is_empty() && !restack {
         return Ok(count);
     }
-    let q = json!({ "strokes": strokes, "patterns": patterns });
     let ids: Vec<NodeId> = xfs.iter().map(|(id, _)| *id).collect();
-    let mut sc = scaling(s, &q);
     sc.patterns = transform_patterns(s, &q, &ids)?;
-    let measure = s.bounds_measure();
     let d0 = &s.doc()?.doc;
     let from: Vec<(NodeId, Option<NodeId>)> = targets.iter().map(|t| (*t, d0.parent_of(*t))).collect();
     let left = if restack { super::super::intertwine::groups_of(d0, &targets) } else { vec![] };
@@ -531,6 +535,9 @@ fn match_objects(s: &mut Session, p: &Value) -> Result<Value> {
 /// container must take each target as the Layers panel would (not a blend's inputs, for one).
 fn restack_allowed(d: &vectorcraft_doc::Document, source: NodeId, targets: &[NodeId], cmd: &str) -> Result<()> {
     let parent = d.parent_of(source);
+    if parent.is_some_and(|p| super::super::layer::locked_within(d, p)) {
+        return Err(bad(cmd, "the layer or group is locked"));
+    }
     // Live Paint art is rebuilt from its paths when they move: Match Objects leaves it in place.
     let in_live_paint =
         |id: NodeId| d.ancestry(id).unwrap_or_default().iter().any(|a| d.node(*a).is_some_and(vectorcraft_tools::builder::is_live_paint));

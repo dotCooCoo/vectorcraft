@@ -580,6 +580,66 @@ fn match_sizes_a_flat_target_whose_preview_height_already_matches() {
 }
 
 #[test]
+fn match_measures_a_flat_target_after_scaling_its_stroke() {
+    for vertical in [false, true] {
+        for thickness in [4.0, 8.0] {
+            let mut s = session();
+            s.prefs.use_preview_bounds = true;
+            let (w, h) = if vertical { (thickness, 200.0) } else { (200.0, thickness) };
+            let source = rect(&mut s, 0.0, 0.0, w, h);
+            let p = if vertical { json!({"x1": 100, "y1": 0, "x2": 100, "y2": 50}) } else { json!({"x1": 100, "y1": 0, "x2": 150, "y2": 0}) };
+            let line = NodeId(s.execute("shape.line", &p).unwrap()["id"].as_u64().unwrap());
+            select(&mut s, &[line]);
+            s.execute("paint.setStroke", &json!({"color": "#000000"})).unwrap();
+            s.execute("stroke.set", &json!({"weight": 4, "cap": "butt"})).unwrap();
+            select(&mut s, &[source, line]);
+            s.execute("select.key", &json!({"id": source.0})).unwrap();
+            let before = s.doc().unwrap().doc.clone();
+            let n = steps(&s);
+            let result = s.execute("addon.arrange.match", &json!({"size": "both", "scaleStrokes": true}));
+            if thickness == 4.0 {
+                assert!(result.unwrap_err().to_string().contains("a target object has no width or no height to match"));
+                assert_eq!(steps(&s), n);
+                assert_eq!(s.doc().unwrap().doc.layers, before.layers);
+            } else {
+                assert_eq!(result.unwrap()["count"], json!(1));
+                assert_eq!(steps(&s), n + 1);
+                let after = s.transform_box(&[line]).unwrap();
+                assert!((after.rect.width() - w).abs() < 1e-6);
+                assert!((after.rect.height() - h).abs() < 1e-6);
+                assert!((s.doc().unwrap().doc.node(line).unwrap().appearance.stroke_width() - thickness).abs() < 1e-6);
+                s.execute("edit.undo", &json!({})).unwrap();
+                assert_eq!(s.doc().unwrap().doc.layers, before.layers);
+            }
+        }
+    }
+}
+
+#[test]
+fn match_refuses_restacking_into_a_locked_container() {
+    for lock_ancestor in [false, true] {
+        let mut s = session();
+        let source = rect(&mut s, 0.0, 0.0, 20.0, 20.0);
+        select(&mut s, &[source]);
+        let group = NodeId(s.execute("object.group", &json!({})).unwrap()["id"].as_u64().unwrap());
+        select(&mut s, &[group]);
+        let ancestor = NodeId(s.execute("object.group", &json!({})).unwrap()["id"].as_u64().unwrap());
+        let target = rect(&mut s, 100.0, 0.0, 40.0, 40.0);
+        select(&mut s, &[source, target]);
+        s.execute("select.key", &json!({"id": source.0})).unwrap();
+        let locked = if lock_ancestor { ancestor } else { group };
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).node_mut(locked).unwrap().locked = true;
+        let before = s.doc().unwrap().doc.clone();
+        let n = steps(&s);
+        let e = s.execute("addon.arrange.match", &json!({"size": "both", "stacking": true})).unwrap_err();
+        assert!(e.to_string().contains("the layer or group is locked"), "{e}");
+        assert_eq!(steps(&s), n);
+        assert_eq!(s.doc().unwrap().doc.layers, before.layers);
+        assert_eq!(s.doc().unwrap().doc.parent_of(target), before.parent_of(target));
+    }
+}
+
+#[test]
 fn match_restacks_beside_a_source_with_no_bounds() {
     let mut s = session();
     let a = rect(&mut s, 0.0, 0.0, 20.0, 20.0);
