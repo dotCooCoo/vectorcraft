@@ -1,0 +1,132 @@
+# Measurement only, on a test branch of the fork: builds the engine and ui-egui lib tests in the
+# FreeBSD guest at -j 1 under several guest memory settings and records whether rustc is killed
+# and the peak memory.
+name: FreeBSD memory probe
+
+on:
+  push:
+    branches: [ci/freebsd-mem-probe-i14634]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: probe ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: base-12g-arc2g
+            mem: 12288
+            host-swap: false
+            arc: 2147483648
+            oom-seq: ""
+          - name: 12g-arc1g-oomseq120
+            mem: 12288
+            host-swap: false
+            arc: 1073741824
+            oom-seq: "120"
+          - name: 20g-swap-arc1g-oomseq120
+            mem: 20480
+            host-swap: true
+            arc: 1073741824
+            oom-seq: "120"
+    env:
+      CARGO_HOME: /var/tmp/craft-cargo
+      CARGO_TARGET_DIR: /var/tmp/craft-target
+      CARGO_INCREMENTAL: 0
+      PROBE_ARC: ${{ matrix.arc }}
+      PROBE_OOM_SEQ: ${{ matrix.oom-seq }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+        with:
+          ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      - name: Check out craft-i18n
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Configure apt mirrors
+        uses: storytold/craft-common-actions/actions/configure-apt-mirrors@main
+      - name: Drop the Microsoft apt source
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+      - name: Reclaim unused hosted toolchains
+        run: sudo rm -rf -- /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - name: Add host swap for the VM
+        if: matrix.host-swap
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 16G /craft-vm-swap
+          sudo chmod 600 /craft-vm-swap
+          sudo mkswap /craft-vm-swap >/dev/null
+          sudo swapon /craft-vm-swap
+          swapon --show
+          free -b
+      - name: Start the FreeBSD VM
+        uses: step-security/freebsd-vm@a2f5754275f7b0d5cea7f2762c9960727950f128 # v1.5.9
+        with:
+          release: "15.1"
+          usesh: true
+          cpu: 4
+          mem: ${{ matrix.mem }}
+          copyback: false
+          envs: "CARGO_HOME CARGO_TARGET_DIR CARGO_INCREMENTAL PROBE_ARC PROBE_OOM_SEQ"
+          prepare: |
+            unset CARGO_HOME CARGO_TARGET_DIR
+            sysctl vfs.zfs.arc_max=${{ matrix.arc }}
+            if [ -n "${{ matrix.oom-seq }}" ]; then sysctl vm.pageout_oom_seq=${{ matrix.oom-seq }}; fi
+            sysctl hw.physmem vfs.zfs.arc_max vm.pageout_oom_seq
+            swapctl -l || true
+            pkg install -y bash git curl pkgconf cmake-core python3 libxkbcommon wayland libX11 libXcursor libXrandr libXi libxcb mesa-libs vulkan-loader gtk3 webkit2-gtk_41 libsoup3 fontconfig freetype2 alsa-lib dejavu
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+      - name: Build the engine and ui-egui lib tests at -j 1
+        shell: freebsd {0}
+        run: |
+          set -u
+          . "$HOME/.cargo/env"
+          git config --global --add safe.directory "*"
+          rustc --version
+          export CRAFT_FONTS_DIR="$PWD/craft-fonts" CRAFT_FONTS_REQUIRED=1
+          if [ -f craft-i18n.rev ]; then export CRAFT_I18N_DIR="$PWD/craft-i18n" CRAFT_I18N_REQUIRED=1; fi
+          sysctl hw.physmem vfs.zfs.arc_max vm.pageout_oom_seq
+          # Sample every 5 s: the largest rustc resident size, the ARC size, free memory and swap use.
+          page=$(sysctl -n hw.pagesize)
+          (
+            while :; do
+              rss=$(ps -axo rss=,comm= | awk '$2 == "rustc" && $1 > m { m = $1 } END { print m + 0 }')
+              arc=$(sysctl -n kstat.zfs.misc.arcstats.size)
+              free=$(( $(sysctl -n vm.stats.vm.v_free_count) * page ))
+              swap=$(swapctl -sk | awk '{ print $3 + 0 }')
+              echo "$(date +%s) rustc_rss_kb=$rss arc_b=$arc free_b=$free swap_used_kb=$swap"
+              sleep 5
+            done
+          ) > /var/tmp/probe-samples.log 2>&1 &
+          sampler=$!
+          status=0
+          for crate in vectorcraft-engine vectorcraft-ui-egui; do
+            echo "::group::$crate lib test"
+            start=$(date +%s)
+            CARGO_PROFILE_DEV_DEBUG=0 /usr/bin/time -l cargo test --no-run --locked -j 1 -p "$crate" --lib > "/var/tmp/probe-$crate.log" 2>&1
+            rc=$?
+            tail -n 40 "/var/tmp/probe-$crate.log"
+            echo "::endgroup::"
+            echo "PROBE $crate exit=$rc minutes=$(( ($(date +%s) - start) / 60 ))"
+            grep -E "maximum resident set size" "/var/tmp/probe-$crate.log" | sed "s/^/PROBE $crate /"
+            [ "$rc" -eq 0 ] || status=1
+          done
+          kill "$sampler" || true
+          echo "PROBE peak rustc_rss_kb=$(awk -F'rustc_rss_kb=' '{ split($2, a, " "); if (a[1] > m) m = a[1] } END { print m + 0 }' /var/tmp/probe-samples.log)"
+          echo "PROBE peak arc_b=$(awk -F'arc_b=' '{ split($2, a, " "); if (a[1] > m) m = a[1] } END { print m + 0 }' /var/tmp/probe-samples.log)"
+          echo "PROBE min free_b=$(awk -F'free_b=' 'BEGIN { m = -1 } { split($2, a, " "); if (m < 0 || a[1] < m) m = a[1] } END { print m }' /var/tmp/probe-samples.log)"
+          echo "PROBE peak swap_used_kb=$(awk -F'swap_used_kb=' '{ split($2, a, " "); if (a[1] > m) m = a[1] } END { print m + 0 }' /var/tmp/probe-samples.log)"
+          echo "::group::kernel messages"
+          dmesg | grep -iE "killed|reclaim|out of swap" || echo "no kill messages"
+          echo "::endgroup::"
+          echo "::group::samples"
+          cat /var/tmp/probe-samples.log
+          echo "::endgroup::"
+          exit "$status"
