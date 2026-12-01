@@ -1,0 +1,93 @@
+name: Measure instrumented build memory
+
+on:
+  push:
+    branches: [measure/i14749-sonar-swap]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Instrumented archive (swap ${{ matrix.swap }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        swap: ["none", "on"]
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out craft-fonts
+        uses: storytold/craft-common-actions/actions/checkout-craft-fonts@main
+      - name: Check out craft-i18n
+        uses: storytold/craft-common-actions/actions/checkout-craft-i18n@main
+      - name: Runner resources
+        run: |
+          nproc
+          free -b
+          swapon --show
+          df -h / /mnt || df -h /
+          lsblk || true
+      - name: Free disk space
+        run: |
+          nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL </dev/null >/dev/null 2>&1 &
+      - name: Add swap
+        if: matrix.swap == 'on'
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 16G /craft-build-swap
+          sudo chmod 600 /craft-build-swap
+          sudo mkswap /craft-build-swap >/dev/null
+          sudo swapon /craft-build-swap
+          swapon --show
+          free -b
+      - name: Install Linux build dependencies
+        uses: storytold/craft-common-actions/actions/install-apt-packages@main
+        with:
+          packages: >-
+            pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev
+            libxi-dev libgtk-3-dev libfontconfig1-dev libfreetype-dev libasound2-dev libsoup-3.0-dev libwebkit2gtk-4.1-dev
+            libgl1-mesa-dev mesa-vulkan-drivers
+      - name: Install Rust and cargo-llvm-cov
+        run: |
+          rustup toolchain install stable --profile minimal --component llvm-tools-preview
+          rustup default stable
+      - uses: step-security/taiki-e-install-action@76747d22a7567cc4438546a84f11bdf18e670ab8 # v2.87.32
+        with:
+          tool: cargo-llvm-cov,cargo-nextest@0.9.150
+      - name: Build instrumented test archive
+        env:
+          CARGO_TERM_COLOR: always
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          (
+            peak_ram=0; peak_swap=0; peak_total=0; n=0
+            while :; do
+              eval "$(awk '/^(MemTotal|MemAvailable|SwapTotal|SwapFree):/{gsub(":","",$1); print $1"="$2}' /proc/meminfo)"
+              ram=$(( (MemTotal - MemAvailable) / 1024 ))
+              swap=$(( (SwapTotal - SwapFree) / 1024 ))
+              total=$(( ram + swap ))
+              [ "$ram" -gt "$peak_ram" ] && peak_ram=$ram
+              [ "$swap" -gt "$peak_swap" ] && peak_swap=$swap
+              [ "$total" -gt "$peak_total" ] && peak_total=$total
+              n=$(( n + 1 ))
+              if [ $(( n % 15 )) -eq 0 ]; then
+                echo "MEM used_ram_mib=$ram used_swap_mib=$swap peak_ram_mib=$peak_ram peak_swap_mib=$peak_swap peak_total_mib=$peak_total disk_avail=$(df --output=avail -h / | tail -1)" >&2
+              fi
+              sleep 2
+            done
+          ) &
+          sampler=$!
+          # shellcheck disable=SC1090
+          source <(cargo llvm-cov show-env --sh)
+          cargo nextest archive --workspace --archive-file nextest-archive.tar.zst
+          kill "$sampler" || true
+          ls -l nextest-archive.tar.zst
+          free -b
+          swapon --show
+          df -h /
