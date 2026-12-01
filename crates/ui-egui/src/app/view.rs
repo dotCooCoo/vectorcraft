@@ -15,6 +15,8 @@ pub(crate) fn navigation(p: &Prefs) -> NavigationOptions {
     options.trackpad_rotate = p.trackpad_rotate_view;
     options.touch_gestures = p.touch_gestures;
     options.overscroll = true;
+    // A wheel or pinch zoom over the pasteboard keeps the point under the pointer, as it does over the art.
+    options.wheel_zoom_at_pointer = true;
     options.flick_panning = false;
     options
 }

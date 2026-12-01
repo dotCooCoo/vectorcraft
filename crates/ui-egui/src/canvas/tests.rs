@@ -6903,3 +6903,34 @@ fn a_wheel_pan_under_a_resting_pointer_keeps_the_tool_cursor() {
     }
     assert!(asks() > before, "once the view is still, the tool gives the cursor again");
 }
+
+/// Alt+wheel over the pasteboard, outside the art and the artboards, zooms about the point under the pointer, not
+/// about the document's nearest edge.
+#[test]
+fn alt_wheel_over_the_pasteboard_zooms_about_the_pointer() {
+    let mut app = VectorcraftApp::new(Session::new(), Default::default());
+    app.session.execute("file.new", &json!({"width": 400, "height": 300})).unwrap();
+    let ctx = crate::testing::ui_context();
+    for _ in 0..3 {
+        app_step(&mut app, &ctx, vec![]);
+    }
+    let view = app.canvas_view().unwrap();
+    let at = Pos2::new(view.rect.left() + 20.0, view.rect.center().y);
+    let under = view.to_doc(at);
+    assert!(under.x < 0.0, "the pointer is over the pasteboard left of the artboard: {under:?}");
+    app_step(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+    let alt = egui::Modifiers { alt: true, ..egui::Modifiers::NONE };
+    let wheel = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: alt,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    app_step(&mut app, &ctx, vec![egui::Event::ModifiersChanged(alt), wheel]);
+    app_step(&mut app, &ctx, vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    let zoomed = app.canvas_view().unwrap();
+    assert!(zoomed.zoom > view.zoom, "Alt+wheel zooms in: {} -> {}", view.zoom, zoomed.zoom);
+    let kept = zoomed.to_doc(at);
+    assert!((kept.x - under.x).abs() < 1e-6 && (kept.y - under.y).abs() < 1e-6, "the point under the pointer stays: {under:?} -> {kept:?}");
+}
