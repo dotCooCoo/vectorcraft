@@ -3,7 +3,8 @@
 //! widget. The Selection tool shows them while the bounding box shows. Dragging one sets its angle
 //! (`object.setLiveShape`'s `pieStart` or `pieEnd`) to the angle of the outline's point that lies
 //! in the direction of the pointer from the ellipse's center, in one undo step; double-clicking
-//! either makes the shape a whole ellipse again. The Selection tool hits the widgets and the canvas
+//! either makes the shape a whole ellipse again. With Smart Guides on, a drag shows angle ticks
+//! around the outline and snaps to a tick it comes near. The Selection tool hits the widgets and the canvas
 //! draws them from the same geometry.
 
 use serde_json::json;
@@ -19,6 +20,13 @@ const OFFSET_PX: f64 = 12.0;
 pub const RADIUS_PX: f32 = 3.5;
 /// How near (screen px) the pointer must be to hit a widget.
 const HIT_PX: f64 = 5.0;
+/// While a widget is dragged with Smart Guides on, ticks ring the outline every `TICK_DEG`
+/// degrees, starting `TICK_GAP_PX` (screen px) outside it: long ones every `TICK_MAJOR_DEG`.
+const TICK_DEG: f64 = 5.0;
+const TICK_MAJOR_DEG: f64 = 10.0;
+const TICK_GAP_PX: f64 = 3.0;
+const TICK_LONG_PX: f64 = 10.0;
+const TICK_SHORT_PX: f64 = 5.0;
 
 /// Which of a pie's two angles a widget sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +96,23 @@ impl Ellipse {
         let ((rx, ry), q) = (self.radii(), self.xf.inverse() * p);
         let a = (-(q.y - self.h / 2.0) / ry).atan2((q.x - self.w / 2.0) / rx).to_degrees();
         if a.is_finite() { a.rem_euclid(360.0) + 0.0 } else { 0.0 }
+    }
+
+    /// The tick angle nearest the angle toward `p` when, on the outline where the ticks are drawn,
+    /// the two points lie within `tol` (document units) of each other. A tick at `other` is skipped:
+    /// snapping onto the other angle would make a slice a whole ellipse.
+    fn snap_tick(&self, p: Point, tol: f64, other: f64) -> Option<f64> {
+        let raw = self.angle_toward(p);
+        let on = self.point_at(raw);
+        let steps = (360.0 / TICK_DEG) as u32;
+        let same = |a: f64, b: f64| (a - b).rem_euclid(360.0).min((b - a).rem_euclid(360.0)) <= 1e-9;
+        (0..steps)
+            .map(|i| f64::from(i) * TICK_DEG)
+            .filter(|deg| !same(*deg, other))
+            .map(|deg| (deg, self.point_at(deg).distance(on)))
+            .filter(|(_, d)| *d <= tol)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(deg, _)| deg)
     }
 }
 
@@ -179,7 +204,18 @@ impl PieDrag {
             self.began = true;
             out.push(Action::Begin("Live Shape".into()));
         }
-        self.angle = self.ellipse.angle_toward(p);
+        // The ellipse and the other angle come from the current document.
+        let current = Ellipse::of(cx.doc, self.widget.id);
+        let ellipse = current.map(|(ellipse, _)| ellipse).unwrap_or(self.ellipse);
+        let other = current.map(|(_, (from, to))| match self.widget.end {
+            PieEnd::Start => to,
+            PieEnd::End => from,
+        });
+        let snapped = match other {
+            Some(other) if cx.smart_guides => ellipse.snap_tick(p, cx.snap_tol(), other),
+            _ => None,
+        };
+        self.angle = snapped.unwrap_or_else(|| ellipse.angle_toward(p));
         self.at = p;
         let mut params = json!({ "id": self.widget.id.0 });
         params[self.widget.end.key()] = json!(self.angle);
@@ -191,12 +227,40 @@ impl PieDrag {
         if self.began { vec![Action::Commit] } else { vec![] }
     }
 
-    /// The angle readout next to the pointer.
+    /// With Smart Guides on, the angle ticks around the outline; with measurement labels on, the
+    /// angle readout next to the pointer.
     pub fn overlays(&self, cx: &ToolContext) -> Vec<Overlay> {
-        if !self.began || !cx.measurement_labels {
+        if !self.began {
             return vec![];
         }
-        vec![Overlay::Measure { p: self.at, text: format!("{:.1}°", self.angle) }]
+        let mut out = if cx.smart_guides { self.ticks(cx) } else { vec![] };
+        if cx.measurement_labels {
+            out.push(Overlay::Measure { p: self.at, text: format!("{:.1}°", self.angle) });
+        }
+        out
+    }
+
+    /// A tick every 5° just outside the outline, longer every 10°, each on the ray from the center
+    /// through the outline's point at its angle.
+    fn ticks(&self, cx: &ToolContext) -> Vec<Overlay> {
+        let ellipse = Ellipse::of(cx.doc, self.widget.id).map(|(ellipse, _)| ellipse).unwrap_or(self.ellipse);
+        let c = ellipse.center();
+        let steps = (360.0 / TICK_DEG) as u32;
+        (0..steps)
+            .filter_map(|i| {
+                let deg = f64::from(i) * TICK_DEG;
+                let on = ellipse.point_at(deg);
+                let len = (on - c).hypot();
+                if len <= 1e-9 {
+                    return None;
+                }
+                let dir = (on - c) / len;
+                let long = (deg % TICK_MAJOR_DEG).abs() < 1e-9;
+                let reach = if long { TICK_LONG_PX } else { TICK_SHORT_PX };
+                let a = on + dir * cx.tol(TICK_GAP_PX);
+                Some(Overlay::Line { a, b: a + dir * cx.tol(reach), color: cx.smart_guide_color, dashed: false })
+            })
+            .collect()
     }
 }
 
@@ -358,6 +422,153 @@ mod tests {
         let Action::Preview(_, v) = &a[1] else { panic!("{a:?}") };
         assert!((v["pieStart"].as_f64().unwrap() - 180.0).abs() < 1e-9, "{v}");
         assert!(v.get("pieEnd").is_none(), "{v}");
+    }
+
+    /// Drags the End widget of a whole 200 × 100 ellipse to twice the outline's distance at pie angle
+    /// `deg`, and returns the `pieEnd` it previews.
+    fn drag_end_toward(c: &ToolContext, deg: f64) -> f64 {
+        let (d, id, _) = doc_with_ellipse((0.0, 360.0));
+        let (e, _) = Ellipse::of(&d, id).unwrap();
+        let center = e.center();
+        let mut t = SelectionTool::default();
+        t.pointer(c, &ev(PointerKind::Down, Point::new(312.0, 150.0)));
+        let a = t.pointer(c, &ev(PointerKind::Drag, center + (e.point_at(deg) - center) * 2.0));
+        let Some(Action::Preview(_, v)) = a.last() else { panic!("{a:?}") };
+        v["pieEnd"].as_f64().unwrap()
+    }
+
+    /// Near a 5° tick the angle snaps to it; away from every tick, or with Smart Guides off, it
+    /// stays where the pointer is.
+    #[test]
+    fn a_pie_widget_drag_snaps_to_the_angle_ticks() {
+        let (d, _, s) = doc_with_ellipse((0.0, 360.0));
+        let p = paint();
+        let c = cx(&d, &s, &p);
+        assert_eq!(drag_end_toward(&c, 30.3), 30.0);
+        assert_eq!(drag_end_toward(&c, 44.8), 45.0);
+        // At a 1 px tolerance, 2.5° from the nearest ticks (about 2.9 px along the outline) stays put.
+        let tight = ToolContext { snapping_tolerance: 1.0, ..cx(&d, &s, &p) };
+        assert_eq!(drag_end_toward(&tight, 30.3), 30.0);
+        assert!((drag_end_toward(&tight, 32.5) - 32.5).abs() < 1e-9);
+        let off = ToolContext { smart_guides: false, ..cx(&d, &s, &p) };
+        assert!((drag_end_toward(&off, 30.3) - 30.3).abs() < 1e-9);
+        // Smart Guides › Snapping Tolerance sets the reach: at 0 nothing snaps.
+        let exact = ToolContext { snapping_tolerance: 0.0, ..cx(&d, &s, &p) };
+        assert!((drag_end_toward(&exact, 30.3) - 30.3).abs() < 1e-9);
+    }
+
+    /// The End widget dragged next to the Start angle does not snap onto it, which would make the
+    /// slice a whole ellipse.
+    #[test]
+    fn a_pie_widget_drag_does_not_snap_onto_the_other_angle() {
+        let (d, _, s) = doc_with_ellipse((30.0, 120.0));
+        let p = paint();
+        let c = cx(&d, &s, &p);
+        let (e, _) = Ellipse::of(&d, s.objects[0]).unwrap();
+        let center = e.center();
+        let end = PieWidget::of(&d, &s, 1.0)[0];
+        assert_eq!(end.end, PieEnd::End);
+        let mut t = SelectionTool::default();
+        t.pointer(&c, &ev(PointerKind::Down, end.at));
+        let a = t.pointer(&c, &ev(PointerKind::Drag, center + (e.point_at(30.3) - center) * 2.0));
+        let Some(Action::Preview(_, v)) = a.last() else { panic!("{a:?}") };
+        assert!((v["pieEnd"].as_f64().unwrap() - 30.3).abs() < 1e-9, "{v}");
+        // Within reach of both 30° and 35°: the next tick takes the snap.
+        let a = t.pointer(&c, &ev(PointerKind::Drag, center + (e.point_at(32.0) - center) * 2.0));
+        let Some(Action::Preview(_, v)) = a.last() else { panic!("{a:?}") };
+        assert_eq!(v["pieEnd"].as_f64(), Some(35.0), "{v}");
+    }
+
+    /// With the bracketing tick on the other angle, the next tick out still takes the snap when it
+    /// is within reach.
+    #[test]
+    fn a_pie_widget_drag_snaps_beyond_the_ticks_bracketing_the_pointer() {
+        let p = paint();
+        for (other, raw, expected, farther) in [(30.0, 30.1, 25.0, 35.0), (330.0, 329.9, 335.0, 325.0)] {
+            let (d, id, s) = ellipse_doc(180.0, 20.0, (other, 120.0), Affine::IDENTITY);
+            let c = ToolContext { zoom: 1.0, snapping_tolerance: 4.0, ..cx(&d, &s, &p) };
+            let (e, _) = Ellipse::of(&d, id).unwrap();
+            let on = e.point_at(raw);
+            assert!(on.distance(e.point_at(expected)) < c.snap_tol());
+            assert!(on.distance(e.point_at(farther)) > c.snap_tol());
+            let end = PieWidget::of(&d, &s, c.zoom)[0];
+            let mut drag = PieDrag::hit(&c, &ev(PointerKind::Down, end.at)).unwrap();
+            let a = drag.drag(&c, e.center() + (on - e.center()) * 2.0);
+            let Some(Action::Preview(_, v)) = a.last() else { panic!("{a:?}") };
+            assert_eq!(v["pieEnd"].as_f64(), Some(expected), "{v}");
+        }
+    }
+
+    /// When a command changes the ellipse during a drag, the ticks and the snap follow the ellipse
+    /// as it is now.
+    #[test]
+    fn a_pie_widget_drag_uses_the_current_ellipse_for_ticks_and_angles() {
+        let (mut d, id, s) = doc_with_ellipse((0.0, 360.0));
+        let p = paint();
+        let c = cx(&d, &s, &p);
+        let end = PieWidget::of(&d, &s, c.zoom)[0];
+        let mut drag = PieDrag::hit(&c, &ev(PointerKind::Down, end.at)).unwrap();
+        drag.drag(&c, Point::new(200.0, 20.0));
+        let live = LiveShape::Ellipse { w: 180.0, h: 20.0, pie: (30.0, 120.0), xf: Affine::translate((250.0, 200.0)) * Affine::rotate(0.7) };
+        let NodeKind::Path { path, live: slot, .. } = &mut d.node_mut(id).unwrap().kind else { panic!("expected a path") };
+        *path = live.to_path();
+        *slot = Some(Box::new(live));
+        let c = ToolContext { zoom: 1.0, snapping_tolerance: 4.0, ..cx(&d, &s, &p) };
+        let (e, _) = Ellipse::of(&d, id).unwrap();
+        let ticks = drag.overlays(&c);
+        let lines: Vec<_> = ticks
+            .iter()
+            .filter_map(|o| match o {
+                Overlay::Line { a, b, .. } => Some((*a, *b)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 72);
+        for (i, (a, b)) in lines.iter().enumerate() {
+            let on = e.point_at(i as f64 * TICK_DEG);
+            let dir = (on - e.center()) / (on - e.center()).hypot();
+            let reach = if i % 2 == 0 { TICK_LONG_PX } else { TICK_SHORT_PX };
+            assert!(near(*a, on + dir * c.tol(TICK_GAP_PX)), "{i}: {a:?}");
+            assert!(near(*b, *a + dir * c.tol(reach)), "{i}: {b:?}");
+        }
+        let pointer = e.center() + (e.point_at(30.1) - e.center()) * 2.0;
+        let a = drag.drag(&c, pointer);
+        let Some(Action::Preview(_, v)) = a.last() else { panic!("{a:?}") };
+        assert_eq!(v["pieEnd"].as_f64(), Some(25.0), "{v}");
+        let off = ToolContext { smart_guides: false, ..c };
+        let a = drag.drag(&off, pointer);
+        let Some(Action::Preview(_, v)) = a.last() else { panic!("{a:?}") };
+        assert!((v["pieEnd"].as_f64().unwrap() - 30.1).abs() < 1e-9, "{v}");
+    }
+
+    /// While a widget is dragged, 72 ticks ring the outline, 36 of them long; none show before the
+    /// drag leaves the click, or with Smart Guides off.
+    #[test]
+    fn a_pie_widget_drag_shows_angle_ticks() {
+        let (d, _, s) = doc_with_ellipse((0.0, 360.0));
+        let p = paint();
+        let c = cx(&d, &s, &p);
+        let ticks = |t: &SelectionTool, c: &ToolContext| -> Vec<f64> {
+            t.overlays(c)
+                .iter()
+                .filter_map(|o| match o {
+                    Overlay::Line { a, b, color, .. } if *color == c.smart_guide_color => Some(a.distance(*b)),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut t = SelectionTool::default();
+        t.pointer(&c, &ev(PointerKind::Down, Point::new(312.0, 150.0)));
+        assert!(ticks(&t, &c).is_empty(), "no ticks before the drag leaves the click");
+        t.pointer(&c, &ev(PointerKind::Drag, Point::new(200.0, 20.0)));
+        let lens = ticks(&t, &c);
+        assert_eq!(lens.len(), 72, "{lens:?}");
+        assert_eq!(lens.iter().filter(|l| (**l - TICK_LONG_PX).abs() < 1e-9).count(), 36);
+        assert_eq!(lens.iter().filter(|l| (**l - TICK_SHORT_PX).abs() < 1e-9).count(), 36);
+        // The tick at 90° starts just above the top of the outline.
+        assert!(t.overlays(&c).iter().any(|o| matches!(o, Overlay::Line { a, .. } if near(*a, Point::new(200.0, 97.0)))));
+        let off = ToolContext { smart_guides: false, ..cx(&d, &s, &p) };
+        assert!(ticks(&t, &off).is_empty());
     }
 
     /// A double-click on either widget makes the ellipse whole again.
