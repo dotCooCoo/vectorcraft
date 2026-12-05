@@ -59,6 +59,8 @@ pub(crate) struct Menus {
     catalog: Option<AppCatalog>,
     /// The rows `catalog` was made from, kept while what they are made from stays the same.
     rows: Option<CatalogRows>,
+    /// The dimmed rows' reasons as the last rebuild made them, which the next one takes again.
+    hints: Hints,
 }
 
 impl Menus {
@@ -357,7 +359,9 @@ fn rebuild(app: &mut VectorcraftApp, target: Target) {
     // The Glyphs panel menu's East Asian glyph forms read the faces that draw the selected text from the layout this keeps.
     crate::panels::glyphs::refresh_form_faces(app);
     let listed = Listed::of(app);
-    let mut build = Build { app, lang: crate::i18n::current(), states: CommandStates::new(), refs: Vec::new(), checks: Checks::default() };
+    let lang = crate::i18n::current();
+    let checks = Checks { asked: std::collections::HashMap::new(), hints: std::mem::take(&mut app.menus.hints).renew(lang) };
+    let mut build = Build { app, lang, states: CommandStates::new(), refs: Vec::new(), checks };
     let menus: Vec<Menu> = menu_tree_named(app.session.prefs.font_names_in_english, &listed)
         .into_iter()
         .map(|(title, nodes)| {
@@ -393,6 +397,7 @@ fn rebuild(app: &mut VectorcraftApp, target: Target) {
         }
     };
     row_states(app, &rows, &mut states, &mut checks);
+    app.menus.hints = checks.hints;
     crate::panels::panel_menu_states(app, &mut states);
 
     app.menus.rows = Some(rows);
@@ -517,17 +522,80 @@ fn row_states(app: &VectorcraftApp, rows: &CatalogRows, states: &mut CommandStat
 /// What [`why_off`] answered for each command id during one rebuild. The answer depends on the id and the app's state,
 /// not on the row's params, so the rows that share an id (Effect's dialogs, Window's panels, the interface languages)
 /// run their command's check once.
-#[derive(Default)]
-struct Checks(std::collections::HashMap<String, Option<Option<String>>>);
+struct Checks {
+    asked: std::collections::HashMap<String, Option<Option<String>>>,
+    hints: Hints,
+}
 
 impl Checks {
     fn why_off(&mut self, app: &VectorcraftApp, id: &str) -> Option<Option<String>> {
-        if let Some(why) = self.0.get(id) {
+        if let Some(why) = self.asked.get(id) {
             return why.clone();
         }
         let why = why_off(app, id);
-        self.0.insert(id.to_owned(), why.clone());
+        self.asked.insert(id.to_owned(), why.clone());
         why
+    }
+
+    /// [`off_reason_with`] as a text the rows with the same reason share, taken from the last rebuild when it made it.
+    fn off_hint(&mut self, app: &VectorcraftApp, command: &CommandRef, label: &str, why: Option<Option<String>>) -> std::sync::Arc<str> {
+        match why.flatten().or_else(|| if command.id == "window.panel" { crate::palette::refusal(app, command) } else { None }) {
+            Some(why) => Hints::take(&mut self.hints.last.reasons, &mut self.hints.made.reasons, &why, || crate::i18n::msg(&why)),
+            None => Hints::take(&mut self.hints.last.unavailable, &mut self.hints.made.unavailable, label, || {
+                crate::i18n::msg(&format!("command `{label}` is not available right now"))
+            }),
+        }
+    }
+}
+
+/// The dimmed rows' reasons in one language, one text for each: most rows with no document open give the same
+/// reason, and a rebuild that leaves a reason as it was keeps its text.
+#[derive(Default)]
+struct Hints {
+    lang: Option<crate::i18n::Lang>,
+    /// What the last rebuild made, which this one takes from.
+    last: HintTexts,
+    /// What this rebuild made or took.
+    made: HintTexts,
+}
+
+/// The reasons' texts: by the English reason, and by the row's label for the rows with none.
+#[derive(Default)]
+struct HintTexts {
+    reasons: std::collections::HashMap<String, std::sync::Arc<str>>,
+    unavailable: std::collections::HashMap<String, std::sync::Arc<str>>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many reason texts this thread's rebuilds made.
+    pub(crate) static HINTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Hints {
+    /// The texts the last rebuild made, for a rebuild in `lang`: none when the language changed.
+    fn renew(self, lang: crate::i18n::Lang) -> Self {
+        let last = if self.lang == Some(lang) { self.made } else { HintTexts::default() };
+        Hints { lang: Some(lang), last, made: HintTexts::default() }
+    }
+
+    /// The text under `key`: this rebuild's, else the last rebuild's, else `make`'s.
+    fn take(
+        last: &mut std::collections::HashMap<String, std::sync::Arc<str>>,
+        made: &mut std::collections::HashMap<String, std::sync::Arc<str>>,
+        key: &str,
+        make: impl FnOnce() -> String,
+    ) -> std::sync::Arc<str> {
+        if let Some(text) = made.get(key) {
+            return text.clone();
+        }
+        let (key, text) = last.remove_entry(key).unwrap_or_else(|| {
+            #[cfg(test)]
+            HINTS_MADE.set(HINTS_MADE.get() + 1);
+            (key.to_owned(), make().into())
+        });
+        made.insert(key, text.clone());
+        text
     }
 }
 
@@ -577,7 +645,8 @@ fn row_state(app: &VectorcraftApp, command: &CommandRef, label: &str, checks: &m
         state = state.title(shown.clone());
     }
     if !enabled {
-        state = state.hint(off_reason_with(app, command, &shown, checks.why_off(app, state_id)));
+        let why = checks.why_off(app, state_id);
+        state = state.hint(checks.off_hint(app, command, &shown, why));
     }
     state
 }
@@ -680,20 +749,20 @@ impl Build<'_> {
         // the state above.
         let appearance_first = crate::dialogs::expand::appearance_first();
         let why = if id == "ui.expandDialog" { self.checks.why_off(self.app, id) } else { None };
-        let tip = if why.as_ref().is_some_and(|w| w.as_deref() == Some(appearance_first)) {
-            Some(crate::i18n::tr(self.lang, appearance_first).to_string())
+        let tip: Option<std::sync::Arc<str>> = if why.as_ref().is_some_and(|w| w.as_deref() == Some(appearance_first)) {
+            Some(crate::i18n::tr(self.lang, appearance_first).into())
         } else if enabled {
             None
         } else {
             // The reason reads the check of the command's state id, which is `id` but for the framework's own rows.
             let why = self.checks.why_off(self.app, crate::keymap::state_id(&command));
-            Some(off_reason_with(self.app, &command, &title, why))
+            Some(self.checks.off_hint(self.app, &command, &title, why))
         };
         if let Some(tip) = tip {
-            state = state.hint(tip.clone());
             if id == "ui.expandDialog" {
-                item = item.tooltip(tip);
+                item = item.tooltip(tip.to_string());
             }
+            state = state.hint(tip);
         }
         self.states.set(command.clone(), state);
         self.refs.push((command.clone(), item.label.clone(), checked.is_some()));
@@ -910,6 +979,25 @@ mod tests {
             assert_eq!(asked.iter().filter(|a| *a == id).count(), 1, "{id}");
             assert!(app.menus.states.get(&CommandRef::new(id)).is_some_and(|s| !s.is_enabled()), "{id} is still dimmed");
         }
+    }
+
+    /// With no document open, the many dimmed rows that give the same reason share one text, and a rebuild that leaves
+    /// the reasons as they were makes no text again.
+    #[test]
+    fn dimmed_rows_share_their_reasons_across_rebuilds() {
+        let mut app = VectorcraftApp::new(vectorcraft_engine::Session::new(), crate::Services::default());
+        let ctx = crate::testing::ui_context();
+        HINTS_MADE.set(0);
+        refresh(&mut app, &ctx);
+        let made = HINTS_MADE.get();
+        let texts = &app.menus.hints.made;
+        assert!(made > 0, "the dimmed rows say why");
+        assert_eq!(made, texts.reasons.len() + texts.unavailable.len(), "each reason's text is made once");
+        let rows = app.menus.rows.as_ref().map_or(0, |r| r.defs.len());
+        assert!(made * 2 < rows, "{made} texts for {rows} rows: the rows with the same reason share its text");
+        app.menus.key = None;
+        refresh(&mut app, &ctx);
+        assert_eq!(HINTS_MADE.get(), made, "a rebuild with the same reasons takes the last rebuild's texts");
     }
 
     /// A rebuild walks the selection's appearance once for Object › Expand…, for its state and its tooltip together.
