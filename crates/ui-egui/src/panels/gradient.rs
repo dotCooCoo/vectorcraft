@@ -102,6 +102,10 @@ pub struct GradientUi {
     /// `paint.editGradient` sorts the stops, so the gradient shown mid-gesture is the last preview
     /// re-sorted: the editor's tags name stops of this one.
     pub(crate) begun: Option<Vec<GradientStop>>,
+    /// The tags of the slider's last previewed stops while its gesture runs. The editor is given its stops back with
+    /// these tags, so an Alt copy (two stops with one tag), a color swap or a stop moved past its neighbor reads as
+    /// the editor's own proposal and not as the app changing the stops under the gesture, which would cancel it.
+    pub(crate) tags: Option<Vec<u64>>,
     /// The press of a double click that asked for a stop's color is still held. Until craft-libs#5131 reaches the
     /// pin, the slider also drags the stop when the pointer drifts during that press, and the moved stop closes the
     /// popover the double click opened: the panel drops that press's slider edits.
@@ -779,10 +783,20 @@ fn host_fields(app: &mut VectorcraftApp, ui: &mut Ui, g: &Gradient, is_grad: boo
 }
 
 /// The editor's stops of `g`: each stop's tag is its index in `g` plus one, which [`app_stops`]
-/// reads back; the opacity is the colour's alpha.
-fn editor_stops(g: &GradientPaint) -> GradientStops {
+/// reads back, or while a slider gesture runs the tag `tags` gives the stop at its index (the
+/// tags of the preview that gave `g` its stops); the opacity is the color's alpha.
+fn editor_stops(g: &GradientPaint, tags: Option<&[u64]>) -> GradientStops {
+    let tags = tags.filter(|t| t.len() == g.gradient.stops.len());
     let stops = g.gradient.stops.iter().zip(1_u64..);
-    GradientStops::new(stops.map(|(s, tag)| ColorStop::new(s.offset, srgba(&s.color, s.opacity)).with_midpoint(s.midpoint).with_tag(tag)).collect())
+    GradientStops::new(
+        stops
+            .enumerate()
+            .map(|(i, (s, index_tag))| {
+                let tag = tags.and_then(|t| t.get(i).copied()).unwrap_or(index_tag);
+                ColorStop::new(s.offset, srgba(&s.color, s.opacity)).with_midpoint(s.midpoint).with_tag(tag)
+            })
+            .collect(),
+    )
 }
 
 /// The app's stops for the editor's `s`, read by the tags [`editor_stops`] gave `base` (a stop of
@@ -831,7 +845,9 @@ fn stops_editor(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, is_gra
         None => app.session.selected_stop().filter(|i| *i < stops.len()).map(StopRef::Color),
     };
     let mut shared = selected;
-    let out = GradientEditor::new(tl!("Gradient"), Bind::given(editor_stops(g)))
+    let panel = &app.ui.gradient_panel;
+    let tags = panel.tags.as_deref().filter(|_| panel.begun.is_some());
+    let out = GradientEditor::new(tl!("Gradient"), Bind::given(editor_stops(g, tags)))
         .rules(StopRules::new(StopRows::Combined).alt_drop(AltDrop::Swap))
         .fields(false)
         .sampler(&sampler)
@@ -867,9 +883,11 @@ fn stops_editor(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, is_gra
     apply_edits(app, &out.edit, EditPath::Preview, |app, s: &GradientStops, phase| {
         let base = app.ui.gradient_panel.begun.clone().unwrap_or_else(|| stops.clone());
         set_stops_keeping_models(app, &app_stops(&g.gradient, &base, s), None, phase);
+        app.ui.gradient_panel.tags = Some(s.color.iter().map(|c| c.tag).collect());
     });
     if matches!(events.last(), Some(EditEvent::Commit { .. } | EditEvent::Cancel { .. } | EditEvent::Set { .. })) {
         app.ui.gradient_panel.begun = None;
+        app.ui.gradient_panel.tags = None;
     }
     // A selection made mid-gesture lands with the gesture's commit, as the stops do.
     if out.selected != selected && (events.is_empty() || events.committed().is_some()) {

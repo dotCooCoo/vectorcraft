@@ -629,6 +629,58 @@ fn a_dropped_swatch_adds_or_recolours_a_stop() {
     assert_eq!(hexes(&rig.app())[0], "#0066cc");
 }
 
+fn offsets(app: &VectorcraftApp) -> Vec<f32> {
+    fill(app).gradient.stops.iter().map(|s| s.offset).collect()
+}
+
+/// A stop dragged with Alt held leaves a copy of itself that follows the pointer for the whole
+/// drag, and the other stops keep their colors, while the button is held and after the release.
+/// One undo removes the copy.
+#[test]
+fn an_alt_drag_moves_a_copy_of_the_stop_and_keeps_the_other_colors() {
+    let stops = json!([{"offset": 0, "color": "#00afec"}, {"offset": 1, "color": "#2a3f9e"}]);
+    let mut rig = Rig::new(app(json!({"gradient": {"stops": stops}})));
+    let (a, b) = (rig.at("Color stop 1 of 2"), rig.at("Color stop 2 of 2"));
+    let by = vec2((b.x - a.x) * 0.6, 0.0);
+    rig.fixture.hold(Modifiers::ALT).drag_hold_at(a, by);
+    assert_eq!(hexes(&rig.app()), ["#00afec", "#00afec", "#2a3f9e"], "held");
+    let held = offsets(&rig.app());
+    assert!(held[1] > 0.5, "the copy follows the pointer past the middle of the bar, at {held:?}");
+    rig.fixture.release_at(a + by);
+    rig.fixture.hold(Modifiers::NONE).settle();
+    assert_eq!(hexes(&rig.app()), ["#00afec", "#00afec", "#2a3f9e"], "released");
+    assert_eq!(offsets(&rig.app())[1], held[1], "the release leaves the copy where the drag held it");
+    rig.app().run("edit.undo", json!({})).unwrap();
+    assert_eq!(hexes(&rig.app()), ["#00afec", "#2a3f9e"]);
+}
+
+fn three_stops() -> Rig {
+    let stops = json!([{"offset": 0, "color": "#ff0000"}, {"offset": 0.5, "color": "#00ff00"}, {"offset": 1, "color": "#0000ff"}]);
+    Rig::new(app(json!({"gradient": {"stops": stops}})))
+}
+
+/// A stop Alt-dragged onto another swaps the two colors and leaves the third stop as it was.
+#[test]
+fn an_alt_drag_onto_another_stop_swaps_their_colors() {
+    let mut rig = three_stops();
+    let (a, b) = (rig.at("Color stop 1 of 3"), rig.at("Color stop 2 of 3"));
+    rig.fixture.hold(Modifiers::ALT).drag_at(a, b - a);
+    rig.fixture.hold(Modifiers::NONE).settle();
+    assert_eq!(hexes(&rig.app()), ["#00ff00", "#ff0000", "#0000ff"]);
+    assert_eq!(offsets(&rig.app()), [0.0, 0.5, 1.0]);
+}
+
+/// A stop dragged past its neighbor moves there with its own color, and the neighbor stays.
+#[test]
+fn a_stop_dragged_past_its_neighbor_keeps_its_color() {
+    let mut rig = three_stops();
+    let (a, b, c) = (rig.at("Color stop 1 of 3"), rig.at("Color stop 2 of 3"), rig.at("Color stop 3 of 3"));
+    rig.drag(a, pos2((b.x + c.x) / 2.0, a.y));
+    assert_eq!(hexes(&rig.app()), ["#00ff00", "#ff0000", "#0000ff"]);
+    let at = offsets(&rig.app());
+    assert!(at[0] == 0.5 && at[1] > 0.5 && at[1] < 1.0, "the moved stop is where the drag ended, at {at:?}");
+}
+
 /// In a CMYK document a colour dropped on the slider of an RGB gradient keeps its model, as the
 /// gradient's other stops do.
 #[test]
