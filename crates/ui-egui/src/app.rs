@@ -13,6 +13,7 @@ use craft::ui::menu::{MenuTitleLook, MenuTitlePad};
 use craft::ui::patterns::form_dialogs::PresetCardLook;
 use craft::ui::primitives::DrawingCursorLook;
 use craft::ui::runtime::drag::{self, OsFiles};
+use craft::ui::runtime::egui::style::EguiStyle;
 use craft::ui::runtime::env::{AltCodeKeys, RootEnv, Scale, ScrubDrags, WindowKey, WordsOverride, with_env};
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::runtime::toast::{self, Toast};
@@ -951,6 +952,9 @@ pub(crate) fn root_env(prefs: &vectorcraft_engine::Prefs, native_ppp: f32, print
     // The Selection, Direct Selection and Hand pointers, the drawing crosshairs and the tool cursors draw in black and
     // white over the artwork in either interface theme.
     root.values.set(DrawingCursorLook::Monochrome);
+    // egui's own style follows the interface theme, so egui-drawn text and fills (the Composite Fonts sample) take the
+    // brightness picked in Preferences rather than the system's.
+    root.values.set(EguiStyle::Theme);
     root.sizes = theme::app_sizes();
     root.values.set(view::zoom_scheme(print, native_ppp));
     root.values.set(if prefs.scrub_numeric_fields { ScrubDrags::LabelOnly } else { ScrubDrags::Off });

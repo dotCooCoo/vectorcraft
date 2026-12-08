@@ -4,7 +4,9 @@
 //! the desktop compositor still reserves that frame for the window surface: the content is drawn
 //! offset by the caption and border while the pointer keeps the un-offset client coordinates
 //! (rust-windowing/winit#2419). `craft::window::native::NativeWindow::keep_borderless` takes the two styles
-//! off and keeps a maximize clear of the taskbar on every edge (#1977, #3242, #3723), one pixel
+//! off a window drawn through OpenGL; other windows keep them, so the desktop animates their
+//! minimize, maximize, restore, open and close (#11286; the app states its renderer with
+//! `set_draws_through_opengl` at startup). The guard also keeps a maximize clear of the taskbar on every edge (#1977, #3242, #3723), one pixel
 //! short of an auto-hidden taskbar's edge, and leaves a full-screen window alone. winit puts the
 //! styles back whenever it changes the window flags (maximize, restore, …), so [`service`]'s guard
 //! runs every frame.

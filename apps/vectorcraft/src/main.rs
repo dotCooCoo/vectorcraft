@@ -833,6 +833,11 @@ fn main() -> std::process::ExitCode {
         if options.renderer != eframe::Renderer::Wgpu {
             log::warn!("Metal listed no graphics adapter that could show the window: drawing with OpenGL");
         }
+        // The custom title bar's windows keep their caption styles on Windows, so the desktop
+        // animates minimize, maximize, restore, open and close (#11286). A window wgpu draws through
+        // its OpenGL backend still has them taken off (`window_frame`, #10797).
+        #[cfg(windows)]
+        craft::window::native::set_draws_through_opengl(Some(options.renderer != eframe::Renderer::Wgpu));
         // One frame queued, not two: the canvas is rasterized on the CPU and the GPU only
         // composites it, so the window answers the pointer a frame sooner (#444).
         // `--present-mode` and `--frame-latency` change it for a launch, and Low-Latency Drawing
