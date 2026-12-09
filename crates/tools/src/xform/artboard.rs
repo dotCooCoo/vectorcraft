@@ -217,7 +217,7 @@ impl ArtboardTool {
             return Point::new(p.x.round(), p.y.round());
         }
         if cx.snap_to_grid {
-            return craft_geom::snap::snap_point_to_grid(p, cx.grid_step());
+            return cx.snap_grid_point(p);
         }
         let Some(t) = &self.targets else { return p };
         let offsets: &[Vec2] = if bleed == Vec2::ZERO { &[] } else { &[bleed] };
@@ -236,7 +236,7 @@ impl ArtboardTool {
             return Vec2::new((tl.x + d.x).round() - tl.x, (tl.y + d.y).round() - tl.y);
         }
         if cx.snap_to_grid {
-            return craft_geom::snap::snap_point_to_grid(tl + d, cx.grid_step()) - tl;
+            return cx.snap_grid_point(tl + d) - tl;
         }
         let Some(t) = (if copy { &self.copy_targets } else { &self.targets }) else { return d };
         let moved = rect + d;
@@ -266,7 +266,8 @@ impl ArtboardTool {
             return d + u * slide_along(Vec2::new(tl.x.round() - tl.x, tl.y.round() - tl.y), u);
         }
         if cx.snap_to_grid {
-            return d + u * slide_along(craft_geom::snap::snap_point_to_grid(tl, cx.grid_step()) - tl, u);
+            let pull = craft_geom::snap::snap_point_to_grid(tl, cx.grid_step()) - tl;
+            return d + u * cx.grid_adjustment(slide_along(pull, u));
         }
         let Some(t) = (if copy { &self.copy_targets } else { &self.targets }) else { return d };
         let moved = rect + d;

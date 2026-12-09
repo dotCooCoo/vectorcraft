@@ -373,7 +373,8 @@ impl MoveSnap {
         if cx.snap_to_grid
             && let Some(b) = self.bounds
         {
-            d += grid_pull(b + d, cx.grid_step());
+            let pull = grid_pull(b + d, cx.grid_step());
+            d += Vec2::new(cx.grid_adjustment(pull.x), cx.grid_adjustment(pull.y));
         }
         if let Some(t) = points {
             let (q, ov) = t.snap_point(start + d, cx.tol(cx.snap_tolerance));
@@ -459,7 +460,7 @@ impl MoveSnap {
         if cx.snap_to_grid
             && let Some(b) = self.bounds
         {
-            d += u * along(grid_pull(b + d, cx.grid_step()));
+            d += u * cx.grid_adjustment(along(grid_pull(b + d, cx.grid_step())));
         }
         if let Some(t) = points {
             let (q, ov) = t.snap_point_along(start + d, u, cx.tol(cx.snap_tolerance));
