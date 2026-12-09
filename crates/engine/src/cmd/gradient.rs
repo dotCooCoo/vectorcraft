@@ -435,6 +435,15 @@ struct EditedPaint {
 }
 
 impl Session {
+    /// A new ramp whose first stop carries an existing solid fill's color and link.
+    pub fn gradient_from_fill_color(&self, fill: &Paint) -> Option<GradientPaint> {
+        let Paint::Solid { color, swatch, tint } = fill else { return None };
+        let model = super::paint::new_color_model(self, &Value::Null);
+        let mut ramp = gradient_for_edit(&Paint::None, model.as_ref());
+        ramp.gradient.stops.first_mut()?.set_color(*color, swatch.clone().map(|name| (name, *tint)));
+        Some(ramp)
+    }
+
     /// Does `paint.editGradient` without `ids` edit objects on the fill (or the stroke, `stroke`)? It does not
     /// while the active tool paints with the chosen fill (or stroke: [`Session::tool_paints`]) or when nothing it
     /// can paint is selected (a Live Paint group stands only for its faces in a fill edit and its edges in a stroke

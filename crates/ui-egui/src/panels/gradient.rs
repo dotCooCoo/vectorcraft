@@ -600,7 +600,15 @@ pub(crate) fn type_row(app: &mut VectorcraftApp, ui: &mut Ui) {
         Text::new(tl!("Type:")).shade(Shade::Muted).show(ui);
         let pick = Segmented::new(tl!("Type"), lit(kind), &entries).show(ui);
         if let Some(k) = pick.events.committed() {
-            edit(app, json!({"kind": k.label().to_lowercase()}), Live::Released);
+            let mut params = json!({"kind": k.label().to_lowercase()});
+            if kind.is_none()
+                && *k != GradientKind::Freeform
+                && let Some(FillDraft::Solid(ramp)) = fill_draft(app, ui.ctx())
+            {
+                params["stops"] = stops_json(&ramp.gradient.stops);
+                params["keepModel"] = json!(true);
+            }
+            edit(app, params, Live::Released);
         }
     });
 }
@@ -651,6 +659,22 @@ fn current(app: &VectorcraftApp) -> Option<GradientPaint> {
         Paint::Gradient(g) => Some(*g),
         _ => None,
     }
+}
+
+enum FillDraft {
+    Solid(GradientPaint),
+    Mixed,
+}
+
+fn fill_draft(app: &VectorcraftApp, ctx: &egui::Context) -> Option<FillDraft> {
+    let session = &app.session;
+    if !session.fill_active || session.tool_paints(false) || session.active().is_none_or(|st| st.selection.is_empty()) {
+        return None;
+    }
+    if super::active_mixed(app, ctx) {
+        return Some(FillDraft::Mixed);
+    }
+    session.gradient_from_fill_color(&active_paint(app)).map(FillDraft::Solid)
 }
 
 /// Edit the gradient behind the active proxy (`paint.editGradient` params).
@@ -815,7 +839,11 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
 fn body(app: &mut VectorcraftApp, ui: &mut Ui) {
     let gp = current(app);
     let is_grad = gp.is_some();
-    let g = gp.unwrap_or_else(|| GradientPaint::new(Gradient::default()));
+    let g = gp.unwrap_or_else(|| match fill_draft(app, ui.ctx()) {
+        Some(FillDraft::Solid(ramp)) => ramp,
+        Some(FillDraft::Mixed) => app.session.last_gradient.clone(),
+        None => GradientPaint::new(Gradient::default()),
+    });
     let kind = g.gradient.kind;
     let hidden = part_hidden(app, HIDE_OPTIONS);
     // Header: the thumbnail and its swatch menu, the type buttons and Edit Gradient.
@@ -1195,7 +1223,15 @@ fn fill_box(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, is_grad: b
         if thumb.activation.is_some_and(|a| a.mods.cmd) {
             reset_to_linear_white_black(app);
         } else if !is_grad {
-            edit(app, json!({}), Live::Released);
+            match fill_draft(app, ui.ctx()) {
+                Some(FillDraft::Solid(ramp)) => {
+                    app.run("paint.setFill", super::swatch_paint_params(&Paint::Gradient(Box::new(ramp)))).ok();
+                }
+                Some(FillDraft::Mixed) => {
+                    app.run("paint.lastGradient", json!({ "stroke": false })).ok();
+                }
+                None => edit(app, json!({}), Live::Released),
+            }
         }
     }
     let swatches = gradient_swatches(app);

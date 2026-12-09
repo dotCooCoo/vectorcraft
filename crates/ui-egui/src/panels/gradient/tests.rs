@@ -119,6 +119,57 @@ fn app(fill: Value) -> VectorcraftApp {
     app
 }
 
+#[test]
+fn gradient_controls_use_the_solid_fill_as_the_first_stop() {
+    let fill = Color::rgb8(32, 150, 95);
+    let mut rig = Rig::new(app(json!({ "color": "#20965f" })));
+    for (control, kind) in [("Gradient Fill", GradientKind::Linear), ("Radial Gradient", GradientKind::Radial)] {
+        rig.click(control);
+        let ramp = current(&rig.app()).expect("the selected artwork has a gradient");
+        assert_eq!(ramp.gradient.kind, kind);
+        assert_eq!(ramp.gradient.stops[0].color, fill);
+        assert_ne!(ramp.gradient.stops[1].color, fill);
+        rig.app().run("edit.undo", json!({})).unwrap();
+        assert_eq!(active_paint(&rig.app()), Paint::solid(fill), "one undo restores the original fill");
+        rig.fixture.settle();
+    }
+}
+
+#[test]
+fn gradient_fill_uses_the_last_ramp_for_a_mixed_selection() {
+    let mut app = app(json!({ "gradient": { "stops": [
+        { "offset": 0, "color": "#ad173d" }, { "offset": 1, "color": "#0048bd" }
+    ] } }));
+    let first = app.session.active().unwrap().selection.objects[0];
+    app.run("paint.setFill", json!({ "color": "#20965f" })).unwrap();
+    let second = app.run("shape.rectangle", json!({ "x": 220, "y": 100, "width": 40, "height": 40 })).unwrap()["id"].as_u64().unwrap();
+    app.run("paint.setFill", json!({ "color": "#e6ad02" })).unwrap();
+    app.run("select.set", json!({ "ids": [first.0, second] })).unwrap();
+    let mut rig = Rig::new(app);
+    rig.click("Gradient Fill");
+    for id in [first.0, second] {
+        rig.app().run("select.set", json!({ "ids": [id] })).unwrap();
+        let ramp = current(&rig.app()).expect("the selected rectangle has the last gradient");
+        assert_eq!(ramp.gradient.stops[0].color, Color::rgb8(173, 23, 61));
+        assert_eq!(ramp.gradient.stops[1].color, Color::rgb8(0, 72, 189));
+    }
+}
+
+#[test]
+fn the_seeded_gradient_stop_keeps_the_solid_fills_spot_ink_and_tint() {
+    let mut app = app(json!({ "color": "#20965f" }));
+    app.run("file.documentColorMode", json!({ "mode": "cmyk" })).unwrap();
+    app.run("swatch.new", json!({ "name": "Spot ink", "color": { "c": 0, "m": 80, "y": 60, "k": 10 }, "spot": true })).unwrap();
+    app.run("paint.setFill", json!({ "swatch": "Spot ink", "tint": 45 })).unwrap();
+    let Paint::Solid { color, swatch, tint } = active_paint(&app) else { panic!("a linked solid fill") };
+    let mut rig = Rig::new(app);
+    rig.click("Gradient Fill");
+    let ramp = current(&rig.app()).expect("the selected artwork has a gradient");
+    let first = &ramp.gradient.stops[0];
+    assert_eq!((first.color, &first.swatch, first.tint), (color, &swatch, tint));
+    assert!(ramp.gradient.stops[1].swatch.is_none(), "the far end uses process color");
+}
+
 /// The Gradient panel in a framework fixture over one app: the trials drive it through its
 /// controls' accessible names and read the app. Each `app()` borrow ends before the next drive.
 struct Rig {
