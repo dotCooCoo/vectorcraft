@@ -9044,8 +9044,8 @@ the whole appearance stack of each path, compound path and type object it reache
 active; type whose own stack has fill or stroke rows gets the picked rows below its Characters row, and its
 characters keep no fill or stroke. A copy of some fill or stroke attributes onto the selection writes the focal fill
 and stroke of each selected path, compound path and type object: the Appearance panel's active row where it is a row
-of that kind (in the other selected objects, the row equal to it, else the row at the same place, as a swatch click
-picks it), otherwise the topmost row of that kind, and leaves the other rows as they are. A selected group's members
+of that kind (in the other selected objects, the row equal to it, else the row at the same place when it is of that
+kind, as a swatch click picks it), otherwise the topmost row of that kind, and leaves the other rows as they are. A selected group's members
 take the copy on their topmost rows. On a path directly in a graph series, an axis line, a tick mark or a radar ring,
 a copy always writes the topmost rows, which the graph keeps. Type whose own stack has a fill row takes the picked
 fill attributes on its focal fill row and keeps its characters' fill, and the same holds for a stroke row. A graph

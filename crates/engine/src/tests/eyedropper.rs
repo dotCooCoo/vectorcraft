@@ -1451,3 +1451,66 @@ fn a_sampled_color_goes_to_the_active_fill_row_of_type() {
     assert_eq!(fill_hex(&n, Some(row)), "#ff0000");
     assert_eq!(character_fill(&n), "#000000");
 }
+
+fn row_hexes(n: &Node) -> Vec<String> {
+    let ap = &n.appearance;
+    (0..ap.items.len())
+        .map(|i| {
+            let (kind, paint) =
+                if ap.items[i].is_fill() { ("fill", &ap.fill_at(Some(i)).unwrap().paint) } else { ("stroke", &ap.stroke_at(Some(i)).unwrap().paint) };
+            format!("{kind} {}", paint.color().unwrap().to_hex())
+        })
+        .collect()
+}
+
+/// The source and target of [`source_and_target`], and a second target whose stack is built from `rows` (fill or
+/// stroke, color; paint order), selected after the first target with the first target's row `active` active.
+fn two_targets_with_an_active_row(s: &mut Session, rows: &[(bool, &str)], active: usize) -> (NodeId, NodeId, NodeId) {
+    let (src, first) = source_and_target(s);
+    let second = rect(s, 100.0);
+    while let Some(i) = node(s, second).appearance.items.len().checked_sub(1) {
+        s.execute("appearance.removeItem", &json!({"index": i})).unwrap();
+    }
+    for (fill, color) in rows {
+        s.execute(if *fill { "appearance.addFill" } else { "appearance.addStroke" }, &json!({})).unwrap();
+        let top = node(s, second).appearance.items.len() - 1;
+        s.execute("appearance.setItem", &json!({"index": top, "color": color})).unwrap();
+    }
+    let built: Vec<String> = rows.iter().map(|(fill, c)| format!("{} {c}", if *fill { "fill" } else { "stroke" })).collect();
+    assert_eq!(row_hexes(&node(s, second)), built, "the second target's stack");
+    s.execute("select.set", &json!({"ids": [first.0, second.0]})).unwrap();
+    s.execute("appearance.setActiveItem", &json!({"index": active})).unwrap();
+    s.execute("eyedropper.setOptions", &json!({"pickUp": {"appearance": {"stroke": {"weight": false}}}})).unwrap();
+    (src, first, second)
+}
+
+/// With a fill row active, a pick of some attributes writes the topmost stroke of another selected object, even where
+/// the row at the active row's place there is a stroke.
+#[test]
+fn an_active_fill_row_leaves_the_other_targets_strokes_on_their_top_row() {
+    let mut s = session();
+    let (src, first, second) = two_targets_with_an_active_row(&mut s, &[(false, "#00ff00"), (true, "#00ffff"), (false, "#ffff00")], 0);
+    s.execute("appearance.copyFrom", &json!({"source": src.0})).unwrap();
+    assert_eq!(row_hexes(&node(&s, first)), ["fill #ff0000", "stroke #0000ff"]);
+    assert_eq!(row_hexes(&node(&s, second)), ["stroke #00ff00", "fill #ff0000", "stroke #0000ff"]);
+}
+
+/// With a stroke row active, a pick of some attributes writes the topmost fill of another selected object, even where
+/// the row at the active row's place there is a lower fill.
+#[test]
+fn an_active_stroke_row_leaves_the_other_targets_fills_on_their_top_row() {
+    let mut s = session();
+    let (src, first, second) = two_targets_with_an_active_row(&mut s, &[(false, "#ffff00"), (true, "#00ff00"), (true, "#00ffff")], 1);
+    s.execute("appearance.copyFrom", &json!({"source": src.0})).unwrap();
+    assert_eq!(row_hexes(&node(&s, first)), ["fill #ff0000", "stroke #0000ff"]);
+    assert_eq!(row_hexes(&node(&s, second)), ["stroke #0000ff", "fill #00ff00", "fill #ff0000"]);
+}
+
+/// Where the row at the active fill row's place in another selected object is a lower fill, the pick writes that fill.
+#[test]
+fn an_active_fill_row_writes_the_lower_fill_at_its_place_in_another_target() {
+    let mut s = session();
+    let (src, _, second) = two_targets_with_an_active_row(&mut s, &[(true, "#00ff00"), (false, "#ffff00"), (true, "#00ffff")], 0);
+    s.execute("appearance.copyFrom", &json!({"source": src.0})).unwrap();
+    assert_eq!(row_hexes(&node(&s, second)), ["fill #ff0000", "stroke #0000ff", "fill #00ffff"]);
+}
