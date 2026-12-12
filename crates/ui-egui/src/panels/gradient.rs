@@ -677,6 +677,18 @@ fn fill_draft(app: &VectorcraftApp, ctx: &egui::Context) -> Option<FillDraft> {
     session.gradient_from_fill_color(&active_paint(app)).map(FillDraft::Solid)
 }
 
+fn apply_fill_draft(app: &mut VectorcraftApp, ctx: &egui::Context) {
+    match fill_draft(app, ctx) {
+        Some(FillDraft::Solid(ramp)) => {
+            app.run("paint.setFill", super::swatch_paint_params(&Paint::Gradient(Box::new(ramp)))).ok();
+        }
+        Some(FillDraft::Mixed) => {
+            app.run("paint.lastGradient", json!({ "stroke": false })).ok();
+        }
+        None => edit(app, json!({}), Live::Released),
+    }
+}
+
 /// Edit the gradient behind the active proxy (`paint.editGradient` params).
 fn edit(app: &mut VectorcraftApp, params: Value, phase: Live) {
     let mut p = params;
@@ -1223,15 +1235,7 @@ fn fill_box(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, is_grad: b
         if thumb.activation.is_some_and(|a| a.mods.cmd) {
             reset_to_linear_white_black(app);
         } else if !is_grad {
-            match fill_draft(app, ui.ctx()) {
-                Some(FillDraft::Solid(ramp)) => {
-                    app.run("paint.setFill", super::swatch_paint_params(&Paint::Gradient(Box::new(ramp)))).ok();
-                }
-                Some(FillDraft::Mixed) => {
-                    app.run("paint.lastGradient", json!({ "stroke": false })).ok();
-                }
-                None => edit(app, json!({}), Live::Released),
-            }
+            apply_fill_draft(app, ui.ctx());
         }
     }
     let swatches = gradient_swatches(app);
@@ -1605,9 +1609,9 @@ fn stops_editor(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, is_gra
         .show(ui);
     let events = &out.edit.events;
     if !is_grad {
-        // The slider shows the default gradient: an edit of it applies a gradient first.
+        // Commit the displayed draft before editing its stops.
         if events.committed().is_some() {
-            edit(app, json!({}), Live::Released);
+            apply_fill_draft(app, ui.ctx());
         }
         return;
     }

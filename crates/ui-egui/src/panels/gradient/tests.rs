@@ -136,6 +136,19 @@ fn gradient_controls_use_the_solid_fill_as_the_first_stop() {
 }
 
 #[test]
+fn editing_the_gradient_slider_applies_the_displayed_fill_draft() {
+    let fill = Color::rgb8(32, 150, 95);
+    let mut rig = Rig::new(app(json!({ "color": "#20965f" })));
+    let first = rig.at("Color stop 1 of 2");
+    let last = rig.at("Color stop 2 of 2");
+    rig.drag(last, last - (last - first) * 0.25);
+    let ramp = current(&rig.app()).expect("editing the draft slider makes a gradient");
+    assert_eq!(ramp.gradient.stops[0].color, fill);
+    rig.app().run("edit.undo", json!({})).unwrap();
+    assert_eq!(active_paint(&rig.app()), Paint::solid(fill));
+}
+
+#[test]
 fn gradient_fill_uses_the_last_ramp_for_a_mixed_selection() {
     let mut app = app(json!({ "gradient": { "stops": [
         { "offset": 0, "color": "#ad173d" }, { "offset": 1, "color": "#0048bd" }
