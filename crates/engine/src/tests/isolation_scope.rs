@@ -1,5 +1,4 @@
-//! In isolation mode a tool that looks for art under its gesture changes only the art in the
-//! isolated object.
+//! Regression tests for isolation-scoped discovery, retained picks and canceled edits.
 
 use serde_json::{Value, json};
 use vectorcraft_doc::Node;
@@ -93,7 +92,6 @@ fn area_tools_leave_art_outside_the_isolated_group() {
     for tool in ["knife", "eraser", "warp"] {
         wrong.check_tool(tool, square, &across);
     }
-    wrong.check_tool("blobBrush", red_square, &across);
     wrong.assert_none();
 }
 
@@ -167,8 +165,8 @@ fn live_art_tools_leave_art_outside_the_isolated_group() {
     wrong.assert_none();
 }
 
-/// With one path of a compound path isolated, the Knife cuts that path and leaves the rest of the
-/// compound path as it was.
+/// With one path of a compound path isolated, the Knife cuts that path and leaves the other
+/// member unchanged.
 #[test]
 fn knife_cuts_the_isolated_member_of_a_compound_path() {
     let mut s = session();
@@ -676,4 +674,268 @@ fn canceled_shaper_group_restores_isolated_original() {
         assert_eq!(s.doc().unwrap().doc, before);
         assert_eq!(s.doc().unwrap().isolation, Some(original));
     }
+}
+
+#[test]
+fn blob_brush_merges_the_original_inside_path() {
+    let mut s = session();
+    let outside = red_square(&mut s, 300.0)[0];
+    let inside = red_square(&mut s, 100.0)[0];
+    let marker = rect(&mut s, 100.0, 450.0, 10.0, 10.0);
+    run(&mut s, "select.set", json!({"ids":[inside.0,marker.0]}));
+    let group = id_of(&run(&mut s, "object.group", json!({})));
+    run(&mut s, "object.isolate", json!({"id":group.0}));
+    let before_outside = (s.doc().unwrap().doc.parent_of(outside), node(&s, outside));
+    let before_inside = node(&s, inside).unwrap().path_data().unwrap().clone();
+    s.select_tool("blobBrush", ViewInfo::default()).unwrap();
+    let across = [(-20.0, 150.0), (50.0, 150.0), (120.0, 150.0)];
+    drag(&mut s, 300.0, &across, Mods::default());
+    assert_eq!((s.doc().unwrap().doc.parent_of(outside), node(&s, outside)), before_outside);
+    drag(&mut s, 100.0, &across, Mods::default());
+    assert_ne!(node(&s, inside).unwrap().path_data().unwrap(), &before_inside);
+    assert_eq!(s.doc().unwrap().doc.parent_of(inside), Some(group));
+    assert_eq!((s.doc().unwrap().doc.parent_of(outside), node(&s, outside)), before_outside);
+}
+
+#[test]
+fn symbol_restack_stays_inside_the_isolated_parent() {
+    for backward in [false, true] {
+        let mut s = session();
+        rect(&mut s, 100.0, 100.0, 100.0, 100.0);
+        let a = id_of(&run(&mut s, "symbol.new", json!({"name":"Box"})));
+        let b = id_of(&run(&mut s, "symbol.place", json!({"name":"Box","x":150,"y":150})));
+        let isolated = if backward { b } else { a };
+        run(&mut s, "object.isolate", json!({"id":isolated.0}));
+        let before = s.doc().unwrap().doc.clone();
+        let params = json!({"tool":"shift","shift":true,"alt":backward,"points":[[150,150]],"radius":200});
+        assert_eq!(run(&mut s, "symbol.adjust", params.clone())["count"], json!(0));
+        assert_eq!(s.doc().unwrap().doc, before);
+        run(&mut s, "object.exitIsolation", json!({"all":true}));
+        run(&mut s, "select.set", json!({"ids":[a.0,b.0]}));
+        let group = id_of(&run(&mut s, "object.group", json!({})));
+        run(&mut s, "object.isolate", json!({"id":group.0}));
+        run(&mut s, "select.set", json!({"ids":[isolated.0]}));
+        let before = node(&s, group);
+        assert!(s.execute("symbol.adjust", &json!({"tool":"shift","shift":"invalid"})).is_err());
+        assert_eq!(node(&s, group), before);
+        assert_eq!(run(&mut s, "symbol.adjust", params)["count"], json!(1));
+        assert_ne!(node(&s, group), before);
+    }
+}
+
+#[test]
+fn bucket_chooses_the_nearest_isolated_edge_before_outside_edges() {
+    for gesture in [false, true] {
+        let mut s = session();
+        let a = red_square(&mut s, 100.0)[0];
+        let b = red_square(&mut s, 102.0)[0];
+        let group = id_of(&run(&mut s, "livePaint.make", json!({"ids":[a.0,b.0]})));
+        let edge = NodeId(run(&mut s, "livePaint.strokeEdge", json!({"group":group.0,"point":[100,150]}))["edge"].as_u64().unwrap());
+        run(&mut s, "object.isolate", json!({"id":edge.0}));
+        let before = node(&s, group).unwrap();
+        let before_edge = node(&s, edge);
+        assert!(s.execute("livePaint.strokeEdge", &json!({"group":group.0,"point":[102,150],"tolerance":0.1})).is_err());
+        assert_eq!(node(&s, group).as_ref(), Some(&before));
+        if gesture {
+            run(&mut s, "paint.setStroke", json!({"color":"#00ff00","ids":[]}));
+            s.select_tool("livePaintBucket", ViewInfo::default()).unwrap();
+            drag(&mut s, 0.0, &[(102.0, 150.0), (102.0, 150.0)], Mods { shift: true, ..Default::default() });
+        } else {
+            let result = run(&mut s, "livePaint.strokeEdge", json!({"group":group.0,"point":[102,150],"tolerance":4,"color":"#00ff00"}));
+            assert_eq!(result["edge"], json!(edge.0));
+            assert_eq!(result["count"], json!(1));
+        }
+        assert_ne!(node(&s, edge), before_edge);
+        for sibling in before.children().unwrap().iter().filter(|n| n.id != edge) {
+            assert_eq!(node(&s, sibling.id).as_ref(), Some(sibling.as_ref()));
+        }
+    }
+}
+
+#[test]
+fn shaper_enumerates_isolated_containers_with_live_effects() {
+    for layer in [false, true] {
+        let mut s = session();
+        let a = rect(&mut s, 100.0, 100.0, 100.0, 100.0);
+        let b = rect(&mut s, 150.0, 100.0, 100.0, 100.0);
+        let root = if layer {
+            s.doc().unwrap().doc.parent_of(a).unwrap()
+        } else {
+            run(&mut s, "select.set", json!({"ids":[a.0,b.0]}));
+            id_of(&run(&mut s, "object.group", json!({})))
+        };
+        let effect = vectorcraft_doc::Effect { id: "stylize.dropShadow".into(), params: json!({"x":4,"y":0}), visible: true };
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).node_mut(root).unwrap().appearance.effects.push(effect.clone());
+        run(&mut s, "object.isolate", json!({"id":root.0}));
+        let before = node(&s, root);
+        assert!(s.execute("shaper.scribble", &json!({"points":[]})).is_err());
+        assert_eq!(node(&s, root), before);
+        assert!(run(&mut s, "shaper.scribble", json!({"points":[[800,800],[810,810]]}))["id"].is_null());
+        assert_eq!(node(&s, root), before);
+        let made = id_of(&run(&mut s, "shaper.scribble", json!({"points":[[110,120],[130,130]]})));
+        assert_eq!(s.doc().unwrap().doc.parent_of(made), Some(root));
+        assert_eq!(node(&s, root).unwrap().appearance.effects, vec![effect]);
+        assert_eq!(s.doc().unwrap().isolation, Some(root));
+    }
+}
+
+#[test]
+fn canceled_deletion_restores_choices_made_before_it_and_discards_missing_roots() {
+    for joined in [false, true] {
+        for choice in ["repeat", "otherBefore", "newBefore", "new", "existing", "exit", "failed"] {
+            let mut s = session();
+            let other = rect(&mut s, 300.0, 100.0, 100.0, 100.0);
+            let root = rect(&mut s, 100.0, 100.0, 100.0, 100.0);
+            run(&mut s, "object.isolate", json!({"id":root.0}));
+            let before = s.doc().unwrap().doc.clone();
+            s.begin_undo_group();
+            let scope = joined.then(|| s.begin_undo_scope().unwrap());
+            let deleted = match choice {
+                "otherBefore" => other,
+                "newBefore" => {
+                    run(&mut s, "object.exitIsolation", json!({"all":true}));
+                    rect(&mut s, 500.0, 100.0, 100.0, 100.0)
+                }
+                _ => root,
+            };
+            run(&mut s, "object.isolate", json!({"id":deleted.0}));
+            run(&mut s, "edit.clear", json!({"ids":[deleted.0]}));
+            assert_eq!(s.doc().unwrap().isolation, None);
+            let expected = match choice {
+                "otherBefore" => Some(other),
+                "new" => {
+                    let new = rect(&mut s, 500.0, 100.0, 100.0, 100.0);
+                    run(&mut s, "object.isolate", json!({"id":new.0}));
+                    Some(root)
+                }
+                "existing" => {
+                    run(&mut s, "object.isolate", json!({"id":other.0}));
+                    Some(other)
+                }
+                "exit" => {
+                    run(&mut s, "object.exitIsolation", json!({"all":true}));
+                    None
+                }
+                "failed" => {
+                    assert!(s.execute("object.isolate", &json!({"id":u64::MAX})).is_err());
+                    Some(root)
+                }
+                _ => Some(root),
+            };
+            if let Some(scope) = scope {
+                s.end_undo_scope(scope, true);
+                assert_eq!(s.doc().unwrap().isolation, expected, "scope: {choice}");
+            }
+            s.end_undo_group(true);
+            assert_eq!(s.doc().unwrap().doc, before);
+            assert_eq!(s.doc().unwrap().isolation, expected, "group: {choice}");
+        }
+    }
+}
+
+#[test]
+fn canceled_mode_exits_restore_editing_layer_isolation() {
+    for mode in ["pattern", "mask", "symbol"] {
+        for joined in [false, true] {
+            let mut s = session();
+            let outside = rect(&mut s, 500.0, 100.0, 100.0, 100.0);
+            let art = rect(&mut s, 100.0, 100.0, 100.0, 100.0);
+            let exit = match mode {
+                "pattern" => {
+                    run(&mut s, "object.pattern.make", json!({"ids":[art.0],"name":"Tiles"}));
+                    "object.pattern.done"
+                }
+                "mask" => {
+                    let mask = rect(&mut s, 100.0, 100.0, 50.0, 100.0);
+                    run(&mut s, "transparency.makeOpacityMask", json!({"ids":[art.0,mask.0]}));
+                    run(&mut s, "transparency.editOpacityMask", json!({"id":art.0}));
+                    "transparency.stopEditingOpacityMask"
+                }
+                _ => {
+                    run(&mut s, "symbol.new", json!({"name":"Box"}));
+                    run(&mut s, "symbol.edit", json!({"name":"Box"}));
+                    "symbol.exitEditing"
+                }
+            };
+            let before = s.doc().unwrap().doc.clone();
+            let isolation = s.doc().unwrap().isolation;
+            assert!(isolation.is_some());
+            s.begin_undo_group();
+            let scope = joined.then(|| s.begin_undo_scope().unwrap());
+            // Ensure an explicit symbol exit retains an edit rather than dropping the entry step.
+            let editing_art = rect(&mut s, 250.0, 100.0, 10.0, 10.0);
+            assert!(s.execute("object.isolate", &json!({"id":u64::MAX})).is_err());
+            assert!(node(&s, editing_art).is_some());
+            run(&mut s, exit, json!({}));
+            if let Some(scope) = scope {
+                s.end_undo_scope(scope, true);
+                assert_eq!(s.doc().unwrap().isolation, isolation, "scope: {mode}");
+            }
+            s.end_undo_group(true);
+            assert_eq!(s.doc().unwrap().doc, before, "{mode}");
+            assert_eq!(s.doc().unwrap().isolation, isolation, "{mode}");
+            let outside_before = node(&s, outside);
+            run(&mut s, "select.none", json!({}));
+            run(&mut s, "path.knife", json!({"points":[[480,150],[620,150]]}));
+            assert_eq!(node(&s, outside), outside_before, "{mode}");
+        }
+    }
+}
+
+fn check_canceled_symbol_mode_change(automatic_exit: bool) {
+    for joined in [false, true] {
+        let mut s = session();
+        rect(&mut s, 300.0, 100.0, 100.0, 100.0);
+        run(&mut s, "symbol.new", json!({"name":"Box"}));
+        let root = if automatic_exit {
+            let result = run(&mut s, "symbol.edit", json!({"name":"Box"}));
+            let layer = NodeId(result["layer"].as_u64().unwrap());
+            node(&s, layer).unwrap().children().unwrap()[0].id
+        } else {
+            rect(&mut s, 100.0, 100.0, 100.0, 100.0)
+        };
+        run(&mut s, "object.isolate", json!({"id":root.0}));
+        let before = s.doc().unwrap().doc.clone();
+        s.begin_undo_group();
+        let scope = joined.then(|| s.begin_undo_scope().unwrap());
+        if automatic_exit {
+            run(&mut s, "symbol.delete", json!({"name":"Box"}));
+        } else {
+            run(&mut s, "path.knife", json!({"points":[[80,150],[220,150]]}));
+            run(&mut s, "symbol.edit", json!({"name":"Box"}));
+        }
+        if let Some(scope) = scope {
+            s.end_undo_scope(scope, true);
+            assert_eq!(s.doc().unwrap().isolation, Some(root));
+        }
+        s.end_undo_group(true);
+        assert_eq!(s.doc().unwrap().doc, before);
+        assert_eq!(s.doc().unwrap().isolation, Some(root));
+    }
+}
+
+#[test]
+fn canceled_symbol_entry_restores_the_prior_scope() {
+    check_canceled_symbol_mode_change(false);
+}
+
+#[test]
+fn canceled_automatic_symbol_exit_restores_the_prior_scope() {
+    check_canceled_symbol_mode_change(true);
+}
+
+#[test]
+fn canceled_creation_clears_isolation_without_a_prior_root() {
+    let mut s = session();
+    s.begin_undo_group();
+    let new = rect(&mut s, 100.0, 100.0, 100.0, 100.0);
+    run(&mut s, "object.isolate", json!({"id":new.0}));
+    s.end_undo_group(true);
+    assert_eq!(s.doc().unwrap().isolation, None);
+    assert!(node(&s, new).is_none());
+    let reachable = rect(&mut s, 100.0, 100.0, 100.0, 100.0);
+    run(&mut s, "select.none", json!({}));
+    let before = node(&s, reachable);
+    run(&mut s, "path.knife", json!({"points":[[80,150],[220,150]]}));
+    assert_ne!(node(&s, reachable), before);
 }

@@ -938,7 +938,8 @@ pub(super) fn lp_stroke_edge(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(id) = through.iter().find(|id| !group_edges.contains(id) || !seen.insert(**id)) {
             return Err(bad(C, format!("through: {id} is not an edge of {g}, or is given twice")));
         }
-        let start = b::visible_edge_near(n, pt, tol).ok_or_else(|| EngineError::Other("no Live Paint edge near that point".into()))?;
+        let start = b::visible_edge_near_where(n, pt, tol, |id| vectorcraft_tools::in_isolation(d, isolation, id))
+            .ok_or_else(|| EngineError::Other("no Live Paint edge near that point".into()))?;
         let eid = start.id;
         let like = like.unwrap_or_else(|| b::lp_stroke_paint(start));
         let mut targets: Vec<NodeId> = match scope {

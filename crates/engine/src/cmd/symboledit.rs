@@ -242,6 +242,8 @@ pub(crate) fn leave(s: &mut Session, _: &Value) -> Result<Value> {
         }
     }
     leave_editing(s, &se)?;
+    let st = s.doc_mut()?;
+    st.choose_isolation(st.isolation);
     Ok(json!({ "name": se.symbol }))
 }
 
@@ -280,7 +282,6 @@ pub(crate) fn leave_editing(s: &mut Session, se: &SymbolEdit) -> Result<()> {
     let st = s.doc_mut()?;
     st.symbol_edit_return = Return::default();
     go_back(st, se);
-    st.choose_isolation(st.isolation);
     st.revision += 1;
     Ok(())
 }

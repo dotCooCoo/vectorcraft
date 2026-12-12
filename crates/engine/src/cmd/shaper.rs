@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shaper",
             [],
             None,
-            "{points: [[x,y]…], ids?: [id…] (default: nearby art, in isolation mode in the isolated object), tolerance?: pt (4)} interior scribbles remove fills; scribbles through several regions merge with the origin fill; ending outside removes fills and boundary strokes; outside scribbles erase stroke pieces. Originals remain editable; in Construction mode or with an original source isolated, the enclosing Shaper Group is replaced and isolation ends; isolated compound members are refused, isolate the whole compound first → {id, regions, strokes}",
+            "{points: [[x,y]…], ids?: [id…] (default: two or more selected objects as-is, even outside isolation, else nearby art within isolation), tolerance?: pt (4)} interior scribbles remove fills; scribbles through several regions merge with the origin fill; ending outside removes fills and boundary strokes; outside scribbles erase stroke pieces. Originals remain editable; in Construction mode or with an original source isolated, the enclosing Shaper Group is replaced and source isolation ends; isolated compound members are refused, isolate the whole compound first → {id, regions, strokes}",
             has_doc,
             scribble
         ),
@@ -551,7 +551,23 @@ fn scribble_art(st: &crate::DocState) -> Vec<NodeId> {
         return vec![group];
     }
     match st.isolation {
-        Some(isolated) if b::fill_area_roots(&st.doc, st.isolation, None).is_none() => vec![isolated],
+        Some(isolated)
+            if st.doc.node(isolated).is_some_and(|n| {
+                let e = n.extras();
+                !n.is_layer()
+                    && (!matches!(n.kind, NodeKind::Group { .. })
+                        || n.is_compound_shape()
+                        || b::is_live_paint(n)
+                        || e.shaper.is_some()
+                        || e.graph.is_some()
+                        || e.trace.is_some()
+                        || e.dimension.is_some()
+                        || e.flare.is_some()
+                        || e.objects_on_path.is_some())
+            }) =>
+        {
+            vec![isolated]
+        }
         isolation => super::select::selectable(&st.doc, isolation),
     }
 }
@@ -841,8 +857,8 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 fn editing_layer(d: &Document) -> Option<NodeId> {
     d.mask_edit.map(|m| m.layer).or_else(|| d.pattern_edit.as_ref().map(|e| e.layer)).or_else(|| d.symbol_edit.as_ref().map(|e| e.layer))
 }
-/// Leave isolation mode, Construction mode included. While an opacity mask or a pattern is edited,
-/// its editing layer stays isolated.
+/// Leave ordinary isolation, Construction mode included. While an opacity mask, pattern or symbol
+/// is edited, its editing layer stays isolated.
 fn end_isolation(s: &mut Session) -> Result<()> {
     s.doc_mut()?.end_edit_isolation();
     Ok(())

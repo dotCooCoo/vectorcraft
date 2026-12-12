@@ -174,3 +174,21 @@ fn isolation_change_refreshes_corner_markers_without_geometry_change() {
     cx.isolation = None;
     assert!(!tool.markers(&cx).is_empty());
 }
+
+#[test]
+fn retained_corner_hover_follows_isolation_and_deleted_paths() {
+    let (mut d, id) = doc_with_corner();
+    let (sel, p) = (Selection::default(), paint());
+    let mut c = cx(&d, &sel, &p);
+    let mut tool = CornerTool::default();
+    tool.pointer(&c, &ev(PointerKind::Move, 280.0, 120.0));
+    assert!(!tool.overlays(&c).is_empty());
+    c.isolation = Some(NodeId(u64::MAX));
+    assert!(tool.overlays(&c).is_empty());
+    c.isolation = Some(id);
+    assert!(!tool.overlays(&c).is_empty());
+    d.remove(id).unwrap();
+    let mut c = cx(&d, &sel, &p);
+    c.revision.0 += 1;
+    assert!(tool.overlays(&c).is_empty());
+}

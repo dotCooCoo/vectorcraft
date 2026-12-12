@@ -1213,10 +1213,12 @@ pub(super) fn symbol_adjust(s: &mut Session, p: &Value) -> Result<Value> {
     // Shift with the Symbol Shifter: the instances under the brush come one place forward among
     // their siblings (with `alt`, go one place backward), once for the whole stroke.
     if tool == "shift" && shift {
+        let isolated = st.isolation;
         let count = crate::cmd::colorcmds::edit_if_changed(s, label, |_, d| {
             let under: std::collections::HashSet<NodeId> = candidates
                 .iter()
                 .copied()
+                .filter(|id| Some(*id) != isolated)
                 .filter(|id| {
                     d.node(*id).and_then(instance_center).is_some_and(|c| {
                         pts.iter().any(|(q, pressure)| (if use_pressure { *pressure } else { intensity }) > 0.0 && c.distance(*q) < radius)

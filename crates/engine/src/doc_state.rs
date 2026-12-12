@@ -3,11 +3,15 @@ use super::history::{History, HistoryEntry};
 use super::interaction::{Interaction, LastTransform, UndoGroup};
 use super::{Arc, Document, NodeId, NodeKind, Paint, Selection, Value, cmd, file_access};
 
-/// Rollback tracks edits separately from explicit choices, which outlive a canceled edit group.
+/// Rollback tracks edits separately from explicit choices, retaining their order and chosen root.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct IsolationChanges {
     edits: u64,
     choices: u64,
+    /// The last explicit scope, including an exit.
+    choice: Option<NodeId>,
+    /// The explicit choice in force when an edit most recently ended isolation.
+    edit_choice: u64,
 }
 
 /// A document's window as the desktop app shows it ([`crate::Session::window_views`]).
@@ -971,6 +975,7 @@ impl DocState {
     /// preserve this choice, including an explicit exit after an edit already ended isolation.
     pub(crate) fn choose_isolation(&mut self, isolation: Option<NodeId>) {
         self.isolation_changes.choices = self.isolation_changes.choices.wrapping_add(1);
+        self.isolation_changes.choice = isolation;
         self.isolation = isolation;
     }
     /// End ordinary isolation as part of an edit, preserving a mask, pattern or symbol editing
@@ -981,8 +986,10 @@ impl DocState {
             .mask_edit
             .map(|m| m.layer)
             .or_else(|| self.doc.pattern_edit.as_ref().map(|e| e.layer))
-            .or_else(|| self.doc.symbol_edit.as_ref().map(|e| e.layer));
+            .or_else(|| self.doc.symbol_edit.as_ref().map(|e| e.layer))
+            .filter(|id| self.doc.node(*id).is_some());
         if self.isolation != next {
+            self.isolation_changes.edit_choice = self.isolation_changes.choices;
             self.isolation_changes.edits = self.isolation_changes.edits.wrapping_add(1);
             self.isolation = next;
         }
@@ -994,9 +1001,7 @@ impl DocState {
     /// layer.
     pub(crate) fn leave_isolation_if_gone(&mut self) {
         if self.isolation.is_some_and(|i| self.doc.node(i).is_none()) {
-            let d = &self.doc;
-            let layer = d.mask_edit.map(|e| e.layer).or(d.pattern_edit.as_ref().map(|e| e.layer)).or(d.symbol_edit.as_ref().map(|e| e.layer));
-            self.isolation = layer.filter(|l| d.node(*l).is_some());
+            self.end_edit_isolation();
             self.revision += 1;
         }
     }
@@ -1005,16 +1010,41 @@ impl DocState {
     /// again when the edits taken back had removed it or ended isolation, unless an explicit
     /// choice has since superseded that scope.
     pub(crate) fn restore_isolation(&mut self, before: Option<NodeId>, undone: &Document, isolation_changes: crate::doc_state::IsolationChanges) {
-        if let Some(b) = before
-            && self.isolation != before
-            && self.isolation_changes.choices == isolation_changes.choices
-            && (undone.node(b).is_none() || self.isolation_changes.edits != isolation_changes.edits)
-            && self.doc.node(b).is_some()
-        {
-            self.isolation = before;
+        let valid = |id: NodeId| self.doc.node(id).is_some();
+        let changed = self.isolation_changes;
+        let edited = changed.edits != isolation_changes.edits || before.is_some_and(|b| undone.node(b).is_none());
+        let prior = before.filter(|id| valid(*id));
+        let mut next = self.isolation;
+        if changed.choices == isolation_changes.choices && edited {
+            next = prior;
+        } else if changed.choices != isolation_changes.choices && changed.choices == changed.edit_choice && edited {
+            // A choice before the edit is restored with its object; a later choice wins instead.
+            next = changed.choice.filter(|id| valid(*id));
+            if changed.choice.is_some() && next.is_none() {
+                next = prior;
+            }
+        }
+        if next.is_some_and(|id| !valid(id)) {
+            next = prior;
+        }
+        let layer = self
+            .doc
+            .mask_edit
+            .map(|e| e.layer)
+            .or_else(|| self.doc.pattern_edit.as_ref().map(|e| e.layer))
+            .or_else(|| self.doc.symbol_edit.as_ref().map(|e| e.layer));
+        if let Some(layer) = layer {
+            let inside = |id| vectorcraft_tools::in_isolation(&self.doc, Some(layer), id);
+            if next.is_none_or(|id| !inside(id)) {
+                next = prior.filter(|id| inside(*id)).or(Some(layer));
+            }
+        }
+        if self.isolation != next {
+            self.isolation = next;
             self.revision += 1;
         }
         self.isolation_changes.edits = isolation_changes.edits;
+        self.isolation_changes.edit_choice = isolation_changes.edit_choice;
     }
     /// Clear the Variables panel highlight when the document defines no variable of that name
     /// (deleted, or taken out by Undo or Redo), so a variable defined later under that name is

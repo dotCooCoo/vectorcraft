@@ -353,7 +353,7 @@ impl Tool for CornerTool {
             _ => {}
         }
         let mut out: Vec<Overlay> = self.markers(cx).iter().take(MAX_MARKERS).map(|s| ring(s.at(), BLUE, false)).collect();
-        match &self.hover {
+        match self.hover.as_ref().filter(|s| cx.editable_in_isolation()(s.id)) {
             Some(s) if s.drawn > 0.0 => out.push(ring(s.at(), BLUE, true)),
             Some(s) => out.push(Overlay::Anchor { p: s.at(), color: BLUE, filled: true, size: MARKER_PX }),
             None => {}

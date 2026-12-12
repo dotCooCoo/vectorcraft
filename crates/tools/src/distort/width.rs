@@ -327,6 +327,9 @@ impl WidthTool {
 
     /// The indices of the selected width points of `id` (both sides of a discontinuous point).
     fn selected_indices(&self, cx: &ToolContext, id: NodeId) -> Vec<usize> {
+        if !cx.editable_in_isolation()(id) {
+            return vec![];
+        }
         let Some(pr) = stroke_of(cx.doc, id).and_then(|s| s.profile.as_ref()) else { return vec![] };
         (0..pr.points.len()).filter(|i| self.is_selected(id, pr.points[*i].0)).collect()
     }
@@ -639,6 +642,7 @@ impl Tool for WidthTool {
         // longer edits them.
         if let Some((owner, _)) = &self.selected
             && focus.is_none_or(|s| s.owner != *owner)
+            && cx.editable_in_isolation()(*owner)
             && !self.keeps_size(cx, *owner)
         {
             show(*owner, &mut out);
@@ -683,6 +687,34 @@ mod tests {
     use craft_geom::Point;
     use craft_geom::{PathData, SubPath};
     use vectorcraft_doc::{Appearance, Node, Selection, WidthProfile};
+
+    #[test]
+    fn retained_width_picks_follow_isolation_for_delete_and_overlays() {
+        let (mut d, id) = doc_three_points();
+        let other = d.alloc_id();
+        let mut other_node = d.node(id).unwrap().clone();
+        other_node.id = other;
+        d.insert(Some(d.layers[0].id), 1, other_node).unwrap();
+        let (s, p) = (Selection::default(), paint());
+        for scope in [None, Some(id), Some(other)] {
+            let mut c = cx(&d, &s, &p);
+            c.isolation = scope;
+            let mut t = WidthTool { selected: Some((id, vec![0.25])), ..Default::default() };
+            let allowed = scope != Some(other);
+            for key in [ToolKey::Delete, ToolKey::Backspace, ToolKey::Escape] {
+                assert_eq!(t.claims_key(&c, key), allowed);
+            }
+            assert_eq!(!t.overlays(&c).is_empty(), allowed);
+            assert_eq!(!t.key(&c, ToolKey::Delete, Mods::default()).is_empty(), allowed);
+        }
+        let mut missing = d.clone();
+        missing.remove(id).unwrap();
+        let c = cx(&missing, &s, &p);
+        let mut t = WidthTool { selected: Some((id, vec![0.25])), ..Default::default() };
+        assert!(!t.claims_key(&c, ToolKey::Delete));
+        assert!(t.key(&c, ToolKey::Delete, Mods::default()).is_empty());
+        assert!(t.overlays(&c).is_empty());
+    }
 
     fn doc_line() -> (Document, NodeId) {
         let mut d = Document::new(500.0, 500.0);
