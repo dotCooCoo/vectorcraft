@@ -532,8 +532,10 @@ fn rotate_view_tool_steps_with_shift_and_resets_on_a_double_click() {
     w.after(0.0, vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT), egui::Event::PointerMoved(at(0.0)), press(at(0.0), true)]);
     w.after(0.05, vec![egui::Event::PointerMoved(at(10.0))]);
     w.after(0.05, vec![egui::Event::PointerMoved(at(17.0))]);
-    w.after(0.05, vec![press(at(17.0), false), egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
     assert_eq!(w.rotation(), 15.0, "17° goes to the nearest step, not to 0° or 45°");
+    w.after(0.05, vec![press(at(17.0), false)]);
+    w.after(0.0, vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]);
+    assert_eq!(w.rotation(), 15.0, "the release keeps the step");
     w.click(2.0, egui::PointerButton::Primary, at(60.0));
     assert_eq!(w.rotation(), 15.0, "one click leaves the rotation");
     w.click(0.1, egui::PointerButton::Primary, at(60.0));
