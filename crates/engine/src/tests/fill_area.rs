@@ -271,8 +271,8 @@ fn clip_by_compound(s: &mut Session, ids: &[NodeId], parts: &[(f64, f64, f64)], 
 
 /// A compound clipping mask of two copies of one square under even-odd shows nothing, so neither
 /// the art it clips nor the mask's own outline bounds an area, unless a stroke on the mask draws
-/// that outline. A ring mask of two squares or two
-/// circles under even-odd still bounds its hole with its inner outline.
+/// that outline. A ring mask of two squares or two circles under even-odd still bounds its hole
+/// with its inner outline.
 #[test]
 fn fill_area_finds_nothing_in_an_even_odd_mask_that_shows_nothing() {
     for fill in [true, false] {
@@ -310,6 +310,24 @@ fn fill_area_finds_nothing_in_an_even_odd_mask_that_shows_nothing() {
         deselect(&mut s);
         let r = s.execute("shapeBuilder.copyRegion", &json!({"point": [50, 50]})).unwrap();
         assert!((area(&s, id_of(&r)) - hole).abs() < 2.0, "round {round}: {}", area(&s, id_of(&r)));
+    }
+}
+
+/// A narrow ring still bounds its large hole when the filled band requires samples close to
+/// each outline.
+#[test]
+fn fill_area_fills_the_hole_of_a_narrow_even_odd_mask() {
+    for round in [false, true] {
+        for (origin, band) in [(0.0, 0.00005), (0.0, 0.00000005), (1_000_000.0, 0.00005)] {
+            let mut s = session();
+            s.execute("paint.setFill", &json!({"none": true})).unwrap();
+            let square = rect(&mut s, origin, origin, 100.0, 100.0);
+            clip_by_compound(&mut s, &[square], &[(origin, origin, 100.0), (origin + band, origin + band, 100.0 - 2.0 * band)], round, "evenOdd");
+            deselect(&mut s);
+            let result = s.execute("shapeBuilder.copyRegion", &json!({"point": [origin + 50.0, origin + 50.0]})).unwrap();
+            let minimum = if round { 7800.0 } else { 9900.0 };
+            assert!(area(&s, id_of(&result)) > minimum, "the large hole remains enclosed: round {round}, origin {origin}, band {band}");
+        }
     }
 }
 
