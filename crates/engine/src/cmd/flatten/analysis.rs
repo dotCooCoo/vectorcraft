@@ -14,6 +14,16 @@ pub(super) struct Scratch {
     /// What counts as transparency in the tiles of a placed document's patterns.
     pub(super) o: FlattenOptions,
     alpha: ImageAlpha,
+    /// Resource tiles already prepared in this scratch, including active nested placements.
+    prepared_placements: BTreeSet<String>,
+    /// Symbols on the current expansion path, and the shared budget for all instances.
+    symbols: BTreeSet<String>,
+    symbol_nodes_left: u64,
+    /// Nested artwork calls, including groups inside symbol definitions.
+    depth: usize,
+    /// Preparation exposes decorated placements while preserving live painting until rendering.
+    preparing: bool,
+    preserve_strokes: bool,
 }
 
 /// Images in a scratch document are immutable: baking inserts generated pixels under new keys.
@@ -37,9 +47,27 @@ impl ImageAlpha {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static SCRATCH_CONSTRUCTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Scratch {
     pub(super) fn new(doc: Document, o: FlattenOptions) -> Self {
-        let mut sc = Self { brushes: vectorcraft_brush::library(&doc), doc, o, alpha: ImageAlpha::default() };
+        #[cfg(test)]
+        SCRATCH_CONSTRUCTIONS.with(|count| count.set(count.get() + 1));
+        let mut sc = Self {
+            brushes: vectorcraft_brush::library(&doc),
+            doc,
+            o,
+            alpha: ImageAlpha::default(),
+            prepared_placements: BTreeSet::new(),
+            symbols: BTreeSet::new(),
+            symbol_nodes_left: vectorcraft_doc::MAX_SYMBOL_NODES,
+            depth: 0,
+            preparing: false,
+            preserve_strokes: false,
+        };
         sc.refresh_image_alpha();
         sc
     }
@@ -48,73 +76,145 @@ impl Scratch {
         self.alpha.extend(&self.doc, &mut self.o, see_through);
     }
 
+    /// Prepare art for inspection or raster coverage with shared resources and expansion budget.
+    /// Open decorated placements here; planning keeps them as single objects.
+    /// Keep strokes as paths under live parents and where they supply clipping geometry.
+    pub(super) fn prepared_art(&mut self, n: &Node, preserve_strokes: bool) -> Node {
+        let previous = (self.preparing, self.preserve_strokes);
+        (self.preparing, self.preserve_strokes) = (true, preserve_strokes);
+        let art = self.plain(n);
+        (self.preparing, self.preserve_strokes) = previous;
+        art
+    }
+
     /// `n` as plain filled shapes: type outlined, symbol instances and placed documents replaced by
     /// their art, live objects evaluated and strokes outlined (brush strokes as their art), each keeping the
-    /// object's transparency.
+    /// object's transparency. Decorated placements stay whole during planning.
     pub(super) fn plain(&mut self, n: &Node) -> Node {
-        if !n.visible {
+        if !n.visible || self.depth >= vectorcraft_doc::depth::MAX_DRAWN_DEPTH {
             return n.clone();
         }
+        // Keep unresolved instances live, as the renderer does. Readers remove cycles from
+        // files, but callers can also supply an in-memory document. A path guard alone does
+        // not bound the repeated expansion of shared symbols in an acyclic graph.
+        let symbol = if let NodeKind::SymbolInstance { symbol, .. } = &n.kind {
+            if !self.symbols.insert(symbol.clone()) {
+                return n.clone();
+            }
+            Some(symbol)
+        } else {
+            None
+        };
+        self.depth += 1;
+        let plain = self.plain_inner(n);
+        self.depth -= 1;
+        if let Some(symbol) = symbol {
+            self.symbols.remove(symbol);
+        }
+        plain
+    }
+
+    fn plain_inner(&mut self, n: &Node) -> Node {
         let made = match &n.kind {
             NodeKind::Text(_) => outlined_text(n),
-            NodeKind::SymbolInstance { .. } => instance_group(&self.doc, n),
+            NodeKind::SymbolInstance { .. } => {
+                if self.symbol_nodes_left == 0 {
+                    return n.clone();
+                }
+                instance_group(&self.doc, n).filter(|art| {
+                    let count = art.count_with_masks() as u64;
+                    let fits = count <= self.symbol_nodes_left;
+                    self.symbol_nodes_left = self.symbol_nodes_left.saturating_sub(count);
+                    fits
+                })
+            }
             NodeKind::PlacedDocument(p) => self.placed_art(n, p),
-            NodeKind::Blend { .. } | NodeKind::Envelope { .. } | NodeKind::Repeat(_) => {
+            NodeKind::Blend { .. } | NodeKind::Envelope { .. } | NodeKind::Repeat(_) if !self.preparing => {
                 let hook: &dyn Fn(&Node) -> Option<Node> = &effects::outline_text;
                 let hooks = vectorcraft_doc::live::Hooks { outline: Some(hook), symbols: Some(&self.doc), ..Default::default() };
                 Some(carry(n, vectorcraft_doc::live::expanded_group_hooks(n, hooks)))
             }
-            NodeKind::Path { guide: false, .. } | NodeKind::Compound { .. } => outline_strokes(&mut self.doc, &self.brushes, n),
+            NodeKind::Path { guide: false, .. } | NodeKind::Compound { .. } => {
+                let brushed = n
+                    .appearance
+                    .items
+                    .iter()
+                    .any(|i| matches!(i, super::AppearanceItem::Stroke(s) if s.brush.is_some() && crate::cmd::pathops::outlinable(s)));
+                if self.preserve_strokes || (self.preparing && !brushed) { None } else { outline_strokes(&mut self.doc, &self.brushes, n) }
+            }
             _ => None,
         };
+        let placed_preparation = self.preparing && matches!(n.kind, NodeKind::PlacedDocument(_));
         let mut m = match made {
-            // The pieces of one object never knock each other out.
-            Some(m) if m.is_container() => Node { knockout: Knockout::Off, ..m },
+            // The pieces of one object never knock each other out. Coverage retains a
+            // placement's existing compositing boundary instead of creating a new one.
+            Some(m) if m.is_container() && !placed_preparation => Node { knockout: Knockout::Off, ..m },
             Some(m) => m,
             None => n.clone(),
         };
+        let previous = self.preserve_strokes;
+        let preserve_strokes = previous || (self.preparing && vectorcraft_doc::live::is_drawn_live(&m));
+        let clips = self.preparing && m.clips();
         if !matches!(m.kind, NodeKind::Compound { .. })
             && let Some(ch) = m.children_mut()
         {
-            for c in ch.iter_mut() {
+            for (i, c) in ch.iter_mut().enumerate() {
+                self.preserve_strokes = preserve_strokes || (clips && i == 0);
                 *c = Arc::new(self.plain(c));
             }
         }
+        self.preserve_strokes = previous;
         m
     }
 
     /// The art placed document `n` (`p`) shows as plain art in one group with `n`'s transparency,
     /// its resources named as [`Document::with_placed_art`] names them in `doc`. A color linked to
     /// a swatch that `doc` defines differently keeps its look, unlinked.
-    /// `None` when there is no art to show, or when `n` has fills or strokes of its own.
+    /// `None` when there is no art to show, or during planning when `n` has its own paint.
     fn placed_art(&mut self, n: &Node, p: &PlacedDocument) -> Option<Node> {
-        if n.appearance.items.iter().any(|i| i.visible() && !i.paint().is_none()) {
+        let decorated = n.appearance.items.iter().any(|i| i.visible() && !i.paint().is_none());
+        if decorated && !self.preparing {
             return None;
         }
-        // Baking the document read it.
+        // Resource preparation read it.
         let read = vectorcraft_doc::placed_document::read_cached(p)?;
         let mut g = carry(n, vectorcraft_doc::live::expanded_group(n, None));
         g.children().filter(|c| !c.is_empty())?;
+        // Own paint follows the placement's frame, not the bounds of its source artwork.
+        // Prepare it in the parent's resources before borrowing the placed file's brushes.
+        let own = decorated.then(|| {
+            let mut frame = Node::path(self.doc.alloc_id(), super::shapes::rectangle(p.natural()).transformed(p.xf), (*n.appearance).clone());
+            frame.appearance.effects.clear();
+            self.plain(&frame)
+        });
         // Its type is set in the file's composite fonts and its strokes are painted with the file's
         // brushes.
         let _lent = vectorcraft_text::FontDb::global().lend_document_composite_fonts(&read.doc.composite_fonts);
         let brushes = std::mem::replace(&mut self.brushes, vectorcraft_brush::library(&read.doc));
+        let prefix = format!("{}{}/", vectorcraft_doc::placed_document::RESOURCE_PREFIX, p.key);
+        for b in &mut self.brushes {
+            for a in b.art_mut() {
+                vectorcraft_doc::placed_document::rename(a, &prefix);
+            }
+        }
+        let prepare = self.prepared_placements.insert(p.key.clone());
         let clashing: BTreeSet<&str> =
             read.doc.swatches_iter().filter(|w| self.doc.swatch(&w.name).is_some_and(|ours| ours != *w)).map(|w| w.name.as_str()).collect();
         if !clashing.is_empty() {
             let mut unlink = |_: &mut Color, link: &mut Option<String>, _: &mut f32| link.take_if(|k| clashing.contains(k.as_str())).is_some();
             vectorcraft_doc::swatches::map_node_solid_paints(&mut g, &mut unlink);
-            // The symbols its art places are the document's under this prefix.
-            let prefix = format!("{}{}/", vectorcraft_doc::placed_document::RESOURCE_PREFIX, p.key);
-            for s in self.doc.symbols.iter_mut().filter(|s| s.name.starts_with(&prefix)) {
-                vectorcraft_doc::swatches::map_node_solid_paints(Arc::make_mut(&mut s.art), &mut unlink);
-            }
-            // Pattern tiles belong to this file; nested placements check their own definitions.
-            for source in &read.doc.patterns {
-                let name = format!("{prefix}{}", source.name);
-                if let Some(p) = self.doc.patterns.iter_mut().find(|p| p.name == name) {
-                    for a in &mut p.art {
-                        vectorcraft_doc::swatches::map_node_solid_paints(Arc::make_mut(a), &mut unlink);
+            if prepare {
+                // The symbols its art places are the document's under this prefix.
+                for s in self.doc.symbols.iter_mut().filter(|s| s.name.starts_with(&prefix)) {
+                    vectorcraft_doc::swatches::map_node_solid_paints(Arc::make_mut(&mut s.art), &mut unlink);
+                }
+                // Pattern tiles belong to this file; nested placements check their own definitions.
+                for source in &read.doc.patterns {
+                    let name = format!("{prefix}{}", source.name);
+                    if let Some(p) = self.doc.patterns.iter_mut().find(|p| p.name == name) {
+                        for a in &mut p.art {
+                            vectorcraft_doc::swatches::map_node_solid_paints(Arc::make_mut(a), &mut unlink);
+                        }
                     }
                 }
             }
@@ -124,18 +224,50 @@ impl Scratch {
                 }
             }
         }
-        // The effects in the art weren't baked with the document.
-        g = effects::bake_art(&mut self.doc, &g).unwrap_or(g);
+        if let Some(own) = own
+            && let Some(children) = g.children_mut()
+        {
+            children.push(Arc::new(own));
+        }
+        // Tile art can contain symbols and brushed strokes too. Classify and expand the art
+        // they actually paint, with this file's brushes and composite fonts still in effect.
+        if prepare {
+            // Resource tiles have their own coordinates regardless of the placement's parent.
+            let preserve_strokes = std::mem::replace(&mut self.preserve_strokes, false);
+            for source in &read.doc.patterns {
+                let name = format!("{prefix}{}", source.name);
+                let art = self.doc.patterns.iter().find(|p| p.name == name).map(|p| p.art.clone()).unwrap_or_default();
+                let art = art
+                    .iter()
+                    .map(|a| {
+                        let baked = if self.preparing { None } else { effects::bake_art(&mut self.doc, a) };
+                        Arc::new(self.plain(baked.as_ref().unwrap_or(a)))
+                    })
+                    .collect();
+                if let Some(pattern) = self.doc.patterns.iter_mut().find(|p| p.name == name) {
+                    pattern.art = art;
+                }
+            }
+            self.preserve_strokes = preserve_strokes;
+        }
+        // Inspection counts live effects as transparency; coverage removes opacity before rendering.
+        // Baking effects now can freeze translucent source paint into generated art that opaque()
+        // cannot reach.
+        if !self.preparing {
+            g = effects::bake_art(&mut self.doc, &g).unwrap_or(g);
+        }
         self.refresh_image_alpha();
         g = self.plain(&g);
-        if let Some(expanded) = self.tiles_expanded(&g) {
+        if !self.preserve_strokes
+            && let Some(expanded) = self.tiles_expanded(&g)
+        {
             g = self.plain(&expanded);
         }
         self.brushes = brushes;
         Some(g)
     }
 
-    /// `n` with its pattern fills whose image tiles have transparency expanded; `None` when it has
+    /// `n` with its pattern fills whose tile art has transparency expanded; `None` when it has
     /// none.
     fn tiles_expanded(&mut self, n: &Node) -> Option<Node> {
         if self.doc.patterns.is_empty() || !shows_transparent_tiles(&self.doc, n, &self.o) {
@@ -148,26 +280,11 @@ impl Scratch {
     }
 }
 
-/// Whether `n`, art of `d`, has pattern fills whose image tiles have transparency that `o`
+/// Whether `n`, art of `d`, has pattern fills whose tile art has transparency that `o`
 /// flattens.
-fn shows_transparent_tiles(d: &Document, n: &Node, o: &FlattenOptions) -> bool {
+pub(super) fn shows_transparent_tiles(d: &Document, n: &Node, o: &FlattenOptions) -> bool {
     let keys = o.no_transparency.clone().unwrap_or_default();
     crate::cmd::expand::holds_transparent_image_patterns(d, n, &keys, &|d, n| o.counts_colorize(d, n))
-}
-
-/// Whether the symbols that `n`, art of `d`, places show transparency that `o` flattens. `seen`:
-/// the symbols looked at already.
-pub(super) fn symbols_show_transparency<'a>(d: &'a Document, n: &'a Node, o: &FlattenOptions, seen: &mut BTreeSet<&'a str>) -> bool {
-    if !n.visible {
-        return false;
-    }
-    if let NodeKind::SymbolInstance { symbol, .. } = &n.kind {
-        let art = d.symbols.iter().find(|s| s.name == *symbol).map(|s| &*s.art).filter(|_| seen.insert(symbol));
-        return art.is_some_and(|a| {
-            o.shows_transparency(d, a) || o.draws_see_through_image(a) || shows_transparent_tiles(d, a, o) || symbols_show_transparency(d, a, o, seen)
-        });
-    }
-    n.children().is_some_and(|ch| ch.iter().any(|c| symbols_show_transparency(d, c, o, seen)))
 }
 
 /// The art symbol instance `n` of `d` shows, with `n`'s transparency.
@@ -639,6 +756,128 @@ pub(super) fn flatten_groups(
 mod tests {
     use super::*;
 
+    fn instance(d: &mut Document, name: &str) -> Node {
+        Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: name.into(), xf: Default::default() })
+    }
+
+    fn holds_instance(n: &Node) -> bool {
+        matches!(n.kind, NodeKind::SymbolInstance { .. }) || n.children().into_iter().flatten().any(|c| holds_instance(c))
+    }
+
+    #[test]
+    fn flatten_placed_patterns_are_prepared_once_in_a_shared_scratch() {
+        use crate::tests_links::{Folder, session, write};
+        use serde_json::json;
+        use vectorcraft_color::{Paint, Swatch};
+        use vectorcraft_doc::{Appearance, PatternDef};
+
+        let dir = Folder::new("flatten-shared-scratch");
+        let path = dir.file("tile.vectorcraft");
+        let mut source = Document::new(10.0, 10.0);
+        source.swatches.push(Swatch { name: "Ink".into(), paint: Paint::solid(Color::BLACK), global: true, spot: true });
+        let tile = Node::path(
+            source.alloc_id(),
+            craft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)),
+            Appearance::basic(Paint::Solid { color: Color::BLACK, swatch: Some("Ink".into()), tint: 1.0 }, Paint::None, 0.0),
+        );
+        source.symbols.push(vectorcraft_doc::Symbol { name: "Tile art".into(), art: Arc::new(tile), dynamic: false });
+        let tile = instance(&mut source, "Tile art");
+        source.patterns.push(PatternDef::new("Tile", vec![Arc::new(tile)]));
+        let shape = Node::path(
+            source.alloc_id(),
+            craft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)),
+            Appearance::basic(Paint::Pattern { pattern: "Tile".into(), xf: Default::default() }, Paint::None, 0.0),
+        );
+        source.insert(Some(source.layers[0].id), 0, shape).unwrap();
+        write(&path, &vectorcraft_format::save_file(&source));
+        let mut s = session();
+        Arc::make_mut(&mut s.doc_mut().unwrap().doc).swatches.push(Swatch {
+            name: "Ink".into(),
+            paint: Paint::solid(Color::rgb8(255, 0, 0)),
+            global: true,
+            spot: true,
+        });
+        let placed = s.execute("file.place", &json!({"path": path, "at": [5, 5]})).unwrap();
+        let id = super::super::NodeId(placed["ids"][0].as_u64().unwrap());
+        let d = s.doc().unwrap().doc.with_placed_art().into_owned();
+        let n = d.node(id).unwrap().clone();
+        let mut sc = Scratch::new(d, Default::default());
+        let first = sc.plain(&n);
+        let prepared = sc.doc.patterns.clone();
+        assert!(!prepared.is_empty(), "the placed file supplies prepared pattern tiles");
+        let patterns = serde_json::to_value(&sc.doc.patterns).unwrap();
+        let swatches = serde_json::to_value(&sc.doc.swatches).unwrap();
+        let remaining = sc.symbol_nodes_left;
+        let second = sc.plain(&n);
+        assert_eq!(serde_json::to_value(first).unwrap(), serde_json::to_value(second).unwrap());
+        assert_eq!(serde_json::to_value(&sc.doc.patterns).unwrap(), patterns, "tiles are not prepared or prefixed again");
+        assert_eq!(serde_json::to_value(&sc.doc.swatches).unwrap(), swatches, "swatch names and links stay stable");
+        assert_eq!(sc.symbol_nodes_left, remaining, "preparing the same file again does not expand tile symbols");
+        for (before, after) in prepared.iter().zip(&sc.doc.patterns) {
+            for (before, after) in before.art.iter().zip(&after.art) {
+                assert!(Arc::ptr_eq(before, after), "repeated placements reuse prepared tile artwork");
+            }
+        }
+        assert_eq!(sc.prepared_placements.len(), 1);
+    }
+
+    #[test]
+    fn plain_symbols_share_a_budget_and_release_the_current_path() {
+        let mut d = Document::new(10.0, 10.0);
+        let art = Node::group(d.alloc_id(), vec![]);
+        d.symbols.push(vectorcraft_doc::Symbol { name: "Leaf".into(), art: Arc::new(art), dynamic: false });
+        let leaf = instance(&mut d, "Leaf");
+        let missing = instance(&mut d, "Missing");
+        let siblings = Node::group(d.alloc_id(), vec![Arc::new(leaf.clone()), Arc::new(missing), Arc::new(leaf.clone())]);
+        let mut sc = Scratch::new(d, Default::default());
+        let plain = sc.plain(&siblings);
+        let children = plain.children().unwrap();
+        assert!(!holds_instance(&children[0]));
+        assert!(holds_instance(&children[1]), "a missing definition stays live");
+        assert!(!holds_instance(&children[2]), "repeated siblings are not cycles");
+        let cost = instance_group(&sc.doc, &leaf).unwrap().count_with_masks() as u64;
+        sc.symbol_nodes_left = cost;
+        assert!(!holds_instance(&sc.plain(&leaf)), "art within budget expands");
+        assert!(holds_instance(&sc.plain(&leaf)), "later roots share the spent budget");
+        sc.symbol_nodes_left = cost - 1;
+        assert!(holds_instance(&sc.plain(&leaf)), "art exceeding the remaining budget stays live");
+        assert!(holds_instance(&sc.plain(&leaf)), "a refused expansion cannot restart the budget");
+    }
+
+    #[test]
+    fn plain_symbols_bound_acyclic_depth_and_skip_hidden_cycles() {
+        let mut d = Document::new(10.0, 10.0);
+        let depth = vectorcraft_doc::depth::MAX_DRAWN_DEPTH;
+        for i in 0..=depth {
+            let art = if i == depth { Node::group(d.alloc_id(), vec![]) } else { instance(&mut d, &(i + 1).to_string()) };
+            d.symbols.push(vectorcraft_doc::Symbol { name: i.to_string(), art: Arc::new(art), dynamic: false });
+        }
+        let root = instance(&mut d, "0");
+        let mut sc = Scratch::new(d, Default::default());
+        let plain = sc.plain(&root);
+        assert!(holds_instance(&plain), "overdeep art stays live");
+        let within = instance(&mut sc.doc, &(depth / 2).to_string());
+        assert!(!holds_instance(&sc.plain(&within)), "valid chains within the drawn-depth limit still expand");
+        let groups = depth / vectorcraft_doc::depth::MAX_DEPTH;
+        for i in 0..=groups {
+            let mut art = if i == groups { Node::group(sc.doc.alloc_id(), vec![]) } else { instance(&mut sc.doc, &format!("Grouped{}", i + 1)) };
+            for _ in 0..vectorcraft_doc::depth::MAX_DEPTH {
+                art = Node::group(sc.doc.alloc_id(), vec![Arc::new(art)]);
+            }
+            sc.doc.symbols.push(vectorcraft_doc::Symbol { name: format!("Grouped{i}"), art: Arc::new(art), dynamic: false });
+        }
+        let grouped = instance(&mut sc.doc, "Grouped0");
+        assert!(holds_instance(&sc.plain(&grouped)), "groups across definitions share the recursion limit");
+        let last = instance(&mut sc.doc, &depth.to_string());
+        assert!(!holds_instance(&sc.plain(&last)), "a short path after the deep path still expands");
+        let mut hidden = instance(&mut sc.doc, "Hidden");
+        hidden.visible = false;
+        sc.doc.symbols.push(vectorcraft_doc::Symbol { name: "Hidden".into(), art: Arc::new(hidden.clone()), dynamic: false });
+        let left = sc.symbol_nodes_left;
+        assert!(!sc.plain(&hidden).visible);
+        assert_eq!(sc.symbol_nodes_left, left, "hidden art does not consume expansion work");
+    }
+
     #[test]
     fn image_alpha_classifies_accumulated_and_new_pixels_only_once() {
         let mut d = Document::new(10.0, 10.0);
@@ -670,6 +909,17 @@ mod tests {
         assert!(!calls.is_empty());
         assert_eq!(calls.len(), d.images.len());
         assert!(calls.values().all(|n| *n == 1), "reused opaque and translucent pixels must not be decoded again: {calls:?}");
+        // An unreadable image is remembered too, without claiming it has transparent pixels.
+        d.images.insert("broken".into(), ImageBlob::png(vec![0, 1, 2]));
+        let mut failed_reads = 0;
+        for _ in 0..3 {
+            alpha.extend(&d, &mut o, |b| {
+                failed_reads += 1;
+                see_through(b)
+            });
+        }
+        assert_eq!(failed_reads, 1);
+        assert!(!o.no_transparency.as_ref().unwrap().contains("broken"));
         // Ordinary flattening has no pixel-alpha requirement.
         let mut ordinary = FlattenOptions::default();
         ImageAlpha::default().extend(&d, &mut ordinary, |_| panic!("ordinary flattening must not classify pixels"));

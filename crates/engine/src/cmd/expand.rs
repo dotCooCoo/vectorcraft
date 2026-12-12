@@ -961,7 +961,7 @@ fn expand_live_with_transparent_image_patterns(
     Ok(count)
 }
 
-/// Whether `i`, an item of leaf `l`, is a pattern fill whose tile art holds a transparent image
+/// Whether `i`, an item of leaf `l`, is a pattern fill whose tile art holds transparency
 /// ([`transparent_image`], through pattern fills in that art down to `levels` patterns),
 /// counting the fill's and the shape's opacity and blending mode.
 fn transparent_pattern_fill(
@@ -976,7 +976,7 @@ fn transparent_pattern_fill(
     pattern_fill_holds_transparent_image(d, i, see_through, colorize, shape, levels)
 }
 
-/// Whether `i` is a pattern fill whose tile art holds a transparent image ([`transparent_image`]),
+/// Whether `i` is a pattern fill whose tile art holds transparency ([`transparent_image`]),
 /// down to `levels` patterns, counting the fill's opacity and blending mode, or anything when `on`.
 fn pattern_fill_holds_transparent_image(
     d: &Document,
@@ -999,10 +999,9 @@ fn blended(n: &Node) -> bool {
     n.opacity < 1.0 || n.blend != BlendMode::Normal
 }
 
-/// Whether `n` (art of `d`) is or holds an image with see-through pixels (key in `keys`, a
-/// color-masked image's masked pixels counted as its own), a colorize paint that `colorize` counts, opacity or a blending mode of its own or of a group in
-/// `n`, or anywhere when `on`, also in the tile art of the pattern fills of the paths in `n`, down
-/// to `levels` patterns. Hidden art doesn't count.
+/// Whether visible tile art `n` needs flattening: image pixel alpha or colorization, transparent
+/// painted shapes, or pattern fills containing such art down to `levels` patterns. `on` carries
+/// object and group opacity and blending into the art they contain. Hidden art doesn't count.
 fn transparent_image(d: &Document, n: &Node, keys: &BTreeSet<String>, colorize: &dyn Fn(&Document, &Node) -> bool, on: bool, levels: u32) -> bool {
     if !n.visible {
         return false;
@@ -1013,7 +1012,8 @@ fn transparent_image(d: &Document, n: &Node, keys: &BTreeSet<String>, colorize: 
             on || keys.contains(&im.key) || keys.contains(&d.shown_image(n, im).key) || (n.extras().colorize.is_some() && colorize(d, n))
         }
         NodeKind::Path { .. } | NodeKind::Compound { .. } => {
-            n.appearance.items.iter().any(|i| pattern_fill_holds_transparent_image(d, i, keys, colorize, on, levels))
+            (n.appearance.items.iter().any(|i| i.visible() && !i.paint().is_none()) && (on || n.shows_transparency_with(&|c| colorize(d, c))))
+                || n.appearance.items.iter().any(|i| pattern_fill_holds_transparent_image(d, i, keys, colorize, on, levels))
         }
         _ => n.children().is_some_and(|ch| ch.iter().any(|c| transparent_image(d, c, keys, colorize, on, levels))),
     }

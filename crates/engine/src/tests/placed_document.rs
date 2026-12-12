@@ -1880,6 +1880,8 @@ fn transparency_in_a_placed_documents_symbol_flattens_in_files_without_transpare
     let (page, _) = cmd::fileio::page_document(&decode(&v), 0, &Default::default()).unwrap();
     assert!(!page.layers.iter().any(|l| l.shows_transparency()));
     assert_eq!(pdf_contents(&decode(&v)).0, 0, "vectors");
+    let pixel = vectorcraft_render::Renderer::new().render_region(&page, Rect::new(0.0, 0.0, 400.0, 300.0), 1.0, true).pixel(200, 150);
+    assert!(pixel[2] > pixel[0] && pixel[2] > pixel[1], "the translucent symbol remains blue: {pixel:?}");
 }
 
 /// A placed document's image with see-through pixels leaves no transparency in a PDF/X-3 file.
@@ -2058,6 +2060,76 @@ fn flattening_regression_adjusted_alpha_images_are_detected_after_baking() {
             assert_eq!(flat.is_some(), alpha < 255, "alpha {alpha}, adjusted {adjusted}");
             let pdf = s.execute("document.exportPdf", &json!({"standard": "pdfX3"})).unwrap();
             assert!(!String::from_utf8_lossy(&decode(&pdf)).contains("/SMask"), "alpha {alpha}, adjusted {adjusted}");
+        }
+    }
+}
+
+#[test]
+fn flattening_regression_coverage_expands_decorated_placements() {
+    let _g = crate::tests_colormgmt::GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("flatten-decorated-coverage");
+    let src = dir.file("source.vectorcraft");
+    let mut d = Document::new(100.0, 50.0);
+    let mut art = Node::path(d.alloc_id(), shapes::rectangle(Rect::new(20.0, 10.0, 80.0, 40.0)), look(RED));
+    art.opacity = 0.25;
+    d.insert(Some(d.layers[0].id), 0, art).unwrap();
+    write(&src, &vectorcraft_format::save_file(&d));
+    for nested in [false, true] {
+        for fill in [false, true] {
+            let mut s = session();
+            let mut id = place(&mut s, &src);
+            let doc = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let n = doc.node_mut(id).unwrap();
+            n.appearance =
+                Appearance::basic(if fill { Paint::solid(Color::rgb8(0, 255, 0)) } else { Paint::None }, Paint::solid(Color::rgb8(0, 0, 255)), 8.0)
+                    .into();
+            for item in &mut n.appearance.items {
+                match item {
+                    vectorcraft_doc::AppearanceItem::Fill(f) => f.opacity = 0.25,
+                    vectorcraft_doc::AppearanceItem::Stroke(s) => s.opacity = 0.25,
+                }
+            }
+            if nested {
+                let outer = dir.file(&format!("outer-{fill}.vectorcraft"));
+                write(&outer, &vectorcraft_format::save_file(&s.doc().unwrap().doc));
+                s = session();
+                id = place(&mut s, &outer);
+            }
+            s.execute("select.set", &json!({"ids": [id.0]})).unwrap();
+            let group = s.execute("object.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+            s.execute("transparency.set", &json!({"ids": [group], "opacity": 80})).unwrap();
+            let region = Rect::new(0.0, 0.0, 400.0, 300.0);
+            let before = vectorcraft_render::Renderer::new().render_region(&s.doc().unwrap().doc, region, 1.0, true);
+            let result = s
+                .execute(
+                    "object.flattenTransparency",
+                    &json!({
+                        "ids": [group], "balance": 0, "preserveAlpha": false, "antiAlias": false,
+                        "clipComplexRegions": false, "lineArtPpi": 72, "gradientPpi": 72
+                    }),
+                )
+                .unwrap();
+            assert!(result["rasterized"].as_u64().unwrap() > 0, "{result}");
+            let after = vectorcraft_render::Renderer::new().render_region(&s.doc().unwrap().doc, region, 1.0, false);
+            let shown = vectorcraft_render::Renderer::new().render_region(&s.doc().unwrap().doc, region, 1.0, true);
+            assert!(!before.pixels.is_empty(), "the comparison must cover rendered pixels");
+            assert_eq!(before.pixels.len(), shown.pixels.len(), "the entire image must be compared");
+            assert!(
+                before.pixels.iter().zip(&shown.pixels).all(|(a, b)| a.abs_diff(*b) <= 2),
+                "nested {nested}, fill {fill}: the entire flattened picture must match the original over white"
+            );
+            let mut samples = vec![(200, 150), (149, 150)];
+            if fill {
+                samples.push((160, 135));
+            }
+            for (x, y) in samples {
+                let (want, got) = (before.pixel(x, y), after.pixel(x, y));
+                assert_eq!(got[3], 255, "nested {nested}, fill {fill}, ({x}, {y}): painted interiors stay opaque");
+                for (a, b) in want.into_iter().zip(got) {
+                    assert!(a.abs_diff(b) <= 2, "nested {nested}, fill {fill}, ({x}, {y}): {want:?} != {got:?}");
+                }
+            }
+            assert_eq!(after.pixel(100, 100)[3], 0, "empty space stays empty");
         }
     }
 }
@@ -2794,6 +2866,465 @@ fn svg_editing_keeps_placed_links_separate_from_drawn_previews() {
                 )
                 .unwrap();
             assert_eq!(placed(&restored, id), original, "{alias}");
+        }
+    }
+}
+
+/// Resource names in stored brush art belong to the placed file, including when the host
+/// defines the same names. Missing source definitions must not borrow the host's art.
+#[test]
+fn flattening_regression_brush_resources_stay_with_the_placed_file() {
+    let _g = crate::tests_colormgmt::GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("flatten-brush-resources");
+    for resource in ["symbol", "pattern", "image"] {
+        let src = dir.file(&format!("{resource}.vectorcraft"));
+        let mut d = Document::new(100.0, 50.0);
+        let rect = Rect::new(0.0, 0.0, 100.0, 20.0);
+        let red = Node::path(d.alloc_id(), shapes::rectangle(rect), look(RED));
+        d.symbols.push(vectorcraft_doc::Symbol { name: "Shared".into(), art: Arc::new(red.clone()), dynamic: false });
+        d.patterns.push(vectorcraft_doc::PatternDef::new("Shared", vec![Arc::new(red)]));
+        d.images.insert("pic".into(), flatten_image(255));
+        let art = match resource {
+            "symbol" => {
+                let instance = Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: "Shared".into(), xf: Default::default() });
+                let bounds = Node::path(d.alloc_id(), shapes::rectangle(rect), Appearance::basic(Paint::None, Paint::None, 0.0));
+                Node::group(d.alloc_id(), vec![Arc::new(bounds), Arc::new(instance)])
+            }
+            "pattern" => Node::path(
+                d.alloc_id(),
+                shapes::rectangle(rect),
+                Appearance::basic(Paint::Pattern { pattern: "Shared".into(), xf: Default::default() }, Paint::None, 0.0),
+            ),
+            _ => flatten_image_node(d.alloc_id(), rect),
+        };
+        vectorcraft_brush::store(
+            &mut d,
+            &[vectorcraft_brush::Brush {
+                name: "Resource stroke".into(),
+                kind: vectorcraft_brush::BrushKind::Scatter(vectorcraft_brush::Scatter {
+                    art,
+                    colorization: vectorcraft_brush::Colorization::None,
+                    ..Default::default()
+                }),
+            }],
+        );
+        let mut appearance = Appearance::basic(Paint::None, Paint::solid(Color::rgb8(200, 30, 30)), 1.0);
+        appearance.stroke_mut().unwrap().brush = Some("Resource stroke".into());
+        let stroke = Node::path(d.alloc_id(), shapes::line(craft_geom::Point::new(0.0, 25.0), craft_geom::Point::new(100.0, 25.0)), appearance);
+        d.insert(Some(d.layers[0].id), 0, stroke).unwrap();
+        for missing in [false, true] {
+            let mut file = d.clone();
+            if missing {
+                file.symbols.clear();
+                file.patterns.clear();
+                file.images.clear();
+            }
+            write(&src, &vectorcraft_format::save_file(&file));
+            let mut s = session();
+            let host = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let blue = Node::path(host.alloc_id(), shapes::rectangle(rect), look(BLUE));
+            host.symbols.push(vectorcraft_doc::Symbol { name: "Shared".into(), art: Arc::new(blue.clone()), dynamic: false });
+            host.patterns.push(vectorcraft_doc::PatternDef::new("Shared", vec![Arc::new(blue)]));
+            host.images.insert("pic".into(), flatten_image(128));
+            let id = place(&mut s, &src);
+            let over = see_through_rect(&mut s, 220.0);
+            let before = picture(&s);
+            if !missing {
+                let pixel = &before[(150 * 400 + 200) * 4..][..4];
+                assert!(pixel[0] > pixel[2], "the source brush paints red: {resource}, {pixel:?}");
+            }
+            s.execute("object.flattenTransparency", &json!({"ids": [id.0, over]})).unwrap();
+            let after = picture(&s);
+            let offset = (150 * 400 + 200) * 4;
+            assert!(
+                near([before[offset], before[offset + 1], before[offset + 2]], [after[offset], after[offset + 1], after[offset + 2]]),
+                "the brush keeps its center color: {resource}, missing {missing}"
+            );
+            assert!(changed(&before, &after) < 0.01, "{resource}, missing {missing}");
+        }
+    }
+}
+
+#[test]
+fn flattening_regression_solid_pattern_transparency_is_detected() {
+    let _g = crate::tests_colormgmt::GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("flatten-solid-pattern");
+    for (opacity, visible, transparent) in [(0.5, true, true), (1.0, true, false), (0.5, false, false)] {
+        let src = dir.file(&format!("tile-{opacity}-{visible}.vectorcraft"));
+        let mut d = Document::new(100.0, 50.0);
+        let mut art = Node::path(d.alloc_id(), shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 50.0)), look(RED));
+        art.opacity = opacity;
+        art.visible = visible;
+        d.patterns.push(vectorcraft_doc::PatternDef::new("Tile", vec![Arc::new(art)]));
+        let n = Node::path(
+            d.alloc_id(),
+            shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 50.0)),
+            Appearance::basic(Paint::Pattern { pattern: "Tile".into(), xf: Default::default() }, Paint::None, 0.0),
+        );
+        d.insert(Some(d.layers[0].id), 0, n).unwrap();
+        write(&src, &vectorcraft_format::save_file(&d));
+        let mut s = session();
+        let id = place(&mut s, &src);
+        assert_eq!(cmd::flatten::placed_art_shows_transparency(&s.doc().unwrap().doc, &Default::default()), transparent);
+        let before = picture(&s);
+        let r = s.execute("object.flattenTransparency", &json!({"ids": [id.0]})).unwrap();
+        assert_eq!(r["vector"].as_u64().unwrap() > 0, transparent, "{r}");
+        assert!(changed(&before, &picture(&s)) < 0.01);
+    }
+}
+
+#[test]
+fn flattening_regression_placed_bristle_opacity_counts_after_outlining() {
+    let _g = crate::tests_colormgmt::GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("flatten-bristle-opacity");
+    for (opacity, visible, transparent) in [(40.0, true, true), (100.0, true, false), (40.0, false, false)] {
+        let src = dir.file(&format!("stroke-{opacity}-{visible}.vectorcraft"));
+        let mut d = Document::new(100.0, 50.0);
+        vectorcraft_brush::store(
+            &mut d,
+            &[vectorcraft_brush::Brush {
+                name: "Strands".into(),
+                kind: if opacity < 100.0 {
+                    vectorcraft_brush::BrushKind::Bristle(vectorcraft_brush::Bristle { opacity, ..Default::default() })
+                } else {
+                    vectorcraft_brush::BrushKind::Calligraphic(Default::default())
+                },
+            }],
+        );
+        let mut appearance = Appearance::basic(Paint::None, Paint::solid(Color::rgb8(200, 30, 30)), 1.0);
+        appearance.stroke_mut().unwrap().brush = Some("Strands".into());
+        let mut n = Node::path(d.alloc_id(), shapes::line(craft_geom::Point::new(10.0, 25.0), craft_geom::Point::new(90.0, 25.0)), appearance);
+        n.visible = visible;
+        d.insert(Some(d.layers[0].id), 0, n).unwrap();
+        write(&src, &vectorcraft_format::save_file(&d));
+        let mut s = session();
+        let id = place(&mut s, &src);
+        assert_eq!(cmd::flatten::placed_art_shows_transparency(&s.doc().unwrap().doc, &Default::default()), transparent);
+        let before = picture(&s);
+        let r = s.execute("object.flattenTransparency", &json!({"ids": [id.0], "preset": "high", "balance": 0, "lineArtPpi": 600})).unwrap();
+        assert_eq!(r["rasterized"].as_u64().unwrap() > 0, transparent, "{r}");
+        let after = picture(&s);
+        if visible {
+            let ink = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| f64::from(p[0].saturating_sub(p[1]))).sum::<f64>();
+            assert!(ink(&before) > 0.0);
+            assert!(
+                ink(&after) > ink(&before) * 0.9 && ink(&after) < ink(&before) * 1.1,
+                "the strands keep their visible color: before {}, after {}",
+                ink(&before),
+                ink(&after)
+            );
+        }
+        assert!(changed(&before, &after) < 0.01, "opacity {opacity}, visible {visible}");
+    }
+}
+
+#[test]
+fn flattening_regression_coverage_keeps_baked_image_resources() {
+    let _g = crate::tests_colormgmt::GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("flatten-coverage-baked-images");
+    for adjusted in [false, true] {
+        let src = dir.file(&format!("image-{adjusted}.vectorcraft"));
+        let mut d = Document::new(100.0, 50.0);
+        d.images.insert("pic".into(), flatten_image(255));
+        let mut n = flatten_image_node(d.alloc_id(), Rect::new(0.0, 0.0, 100.0, 50.0));
+        n.opacity = 0.25;
+        if adjusted {
+            n.appearance.effects.push(vectorcraft_doc::Effect { id: "adjust.hueSaturation".into(), params: json!({"hue": 120}), visible: true });
+        }
+        d.insert(Some(d.layers[0].id), 0, n).unwrap();
+        write(&src, &vectorcraft_format::save_file(&d));
+        let mut s = session();
+        let id = place(&mut s, &src);
+        let before = picture(&s);
+        s.execute("object.flattenTransparency", &json!({"ids": [id.0], "preset": "high", "lineArtPpi": 144})).unwrap();
+        assert!(changed(&before, &picture(&s)) < 0.005, "adjusted {adjusted}");
+    }
+}
+
+#[test]
+fn flattening_regression_coverage_keeps_prepared_pattern_resources() {
+    let _g = crate::tests_colormgmt::GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("flatten-coverage-prepared-patterns");
+    let src = dir.file("tile.vectorcraft");
+    let mut d = Document::new(100.0, 50.0);
+    let art = Node::path(d.alloc_id(), shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 50.0)), look(RED));
+    vectorcraft_brush::store(
+        &mut d,
+        &[vectorcraft_brush::Brush {
+            name: "Tile brush".into(),
+            kind: vectorcraft_brush::BrushKind::Art(vectorcraft_brush::ArtBrush {
+                art,
+                colorization: vectorcraft_brush::Colorization::None,
+                ..Default::default()
+            }),
+        }],
+    );
+    let mut appearance = Appearance::basic(Paint::None, Paint::solid(Color::rgb8(200, 30, 30)), 1.0);
+    appearance.stroke_mut().unwrap().brush = Some("Tile brush".into());
+    let tile = Node::path(d.alloc_id(), shapes::line(craft_geom::Point::new(0.0, 25.0), craft_geom::Point::new(100.0, 25.0)), appearance);
+    let mut pattern = vectorcraft_doc::PatternDef::new("Tile", vec![Arc::new(tile)]);
+    pattern.tile = Rect::new(0.0, 0.0, 100.0, 50.0);
+    d.patterns.push(pattern);
+    let mut shape = Node::path(
+        d.alloc_id(),
+        shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 50.0)),
+        Appearance::basic(Paint::Pattern { pattern: "Tile".into(), xf: Default::default() }, Paint::None, 0.0),
+    );
+    // The pattern itself is opaque and remains a pattern fill when its parent is flattened.
+    shape.opacity = 0.25;
+    d.insert(Some(d.layers[0].id), 0, shape).unwrap();
+    write(&src, &vectorcraft_format::save_file(&d));
+    for conflicting in [false, true] {
+        let mut s = session();
+        if conflicting {
+            vectorcraft_brush::store(
+                Arc::make_mut(&mut s.doc_mut().unwrap().doc),
+                &[vectorcraft_brush::Brush { name: "Tile brush".into(), kind: vectorcraft_brush::BrushKind::Calligraphic(Default::default()) }],
+            );
+        }
+        let id = place(&mut s, &src);
+        let before = picture(&s);
+        let ink = |pixels: &[u8]| pixels.as_chunks::<4>().0.iter().map(|p| f64::from(p[0].saturating_sub(p[1]))).sum::<f64>();
+        assert!(ink(&before) > 0.0, "the source brush paints visible red artwork");
+        let result = s.execute("object.flattenTransparency", &json!({"ids": [id.0], "preset": "high", "lineArtPpi": 144})).unwrap();
+        assert!(result["rasterized"].as_u64().unwrap() > 0, "{result}");
+        let after = picture(&s);
+        assert!(ink(&after) > ink(&before) * 0.9, "coverage keeps the brush's painted area: conflicting {conflicting}");
+        assert!(changed(&before, &after) < 0.005, "conflicting {conflicting}");
+    }
+}
+
+#[test]
+fn flattening_regression_cyclic_symbols_do_not_recurse_during_placed_detection() {
+    let _g = crate::tests_colormgmt::GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("flatten-cyclic-symbol");
+    let src = dir.file("cycle.vectorcraft");
+    let mut d = Document::new(100.0, 50.0);
+    let cyclic = Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: "Cycle".into(), xf: Default::default() });
+    d.symbols.push(vectorcraft_doc::Symbol { name: "Cycle".into(), art: Arc::new(cyclic.clone()), dynamic: false });
+    d.insert(Some(d.layers[0].id), 0, cyclic).unwrap();
+    for raster in [false, true] {
+        let mut file = d.clone();
+        if raster {
+            let mut gradient = Node::path(
+                file.alloc_id(),
+                shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 50.0)),
+                Appearance::basic(Paint::Gradient(Box::new(vectorcraft_color::GradientPaint::new(Default::default()))), Paint::None, 0.0),
+            );
+            gradient.opacity = 0.25;
+            file.insert(Some(file.layers[0].id), 0, gradient).unwrap();
+        }
+        write(&src, &vectorcraft_format::save_file(&file));
+        let mut s = session();
+        let id = place(&mut s, &src);
+        assert_eq!(cmd::flatten::placed_art_shows_transparency(&s.doc().unwrap().doc, &Default::default()), raster);
+        let result = s.execute("object.flattenTransparency", &json!({"ids": [id.0]})).unwrap();
+        assert_eq!(result["rasterized"].as_u64().unwrap() > 0, raster, "{result}");
+        assert_eq!(result["vector"], 0);
+    }
+}
+
+#[test]
+fn flattening_regression_host_symbol_cycles_during_placed_detection() {
+    let dir = Folder::new("flatten-host-symbol-cycle");
+    let src = dir.file("opaque.vectorcraft");
+    let mut file = Document::new(100.0, 50.0);
+    let rect = Node::path(file.alloc_id(), shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 50.0)), look(RED));
+    file.insert(Some(file.layers[0].id), 0, rect).unwrap();
+    write(&src, &vectorcraft_format::save_file(&file));
+    for mutual in [false, true] {
+        let mut s = session();
+        place(&mut s, &src);
+        let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let cyclic = Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: "Cycle".into(), xf: Default::default() });
+        let mut art = cyclic.clone();
+        if mutual {
+            art.kind = NodeKind::SymbolInstance { symbol: "Other".into(), xf: Default::default() };
+            d.symbols.push(vectorcraft_doc::Symbol { name: "Other".into(), art: Arc::new(cyclic.clone()), dynamic: false });
+        }
+        d.symbols.push(vectorcraft_doc::Symbol { name: "Cycle".into(), art: Arc::new(art), dynamic: false });
+        d.insert(Some(d.layers[0].id), 0, cyclic).unwrap();
+        assert!(!cmd::flatten::placed_art_shows_transparency(d, &Default::default()));
+        let mut transparent = Node::path(d.alloc_id(), shapes::rectangle(Rect::new(0.0, 0.0, 20.0, 20.0)), look(RED));
+        transparent.opacity = 0.5;
+        d.insert(Some(d.layers[0].id), usize::MAX, transparent).unwrap();
+        assert!(cmd::flatten::placed_art_shows_transparency(d, &Default::default()), "visible art after the cycle still counts");
+    }
+}
+
+#[test]
+fn flattening_regression_pattern_symbols_and_brushes_count_as_tile_art() {
+    let _g = crate::tests_colormgmt::GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("flatten-pattern-resources");
+    for brushed in [false, true] {
+        let src = dir.file(&format!("tile-{brushed}.vectorcraft"));
+        let mut d = Document::new(100.0, 50.0);
+        let mut art = Node::path(d.alloc_id(), shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 50.0)), look(RED));
+        art.opacity = 0.5;
+        let tile = if brushed {
+            vectorcraft_brush::store(
+                &mut d,
+                &[vectorcraft_brush::Brush {
+                    name: "Tile brush".into(),
+                    kind: vectorcraft_brush::BrushKind::Art(vectorcraft_brush::ArtBrush {
+                        art,
+                        colorization: vectorcraft_brush::Colorization::None,
+                        ..Default::default()
+                    }),
+                }],
+            );
+            let mut appearance = Appearance::basic(Paint::None, Paint::solid(Color::rgb8(200, 30, 30)), 1.0);
+            appearance.stroke_mut().unwrap().brush = Some("Tile brush".into());
+            Node::path(d.alloc_id(), shapes::line(craft_geom::Point::new(0.0, 25.0), craft_geom::Point::new(100.0, 25.0)), appearance)
+        } else {
+            d.symbols.push(vectorcraft_doc::Symbol { name: "Tile symbol".into(), art: Arc::new(art), dynamic: false });
+            Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: "Tile symbol".into(), xf: Default::default() })
+        };
+        let mut pattern = vectorcraft_doc::PatternDef::new("Tile", vec![Arc::new(tile)]);
+        pattern.tile = Rect::new(0.0, 0.0, 100.0, 50.0);
+        d.patterns.push(pattern);
+        let shape = Node::path(
+            d.alloc_id(),
+            shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 50.0)),
+            Appearance::basic(Paint::Pattern { pattern: "Tile".into(), xf: Default::default() }, Paint::None, 0.0),
+        );
+        d.insert(Some(d.layers[0].id), 0, shape).unwrap();
+        write(&src, &vectorcraft_format::save_file(&d));
+        let mut s = session();
+        let id = place(&mut s, &src);
+        assert!(cmd::flatten::placed_art_shows_transparency(&s.doc().unwrap().doc, &Default::default()), "brushed {brushed}");
+        let before = picture(&s);
+        let center = (150 * 400 + 200) * 4;
+        assert!(before[center] > before[center + 1] && before[center + 1] > RED[1], "the tile shows translucent red artwork: brushed {brushed}");
+        let result = s.execute("object.flattenTransparency", &json!({"ids": [id.0]})).unwrap();
+        assert!(result["vector"].as_u64().unwrap() > 0, "{result}");
+        let after = picture(&s);
+        assert!(changed(&before, &after) < 0.01, "brushed {brushed}, changed {}", changed(&before, &after));
+    }
+}
+
+/// Opaque frame paint must not hide source transparency from export and print detection.
+#[test]
+fn flattening_regression_decorated_placed_transparency_detection() {
+    let _g = crate::tests_colormgmt::GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("flatten-decorated-detection");
+    let mut missed = vec![];
+    for resource in ["opacity", "symbol", "pattern", "brush", "image", "opaque"] {
+        let src = dir.file(&format!("{resource}.vectorcraft"));
+        let mut d = Document::new(100.0, 50.0);
+        let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let mut art = Node::path(d.alloc_id(), shapes::rectangle(rect), look(RED));
+        if resource != "opaque" {
+            art.opacity = 0.5;
+        }
+        let n = match resource {
+            "symbol" => {
+                d.symbols.push(vectorcraft_doc::Symbol { name: "Pale".into(), art: Arc::new(art), dynamic: false });
+                Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: "Pale".into(), xf: Default::default() })
+            }
+            "pattern" => {
+                let mut pattern = vectorcraft_doc::PatternDef::new("Pale", vec![Arc::new(art)]);
+                pattern.tile = rect;
+                d.patterns.push(pattern);
+                Node::path(
+                    d.alloc_id(),
+                    shapes::rectangle(rect),
+                    Appearance::basic(Paint::Pattern { pattern: "Pale".into(), xf: Default::default() }, Paint::None, 0.0),
+                )
+            }
+            "brush" => {
+                vectorcraft_brush::store(
+                    &mut d,
+                    &[vectorcraft_brush::Brush {
+                        name: "Pale".into(),
+                        kind: vectorcraft_brush::BrushKind::Art(vectorcraft_brush::ArtBrush {
+                            art,
+                            colorization: vectorcraft_brush::Colorization::None,
+                            ..Default::default()
+                        }),
+                    }],
+                );
+                let mut appearance = Appearance::basic(Paint::None, Paint::solid(Color::rgb8(200, 30, 30)), 1.0);
+                appearance.stroke_mut().unwrap().brush = Some("Pale".into());
+                Node::path(d.alloc_id(), shapes::line(craft_geom::Point::new(0.0, 25.0), craft_geom::Point::new(100.0, 25.0)), appearance)
+            }
+            "image" => {
+                d.images.insert("pic".into(), flatten_image(128));
+                flatten_image_node(d.alloc_id(), rect)
+            }
+            _ => art,
+        };
+        d.insert(Some(d.layers[0].id), 0, n).unwrap();
+        write(&src, &vectorcraft_format::save_file(&d));
+        for fill in [false, true] {
+            for nested in [false, true] {
+                let mut s = session();
+                let id = place(&mut s, &src);
+                Arc::make_mut(&mut s.doc_mut().unwrap().doc).node_mut(id).unwrap().appearance = Appearance::basic(
+                    if fill { Paint::solid(Color::rgb8(0, 255, 0)) } else { Paint::None },
+                    if fill { Paint::None } else { Paint::solid(Color::rgb8(0, 0, 255)) },
+                    8.0,
+                )
+                .into();
+                if nested {
+                    let outer = dir.file(&format!("outer-{resource}-{fill}.vectorcraft"));
+                    save(&mut s, &outer);
+                    s = session();
+                    place(&mut s, &outer);
+                }
+                for pixel_alpha in [false, true] {
+                    let o = cmd::flatten::FlattenOptions { no_transparency: pixel_alpha.then(Default::default), ..Default::default() };
+                    let expected = resource != "opaque" && (resource != "image" || pixel_alpha);
+                    let got = cmd::flatten::placed_art_shows_transparency(&s.doc().unwrap().doc, &o);
+                    if got != expected {
+                        missed.push((resource, fill, nested, pixel_alpha, expected));
+                    }
+                }
+                if matches!(resource, "opacity" | "opaque") {
+                    let printed = s.execute("file.print", &json!({"format": "postscript"})).unwrap();
+                    let warned = printed["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("transparency is flattened"));
+                    if warned != (resource == "opacity") {
+                        missed.push((resource, fill, nested, false, resource == "opacity"));
+                    }
+                }
+                // Planning must still retain the decorated placement as one live object.
+                let result = s.execute("object.flattenTransparency", &json!({})).unwrap();
+                assert_eq!(result["rasterized"], 0, "{resource}, fill {fill}, nested {nested}: {result}");
+                assert_eq!(result["vector"], 0, "{resource}, fill {fill}, nested {nested}: {result}");
+            }
+        }
+    }
+    assert!(missed.is_empty(), "source transparency detection mismatches: {missed:?}");
+}
+
+/// Detection still inspects host pattern fills when a document also contains a placement.
+#[test]
+fn flattening_regression_placed_detection_keeps_host_pattern_checks() {
+    let dir = Folder::new("flatten-detection-host-pattern");
+    let src = dir.file("opaque.vectorcraft");
+    source(&src, 100.0, 50.0, RED, 0);
+    for symbol in [false, true] {
+        for transparent in [false, true] {
+            let mut s = session();
+            place(&mut s, &src);
+            let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let rect = Rect::new(0.0, 0.0, 10.0, 10.0);
+            let mut tile = Node::path(d.alloc_id(), shapes::rectangle(rect), look(RED));
+            tile.opacity = if transparent { 0.5 } else { 1.0 };
+            let mut pattern = vectorcraft_doc::PatternDef::new("Host tile", vec![Arc::new(tile)]);
+            pattern.tile = rect;
+            d.patterns.push(pattern);
+            let mut n = Node::path(
+                d.alloc_id(),
+                shapes::rectangle(rect),
+                Appearance::basic(Paint::Pattern { pattern: "Host tile".into(), xf: Default::default() }, Paint::None, 0.0),
+            );
+            if symbol {
+                d.symbols.push(vectorcraft_doc::Symbol { name: "Host symbol".into(), art: Arc::new(n), dynamic: false });
+                n = Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: "Host symbol".into(), xf: Default::default() });
+            }
+            d.insert(Some(d.layers[0].id), 0, n).unwrap();
+            assert_eq!(cmd::flatten::placed_art_shows_transparency(d, &Default::default()), transparent, "symbol {symbol}");
         }
     }
 }

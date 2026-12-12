@@ -8957,7 +8957,8 @@ A placed document without a visible fill or stroke of its own flattens as the ar
 visible fill or stroke stay single objects for flattening and are rasterized when affected. Subject to the raster/vector
 balance, solid paths become regions and gradients, images and other complex parts become an image. With `balance: 0`
 and `clipComplexRegions: false`, the whole affected group is rasterized, including solid paths. Object and paint
-transparency inside placed art counts; default flattening and preview do not count image pixel alpha alone, so a placed
+transparency inside placed art, including symbols, pattern tiles, and outlined brush strokes, counts. Default flattening
+and preview do not count image pixel alpha alone, so a placed
 page containing only a semi-transparent image stays linked and has no affected art in preview. PDF/X-1a and PDF/X-3
 output also count image pixel alpha. Spot and global swatches that its regions link to
 join the document, and a color whose swatch the document defines differently is unlinked. A placed document that
