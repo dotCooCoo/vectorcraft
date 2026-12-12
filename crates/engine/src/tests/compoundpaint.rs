@@ -251,10 +251,19 @@ fn new_art_takes_the_compounds_appearance_for_a_member() {
 #[test]
 fn contrast_measures_the_compounds_color_for_a_member() {
     for make in COMPOUNDS {
-        let (mut s, _, [a, b], _) = compound_with_unused_paint(make);
+        let (mut s, compound, [a, b], loose) = compound_with_unused_paint(make);
         s.fill_active = true;
         let red = run(&mut s, "color.contrast", json!({"color": "#ff0000", "against": "#ffffff"}));
         run(&mut s, "select.set", json!({"ids": [a.0, b.0]}));
+        assert_eq!(run(&mut s, "color.contrast", json!({"against": "#ffffff"}))["ratio"], red["ratio"], "{make}");
+        // Beside art of the same color at another opacity a shown member counts, as its compound, and a hidden one does not.
+        run(&mut s, "paint.setFill", json!({"color": "#ff0000", "ids": [loose.0]}));
+        run(&mut s, "object.setProps", json!({"ids": [compound.0], "opacity": 50}));
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc).node_mut(a).unwrap().visible = false;
+        s.doc_mut().unwrap().selection.set([loose, b]);
+        let e = s.execute("color.contrast", &json!({"against": "#ffffff"})).unwrap_err().to_string();
+        assert!(e.contains("colors differ"), "{make}: {e}");
+        s.doc_mut().unwrap().selection.set([loose, a]);
         assert_eq!(run(&mut s, "color.contrast", json!({"against": "#ffffff"}))["ratio"], red["ratio"], "{make}");
     }
 }
@@ -343,7 +352,9 @@ fn painting_group_contents_in_a_compound_shape_leaves_the_shape_alone() {
                     "stroke.set" => assert_eq!(n.appearance.stroke().unwrap().width, 7.0),
                     "paint.invert" => assert_eq!(paint(&s, id, true), solid("#00ffff")),
                     "paint.editGradient" => {
-                        assert!(matches!(n.appearance.fill_paint(), Paint::Gradient(g) if g.gradient.kind == vectorcraft_color::GradientKind::Radial));
+                        assert!(
+                            matches!(n.appearance.fill_paint(), Paint::Gradient(g) if g.gradient.kind == vectorcraft_color::GradientKind::Radial)
+                        );
                     }
                     _ => {}
                 }
@@ -353,6 +364,22 @@ fn painting_group_contents_in_a_compound_shape_leaves_the_shape_alone() {
             }
             assert_eq!(appearances(&s), before, "{cmd} preserves the shape, group and sibling, given: {given}");
         }
+    }
+}
+
+/// The Eyedropper picks up the compound's appearance from one of its members, and a pick from a selected
+/// member changes nothing.
+#[test]
+fn a_member_gives_the_eyedropper_its_compounds_appearance() {
+    for make in COMPOUNDS {
+        let (mut s, compound, [a, _], loose) = compound_with_unused_paint(make);
+        run(&mut s, "select.set", json!({"ids": [loose.0]}));
+        run(&mut s, "appearance.copyFrom", json!({"source": a.0}));
+        assert_eq!((paint(&s, loose, true), paint(&s, loose, false)), (solid("#ff0000"), solid("#0000ff")), "{make}");
+        let before = s.doc().unwrap().doc.node(compound).unwrap().clone();
+        run(&mut s, "select.set", json!({"ids": [a.0]}));
+        run(&mut s, "appearance.copyFrom", json!({"source": a.0}));
+        assert_eq!(*s.doc().unwrap().doc.node(compound).unwrap(), before, "{make}");
     }
 }
 
@@ -434,6 +461,10 @@ fn a_live_paint_face_and_group_in_a_compound_shape_take_and_show_its_fill() {
     run(&mut s, "paint.setFill", json!({"color": "#00ff00", "ids": [loose.0]}));
     run(&mut s, "select.set", json!({"ids": [face.0, loose.0, live.0]}));
     assert_eq!(s.proxy_paints().0.color().unwrap().to_hex(), "#0000ff");
+    // The reversed Eyedropper gives the clicked object what the group is drawn with.
+    run(&mut s, "select.set", json!({"ids": [live.0]}));
+    run(&mut s, "appearance.copyFrom", json!({"source": loose.0, "reverse": true}));
+    assert_eq!(paint(&s, loose, true), solid("#0000ff"));
     // An edit of the Live Paint group's contents stays in it and leaves its hidden source path alone.
     let source = s.doc().unwrap().doc.node(a).unwrap().appearance.clone();
     run(&mut s, "appearance.clear", json!({"ids": [live.0], "target": "contents"}));

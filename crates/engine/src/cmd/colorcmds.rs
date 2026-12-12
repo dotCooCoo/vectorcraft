@@ -1625,7 +1625,7 @@ fn proxy_color(s: &Session, given_opacity: bool, below: bool) -> std::result::Re
         let mut drawn = vec![];
         let mut adjusted = vec![];
         let spots = effects::addons::duotone::swatch_kinds(&st.doc);
-        for n in st.selection.subjects().iter().filter_map(|id| st.doc.node(*id)) {
+        for n in st.selection.subjects().iter().filter_map(|id| st.doc.node(*id)).filter(|n| shown(n.id)) {
             for (n, item) in shown_sources(&st.doc, n, item, stroke).into_iter().filter(|(c, _)| shown(c.id)) {
                 let d = drawn_settings(s, n, item, stroke)?;
                 let paint = super::paint::proxy_paint(n, stroke, item);
@@ -1888,7 +1888,7 @@ fn color_below(
     let painted = match picked {
         Some(_) => vec![],
         None => {
-            let nodes = st.selection.subjects().iter().filter_map(|id| st.doc.node(*id));
+            let nodes = st.selection.subjects().iter().filter_map(|id| st.doc.node(*id)).filter(|n| shown(n.id));
             let mut painted: Vec<_> =
                 nodes.flat_map(|n| shown_sources(&st.doc, n, item, stroke)).filter(|(c, _)| shown(c.id)).map(|(c, item)| (c.id, item)).collect();
             // Two selected paths of one compound show the compound's one row: listed once, its rows are hidden once.
