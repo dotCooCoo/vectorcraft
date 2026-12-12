@@ -149,6 +149,18 @@ fn editing_the_gradient_slider_applies_the_displayed_fill_draft() {
 }
 
 #[test]
+fn editing_the_angle_applies_the_displayed_fill_draft() {
+    let fill = Color::rgb8(32, 150, 95);
+    let mut rig = Rig::new(app(json!({ "color": "#20965f" })));
+    rig.type_into("Angle", "65");
+    let ramp = current(&rig.app()).expect("editing the angle makes a gradient");
+    assert_eq!(ramp.gradient.stops[0].color, fill);
+    assert_eq!(ramp.angle, 65.0);
+    rig.app().run("edit.undo", json!({})).unwrap();
+    assert_eq!(active_paint(&rig.app()), Paint::solid(fill));
+}
+
+#[test]
 fn gradient_fill_uses_the_last_ramp_for_a_mixed_selection() {
     let mut app = app(json!({ "gradient": { "stops": [
         { "offset": 0, "color": "#ad173d" }, { "offset": 1, "color": "#0048bd" }

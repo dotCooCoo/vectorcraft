@@ -601,12 +601,16 @@ pub(crate) fn type_row(app: &mut VectorcraftApp, ui: &mut Ui) {
         let pick = Segmented::new(tl!("Type"), lit(kind), &entries).show(ui);
         if let Some(k) = pick.events.committed() {
             let mut params = json!({"kind": k.label().to_lowercase()});
-            if kind.is_none()
-                && *k != GradientKind::Freeform
-                && let Some(FillDraft::Solid(ramp)) = fill_draft(app, ui.ctx())
-            {
-                params["stops"] = stops_json(&ramp.gradient.stops);
-                params["keepModel"] = json!(true);
+            if kind.is_none() && *k != GradientKind::Freeform {
+                let stops = match fill_draft(app, ui.ctx()) {
+                    Some(FillDraft::Solid(ramp)) => Some(stops_json(&ramp.gradient.stops)),
+                    Some(FillDraft::Mixed) => Some(stops_json(&app.session.last_gradient.gradient.stops)),
+                    None => None,
+                };
+                if let Some(stops) = stops {
+                    params["stops"] = stops;
+                    params["keepModel"] = json!(true);
+                }
             }
             edit(app, params, Live::Released);
         }
@@ -851,7 +855,9 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
 fn body(app: &mut VectorcraftApp, ui: &mut Ui) {
     let gp = current(app);
     let is_grad = gp.is_some();
-    let g = gp.unwrap_or_else(|| match fill_draft(app, ui.ctx()) {
+    let draft = if is_grad { None } else { fill_draft(app, ui.ctx()) };
+    let has_draft = draft.is_some();
+    let g = gp.unwrap_or_else(|| match draft {
         Some(FillDraft::Solid(ramp)) => ramp,
         Some(FillDraft::Mixed) => app.session.last_gradient.clone(),
         None => GradientPaint::new(Gradient::default()),
@@ -905,7 +911,8 @@ fn body(app: &mut VectorcraftApp, ui: &mut Ui) {
         }
     });
     // Along and across, the gradient follows the path: its angle and aspect ratio don't apply.
-    let placed = stroke_mode.is_none_or(|m| m == StrokeGradientMode::Within);
+    let placed = stroke_mode.is_none_or(|m| m == StrokeGradientMode::Within) && kind != GradientKind::Freeform;
+    let placement_draft = has_draft.then_some(&g);
     if points {
         freeform_rows(app, ui, &g);
         return;
@@ -928,7 +935,7 @@ fn body(app: &mut VectorcraftApp, ui: &mut Ui) {
         super::proxy(app, ui);
         Stack::new().show(ui, |ui, _| {
             Row::new().show(ui, |ui, _| {
-                angle_field(app, ui, &g, placed);
+                angle_field(app, ui, &g, placed, placement_draft);
                 let reverse = IconButton::new(IconId::new("dc-reverse"))
                     .label(tl!("Reverse Gradient"))
                     .tooltip(tl!("Reverse Gradient"))
@@ -938,7 +945,7 @@ fn body(app: &mut VectorcraftApp, ui: &mut Ui) {
                     edit(app, json!({"reverse": true}), Live::Released);
                 }
             });
-            aspect_field(app, ui, &g, placed);
+            aspect_field(app, ui, &g, placed, placement_draft);
         });
     });
     if is_grad {
@@ -978,7 +985,7 @@ fn number_presets(values: &[f64], unit: &str) -> Vec<Entry<NumberPick>> {
 }
 
 /// The Angle field with its icon, dimmed while the gradient follows a stroke.
-fn angle_field(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, placed: bool) {
+fn angle_field(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, placed: bool, draft: Option<&GradientPaint>) {
     Icon::new(IconSpec::svg(IconId::new("rotate-ccw"))).tooltip(tl!("Angle")).enabled(placed).show(ui);
     let angle = g.geom.map_or(g.angle, |x| x.angle_deg());
     let presets = number_presets(&ANGLE_PRESETS, "°");
@@ -989,13 +996,13 @@ fn angle_field(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, placed:
         .enabled(placed)
         .edit_target(field_target(app))
         .show(ui);
-    apply_number(app, &field.edit, |app, a, phase| edit(app, json!({"angle": a}), phase));
+    apply_number(app, &field.edit, |app, a, phase| edit_placement(app, "angle", a, phase, draft));
 }
 
 /// The Aspect Ratio field with its icon. The default gradient (with nothing selected, or the Live
 /// Paint Bucket's) fits each object and has no aspect: the field is dimmed for it, and for a
 /// gradient that is not centred or follows a stroke.
-fn aspect_field(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, placed: bool) {
+fn aspect_field(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, placed: bool, draft: Option<&GradientPaint>) {
     let kind = g.gradient.kind;
     let radial = kind.is_centered() && placed && app.session.gradient_edit_has_objects(!app.session.fill_active);
     Row::new().show(ui, |ui, _| {
@@ -1011,8 +1018,34 @@ fn aspect_field(app: &mut VectorcraftApp, ui: &mut Ui, g: &GradientPaint, placed
             .enabled(radial)
             .edit_target(field_target(app))
             .show(ui);
-        apply_number(app, &field.edit, |app, a, phase| edit(app, json!({"aspect": a * mirror}), phase));
+        apply_number(app, &field.edit, |app, a, phase| edit_placement(app, "aspect", a * mirror, phase, draft));
     });
+}
+
+/// A number scrub reapplies its edit to the original paint on every preview. Keep the draft
+/// from the first edit even after the preview itself is displayed as a gradient.
+fn edit_placement(app: &mut VectorcraftApp, key: &str, value: f64, phase: Live, draft: Option<&GradientPaint>) {
+    let preview = app.session.active().and_then(|state| state.interaction.as_ref()).and_then(|interaction| interaction.preview.as_ref());
+    let mut params = if let Some((_, params)) =
+        preview.filter(|(command, params)| command == "paint.editGradient" && params.get(key).is_some() && params.get("stops").is_some())
+    {
+        params.clone()
+    } else if let Some(draft) = draft {
+        json!({
+            "kind": draft.gradient.kind.label().to_lowercase(),
+            "stops": stops_json(&draft.gradient.stops),
+            "angle": draft.angle,
+            "method": draft.gradient.method.id(),
+            "spread": draft.gradient.spread.label().to_lowercase(),
+            "repeats": draft.gradient.repeat_count(),
+            "dither": draft.gradient.dither,
+            "keepModel": true,
+        })
+    } else {
+        json!({})
+    };
+    params[key] = json!(value);
+    edit(app, params, phase);
 }
 
 /// The Method menu: how a linear or radial gradient mixes the colours between its stops, Classic
