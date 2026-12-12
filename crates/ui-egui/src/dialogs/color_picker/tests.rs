@@ -853,6 +853,432 @@ fn unchanged_picker_ok_follows_a_swatch_edited_meanwhile() {
     assert_eq!(app.ui.color_guide_base, edited.color());
 }
 
+/// Renames keep the opening color for comparison while OK resolves the current linked paint.
+/// Twelve fresh documents exercise both paint kinds and swatch kinds through three command routes.
+#[test]
+fn unchanged_picker_ok_follows_committed_swatch_renames() {
+    for stroke in [false, true] {
+        for spot in [false, true] {
+            for route in ["command", "batch", "session"] {
+                let (mut app, ctx) = app_with_ink(spot);
+                app.run(set_cmd(stroke), json!({"swatch": "Ink", "tint": 40})).unwrap();
+                app.run("ui.colorPicker", json!({"stroke": stroke})).unwrap();
+                frame(&mut app, &ctx);
+                let start = app.color_dialogs.pickers.last().unwrap().start;
+                let params = json!({"name": "Ink", "newName": "Renamed", "color": "#cc2200"});
+                match route {
+                    "batch" => {
+                        app.run(
+                            "command.batch",
+                            json!({"commands": [
+                                {"command": "swatch.edit", "params": params},
+                                {"command": "swatch.edit", "params": {"name": "Renamed", "newName": "Final"}}
+                            ]}),
+                        )
+                        .unwrap();
+                    }
+                    "session" => {
+                        app.session.execute("swatch.edit", &params).unwrap();
+                        frame(&mut app, &ctx);
+                    }
+                    _ => {
+                        app.run("swatch.edit", params).unwrap();
+                    }
+                }
+                let expected = paint_of(&app, stroke);
+                let before = undo_len(&app);
+                assert_ne!(expected.color().map(|c| srgba(&c)), Some(start));
+                assert_eq!(app.color_dialogs.pickers.last().unwrap().start, start);
+                ok(&mut app, &ctx);
+                assert_eq!(paint_of(&app, stroke), expected, "{route}, stroke {stroke}, spot {spot}");
+                assert_eq!(app.ui.color_guide_base, expected.color());
+                assert_eq!(undo_len(&app), before);
+            }
+        }
+    }
+}
+
+/// Unrelated and rolled-back renames must not redirect the remembered link.
+/// Three fresh picker confirmations cover name isolation, document isolation and batch rollback.
+#[test]
+fn unchanged_picker_ok_ignores_unrelated_and_failed_swatch_renames() {
+    for scenario in ["other swatch", "other document", "failed batch"] {
+        let (mut app, ctx) = app_with_ink(true);
+        app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+        let expected = paint_of(&app, false);
+        app.run("ui.colorPicker", json!({"stroke": false})).unwrap();
+        frame(&mut app, &ctx);
+        match scenario {
+            "other document" => {
+                app.run("file.new", json!({"width": 100, "height": 100})).unwrap();
+                app.run("swatch.new", json!({"name": "Ink", "color": "#112233", "global": true})).unwrap();
+                app.run("swatch.edit", json!({"name": "Ink", "newName": "Renamed"})).unwrap();
+                app.run("document.activate", json!({"index": 0})).unwrap();
+            }
+            "failed batch" => {
+                assert!(
+                    app.run(
+                        "command.batch",
+                        json!({"commands": [
+                            {"command": "swatch.edit", "params": {"name": "Ink", "newName": "Renamed"}},
+                            {"command": "swatch.edit", "params": {"name": "Missing", "newName": "Never"}}
+                        ]})
+                    )
+                    .is_err()
+                );
+            }
+            _ => {
+                app.run("swatch.new", json!({"name": "Other", "color": "#112233", "global": true})).unwrap();
+                app.run("swatch.edit", json!({"name": "Other", "newName": "Renamed"})).unwrap();
+            }
+        }
+        let before = undo_len(&app);
+        ok(&mut app, &ctx);
+        assert_eq!(paint_of(&app, false), expected, "{scenario}");
+        assert_eq!(app.ui.color_guide_base, expected.color());
+        assert_eq!(undo_len(&app), before);
+    }
+}
+
+/// History restores the swatch's former name without detaching an unchanged picker.
+/// Five fresh confirmations cover Undo, Redo, a partial chain, a batch and direct session edits.
+#[test]
+fn unchanged_picker_ok_follows_swatch_rename_history() {
+    for route in ["undo", "redo", "chain", "batch", "session"] {
+        let (mut app, ctx) = app_with_ink(true);
+        app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+        let opened = paint_of(&app, false);
+        app.run("ui.colorPicker", json!({"stroke": false})).unwrap();
+        frame(&mut app, &ctx);
+        let rename = json!({"name": "Ink", "newName": "Renamed", "color": "#cc2200"});
+        if route == "batch" {
+            app.run(
+                "command.batch",
+                json!({"commands": [
+                    {"command": "swatch.edit", "params": rename},
+                    {"command": "edit.undo", "params": {}}
+                ]}),
+            )
+            .unwrap();
+        } else {
+            app.run("swatch.edit", rename).unwrap();
+            if route == "chain" {
+                app.run("swatch.edit", json!({"name": "Renamed", "newName": "Final"})).unwrap();
+            }
+            if route == "session" {
+                app.session.execute("edit.undo", &json!({})).unwrap();
+            } else {
+                app.run("edit.undo", json!({})).unwrap();
+            }
+            if route == "redo" {
+                app.run("edit.redo", json!({})).unwrap();
+            }
+        }
+        let current = paint_of(&app, false);
+        // Here Undo cancels the batch's pending rename and removes the earlier paint assignment.
+        // OK must reapply the whole opening paint to the now-differing target.
+        let expected = if route == "batch" {
+            assert_ne!(current, opened);
+            opened
+        } else {
+            current.clone()
+        };
+        let before = undo_len(&app);
+        ok(&mut app, &ctx);
+        assert_eq!(paint_of(&app, false), expected, "{route}");
+        assert_eq!(app.ui.color_guide_base, expected.color());
+        assert_eq!(undo_len(&app), before + usize::from(current != expected));
+    }
+}
+
+/// Deletion is not an Undo: reusing an earlier name must not reconnect the captured paint.
+#[test]
+fn unchanged_picker_ok_does_not_relink_a_deleted_renamed_swatch() {
+    let (mut app, ctx) = app_with_ink(true);
+    app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+    let opened = paint_of(&app, false).color();
+    app.run("ui.colorPicker", json!({"stroke": false})).unwrap();
+    frame(&mut app, &ctx);
+    app.run("swatch.edit", json!({"name": "Ink", "newName": "Renamed"})).unwrap();
+    app.run("swatch.delete", json!({"name": "Renamed"})).unwrap();
+    // Restoring unrelated art cannot find a former swatch name or reconnect the paint.
+    app.run("shape.rectangle", json!({"x": 80, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(matches!(paint_of(&app, false), Paint::Solid { swatch: None, .. }));
+    app.run("swatch.new", json!({"name": "Ink", "color": "#cc2200", "spot": true})).unwrap();
+    app.run("shape.rectangle", json!({"x": 80, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.run("edit.undo", json!({})).unwrap();
+    ok(&mut app, &ctx);
+    assert_eq!(paint_of(&app, false).color(), opened);
+    assert!(matches!(paint_of(&app, false), Paint::Solid { swatch: None, .. }));
+    assert!(app.ui.color_guide_spot.is_none());
+}
+
+/// Undo and Redo of a replacement swatch cannot restore the deleted swatch's identity.
+/// Both paint kinds and both the last and an intermediate name exercise unchanged confirmation.
+#[test]
+fn unchanged_picker_ok_does_not_relink_a_redone_replacement_swatch() {
+    for (stroke, grouped) in [(false, false), (true, false), (false, true), (true, true)] {
+        for (reused, replacement) in [("Middle", "#cc2200"), ("Final", "#cc2200"), ("Final", "#0066cc")] {
+            let (mut app, ctx) = app_with_ink(true);
+            if grouped {
+                app.run("swatch.newGroup", json!({"name": "Palette", "swatches": ["Ink"]})).unwrap();
+            }
+            app.run(set_cmd(stroke), json!({"swatch": "Ink", "tint": 40})).unwrap();
+            let color = paint_of(&app, stroke).color();
+            app.run("ui.colorPicker", json!({"stroke": stroke})).unwrap();
+            frame(&mut app, &ctx);
+            app.run("swatch.edit", json!({"name": "Ink", "newName": "Middle"})).unwrap();
+            app.run("swatch.edit", json!({"name": "Middle", "newName": "Final"})).unwrap();
+            app.run("swatch.delete", json!({"name": "Final"})).unwrap();
+            app.run("swatch.new", json!({"name": reused, "color": replacement, "spot": true})).unwrap();
+            app.run("edit.undo", json!({})).unwrap();
+            app.run("edit.redo", json!({})).unwrap();
+            ok(&mut app, &ctx);
+            assert_eq!(paint_of(&app, stroke).color(), color, "{reused}, stroke {stroke}");
+            assert!(matches!(paint_of(&app, stroke), Paint::Solid { swatch: None, .. }));
+            assert_eq!(app.ui.color_guide_base, color);
+            assert!(app.ui.color_guide_spot.is_none());
+        }
+    }
+}
+
+/// Each confirmation checks that a batch's intermediate removal survives name reuse, including
+/// group deletion and merging. Undo restores the original; Redo restores only the replacement.
+#[test]
+fn unchanged_picker_ok_tracks_swatch_removal_inside_batches() {
+    check_swatch_removal_inside_batches(&["delete", "group", "merge", "unrenamed", "identical"]);
+}
+
+/// Both truncating a group and explicitly removing its swatch must end the captured identity.
+#[test]
+fn unchanged_picker_ok_tracks_edit_group_removal_inside_batches() {
+    check_swatch_removal_inside_batches(&["editGroup empty", "editGroup null"]);
+}
+
+/// Recolor's group rewrite must deliver the same removal events as direct group edits.
+#[test]
+fn unchanged_picker_ok_tracks_recolor_group_removal_inside_batches() {
+    check_swatch_removal_inside_batches(&["recolor empty", "recolor null"]);
+}
+
+fn check_swatch_removal_inside_batches(removals: &[&str]) {
+    for stroke in [false, true] {
+        for &removal in removals {
+            for route in ["app", "session"] {
+                for history in ["current", "undo", "redo", "failed"] {
+                    let (mut app, ctx) = app_with_ink(true);
+                    if matches!(removal, "group" | "editGroup empty" | "editGroup null" | "recolor empty" | "recolor null") {
+                        app.run("swatch.newGroup", json!({"name": "Palette", "swatches": ["Ink"]})).unwrap();
+                    }
+                    app.run("swatch.new", json!({"name": "Other", "color": "#00cc66", "spot": true})).unwrap();
+                    app.run(set_cmd(stroke), json!({"swatch": "Ink", "tint": 40})).unwrap();
+                    let opened = paint_of(&app, stroke);
+                    app.run("ui.colorPicker", json!({"stroke": stroke})).unwrap();
+                    frame(&mut app, &ctx);
+                    let name = if removal == "unrenamed" { "Ink" } else { "Renamed" };
+                    let replacement = if removal == "identical" { "#0066cc" } else { "#cc2200" };
+                    let remove = match removal {
+                        "group" => json!({"command": "swatch.delete", "params": {"name": "Palette"}}),
+                        "merge" => json!({"command": "swatch.merge", "params": {"names": ["Other", "Renamed"]}}),
+                        "editGroup empty" => json!({"command": "swatch.editGroup", "params": {"group": "Palette", "colors": []}}),
+                        "editGroup null" => json!({"command": "swatch.editGroup", "params": {"group": "Palette", "colors": [null]}}),
+                        "recolor empty" => json!({"command": "recolor.apply", "params": {"map": [], "group": "Palette", "groupColors": []}}),
+                        "recolor null" => json!({"command": "recolor.apply", "params": {"map": [], "group": "Palette", "groupColors": [null]}}),
+                        _ => json!({"command": "swatch.delete", "params": {"name": name}}),
+                    };
+                    let mut steps = vec![];
+                    if removal != "unrenamed" {
+                        steps.push(json!({"command": "swatch.edit", "params": {"name": "Ink", "newName": name}}));
+                    }
+                    steps.extend([remove, json!({"command": "swatch.new", "params": {"name": name, "color": replacement, "spot": true}})]);
+                    if history == "redo" {
+                        // A rename of the replacement must not make it the captured swatch either.
+                        steps.push(json!({"command": "swatch.edit", "params": {"name": name, "newName": "Replacement"}}));
+                    }
+                    if history == "failed" {
+                        steps.push(json!({"command": "swatch.edit", "params": {"name": "Missing", "newName": "Nope"}}));
+                    }
+                    let params = json!({"commands": steps});
+                    let result = if route == "app" {
+                        app.run("command.batch", params)
+                    } else {
+                        app.session.execute("command.batch", &params).map_err(|e| e.to_string())
+                    };
+                    assert_eq!(result.is_err(), history == "failed");
+                    if history == "undo" || history == "redo" {
+                        app.run("edit.undo", json!({})).unwrap();
+                    }
+                    if history == "redo" {
+                        app.run("edit.redo", json!({})).unwrap();
+                    }
+                    ok(&mut app, &ctx);
+                    let expected = if history == "undo" || history == "failed" { opened } else { Paint::solid(opened.color().unwrap()) };
+                    assert_eq!(paint_of(&app, stroke), expected, "{removal}, {route}, {history}, stroke {stroke}");
+                    assert_eq!(app.ui.color_guide_base, expected.color());
+                    assert_eq!(app.ui.color_guide_spot.is_some(), history == "undo" || history == "failed");
+                }
+            }
+        }
+    }
+}
+
+/// A real Undo between session commands restores identity before a later rename is delivered.
+#[test]
+fn unchanged_picker_ok_follows_a_restored_swatch_before_the_next_frame() {
+    let (mut app, ctx) = app_with_ink(true);
+    app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+    app.run("ui.colorPicker", json!({"stroke": false})).unwrap();
+    frame(&mut app, &ctx);
+    app.session.execute("swatch.edit", &json!({"name": "Ink", "newName": "Middle"})).unwrap();
+    app.session.execute("swatch.delete", &json!({"name": "Middle"})).unwrap();
+    app.session.execute("swatch.new", &json!({"name": "Middle", "color": "#cc2200", "spot": true})).unwrap();
+    app.session.execute("edit.undo", &json!({})).unwrap();
+    app.session.execute("edit.undo", &json!({})).unwrap();
+    app.session.execute("edit.undo", &json!({})).unwrap();
+    app.session.execute("swatch.edit", &json!({"name": "Ink", "newName": "Restored", "color": "#00cc66"})).unwrap();
+    let expected = paint_of(&app, false);
+    let before = undo_len(&app);
+    ok(&mut app, &ctx);
+    assert_eq!(paint_of(&app, false), expected);
+    assert_eq!(app.ui.color_guide_base, expected.color());
+    assert_eq!(undo_len(&app), before);
+}
+
+/// Undo, Redo and canceled groups restore a link before an unrelated edit changes collection identity.
+#[test]
+fn unchanged_picker_ok_tracks_history_before_unrelated_swatch_edits() {
+    for stroke in [false, true] {
+        for restore in ["undo rename", "redo rename", "undo deletion", "cancel group", "cancel scope"] {
+            for unrelated in ["new", "edit", "group"] {
+                let (mut app, ctx) = app_with_ink(true);
+                app.run("swatch.new", json!({"name": "Other", "color": "#cc2200"})).unwrap();
+                app.run(set_cmd(stroke), json!({"swatch": "Ink", "tint": 40})).unwrap();
+                app.run("ui.colorPicker", json!({"stroke": stroke})).unwrap();
+                frame(&mut app, &ctx);
+                if matches!(restore, "cancel group" | "cancel scope") {
+                    app.session.begin_undo_group();
+                }
+                let scope = (restore == "cancel scope").then(|| app.session.begin_undo_scope().unwrap());
+                app.session.execute("swatch.edit", &json!({"name": "Ink", "newName": "Temporary"})).unwrap();
+                match restore {
+                    "cancel group" => app.session.end_undo_group(true),
+                    "cancel scope" => app.session.end_undo_scope(scope.unwrap(), true),
+                    "undo deletion" => {
+                        app.session.execute("swatch.delete", &json!({"name": "Temporary"})).unwrap();
+                        app.session.execute("edit.undo", &json!({})).unwrap();
+                    }
+                    _ => {
+                        app.session.execute("edit.undo", &json!({})).unwrap();
+                        if restore == "redo rename" {
+                            app.session.execute("edit.redo", &json!({})).unwrap();
+                        }
+                    }
+                }
+                let expected = paint_of(&app, stroke);
+                assert!(matches!(&expected, Paint::Solid { swatch: Some(_), .. }));
+                let (command, params) = match unrelated {
+                    "new" => ("swatch.new", json!({"name": "Unrelated", "color": "#00cc66"})),
+                    "edit" => ("swatch.edit", json!({"name": "Other", "color": "#00cc66"})),
+                    _ => ("swatch.newGroup", json!({"name": "Unrelated", "swatches": ["Other"]})),
+                };
+                app.session.execute(command, &params).unwrap();
+                let before = undo_len(&app);
+                ok(&mut app, &ctx);
+                assert_eq!(paint_of(&app, stroke), expected, "{restore}, {unrelated}, stroke {stroke}");
+                assert_eq!(app.ui.color_guide_base, expected.color());
+                assert!(app.ui.color_guide_spot.is_some());
+                assert_eq!(undo_len(&app), before);
+            }
+        }
+    }
+}
+
+/// Removal events queued before opening belong to older dialogs, not a picker on the replacement.
+#[test]
+fn unchanged_picker_ok_keeps_a_replacement_link_when_opened_after_session_edits() {
+    let (mut app, ctx) = app_with_ink(true);
+    app.session.execute("swatch.delete", &json!({"name": "Ink"})).unwrap();
+    app.session.execute("swatch.new", &json!({"name": "Ink", "color": "#cc2200", "spot": true})).unwrap();
+    app.session.execute("paint.setFill", &json!({"swatch": "Ink", "tint": 40})).unwrap();
+    let expected = paint_of(&app, false);
+    app.run("ui.colorPicker", json!({"stroke": false})).unwrap();
+    frame(&mut app, &ctx);
+    let before = undo_len(&app);
+    ok(&mut app, &ctx);
+    assert_eq!(paint_of(&app, false), expected);
+    assert_eq!(app.ui.color_guide_base, expected.color());
+    assert!(app.ui.color_guide_spot.is_some());
+    assert_eq!(undo_len(&app), before);
+}
+
+/// A real history restore reattaches the original, including after a replacement used its name.
+#[test]
+fn unchanged_picker_ok_restores_the_original_after_undoing_name_reuse() {
+    for (reuse, grouped) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (mut app, ctx) = app_with_ink(true);
+        if grouped {
+            app.run("swatch.newGroup", json!({"name": "Palette", "swatches": ["Ink"]})).unwrap();
+        }
+        app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+        app.run("ui.colorPicker", json!({"stroke": false})).unwrap();
+        frame(&mut app, &ctx);
+        app.run("swatch.edit", json!({"name": "Ink", "newName": "Middle"})).unwrap();
+        app.run("swatch.edit", json!({"name": "Middle", "newName": "Final"})).unwrap();
+        let original = paint_of(&app, false);
+        app.run("swatch.delete", json!({"name": "Final"})).unwrap();
+        if reuse {
+            app.run("swatch.new", json!({"name": "Middle", "color": "#cc2200", "spot": true})).unwrap();
+            app.run("edit.undo", json!({})).unwrap();
+            app.run("edit.redo", json!({})).unwrap();
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        app.run("edit.undo", json!({})).unwrap();
+        // Cross both rename directions while the original exists again.
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("edit.redo", json!({})).unwrap();
+        let before = undo_len(&app);
+        ok(&mut app, &ctx);
+        assert_eq!(paint_of(&app, false), original);
+        assert_eq!(app.ui.color_guide_base, original.color());
+        assert_eq!(undo_len(&app), before);
+    }
+}
+
+/// Rename operation states remain identifiable when several session edits run before a frame.
+#[test]
+fn unchanged_picker_ok_follows_unpumped_rename_history() {
+    let (mut app, ctx) = app_with_ink(true);
+    app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+    app.run("ui.colorPicker", json!({"stroke": false})).unwrap();
+    frame(&mut app, &ctx);
+    app.session.execute("swatch.edit", &json!({"name": "Ink", "newName": "Middle"})).unwrap();
+    app.session.execute("swatch.edit", &json!({"name": "Middle", "newName": "Final"})).unwrap();
+    app.session.execute("edit.undo", &json!({})).unwrap();
+    let expected = paint_of(&app, false);
+    let before = undo_len(&app);
+    ok(&mut app, &ctx);
+    assert_eq!(paint_of(&app, false), expected);
+    assert_eq!(app.ui.color_guide_base, expected.color());
+    assert_eq!(undo_len(&app), before);
+}
+
+/// A paint already unlinked by deletion remains completely unchanged when its picker opens later.
+#[test]
+fn unchanged_picker_ok_keeps_a_paint_unlinked_before_opening() {
+    let (mut app, ctx) = app_with_ink(true);
+    app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+    app.run("swatch.delete", json!({"name": "Ink"})).unwrap();
+    let expected = paint_of(&app, false);
+    let before = undo_len(&app);
+    app.run("ui.colorPicker", json!({"stroke": false})).unwrap();
+    frame(&mut app, &ctx);
+    ok(&mut app, &ctx);
+    assert_eq!(paint_of(&app, false), expected);
+    assert_eq!(undo_len(&app), before);
+    assert_eq!(app.ui.color_guide_base, expected.color());
+}
+
 /// A deleted swatch cannot be reapplied by an unchanged OK; its visible color becomes an unlinked base.
 /// Uses a fresh document and dialog confirmation to delete the swatch between opening and OK.
 #[test]
@@ -1349,5 +1775,364 @@ fn cancel_after_a_selection_change_rolls_back_the_gradient_pickers_preview() {
     if let Some(Paint::Gradient(g)) = doc.node(id_a).and_then(|n| n.appearance.paint_at(None, true)) {
         let hexes: Vec<_> = g.gradient.stops.iter().map(|s| s.color.to_hex()).collect();
         assert_eq!(hexes, vec!["#ffffff", "#000000"], "Cancel puts A's stop 1 back");
+    }
+}
+
+/// History made before opening must deliver identity in both directions.
+#[test]
+fn unchanged_picker_ok_tracks_rename_before_opening() {
+    for stroke in [false, true] {
+        for finish in ["rename", "redo"] {
+            let (mut app, ctx) = app_with_ink(true);
+            app.run(set_cmd(stroke), json!({"swatch": "Ink", "tint": 40})).unwrap();
+            app.run("swatch.edit", json!({"name": "Ink", "newName": "Renamed"})).unwrap();
+            app.run("ui.colorPicker", json!({"stroke": stroke})).unwrap();
+            frame(&mut app, &ctx);
+            app.run("edit.undo", json!({})).unwrap();
+            if finish == "redo" {
+                app.session.execute("edit.redo", &json!({})).unwrap();
+            } else {
+                app.session.execute("swatch.edit", &json!({"name": "Ink", "newName": "Renamed"})).unwrap();
+            }
+            let expected = paint_of(&app, stroke);
+            let before = undo_len(&app);
+            ok(&mut app, &ctx);
+            assert_eq!(paint_of(&app, stroke), expected, "{finish}, stroke {stroke}");
+            assert_eq!(app.ui.color_guide_base, expected.color());
+            assert!(app.ui.color_guide_spot.is_some());
+            assert_eq!(undo_len(&app), before);
+        }
+    }
+}
+
+/// The same step can cross the picker boundary, with or without a draw between changes.
+/// Fresh documents and confirmation frames isolate the history paths and check the resulting paint.
+#[test]
+fn unchanged_picker_ok_tracks_identity_steps_across_opening() {
+    for stroke in [false, true] {
+        for operation in ["rename", "delete", "merge", "editGroup", "recolor"] {
+            for timing in ["before", "after"] {
+                for draw in [false, true] {
+                    let (mut app, ctx) = app_with_ink(true);
+                    app.run("swatch.new", json!({"name": "Other", "color": "#cc2200", "spot": true})).unwrap();
+                    app.run("swatch.newGroup", json!({"name": "Palette", "swatches": ["Ink"]})).unwrap();
+                    app.run(set_cmd(stroke), json!({"swatch": "Ink", "tint": 40})).unwrap();
+                    let (command, params) = match operation {
+                        "rename" => ("swatch.edit", json!({"name": "Ink", "newName": "Renamed"})),
+                        "delete" => ("swatch.delete", json!({"name": "Ink"})),
+                        "merge" => ("swatch.merge", json!({"names": ["Other", "Ink"]})),
+                        "editGroup" => ("swatch.editGroup", json!({"group": "Palette", "colors": [null]})),
+                        _ => ("recolor.apply", json!({"map": [], "group": "Palette", "groupColors": []})),
+                    };
+                    if timing == "before" {
+                        app.session.execute(command, &params).unwrap();
+                        app.session.execute("edit.undo", &json!({})).unwrap();
+                    }
+                    app.run("ui.colorPicker", json!({"stroke": stroke})).unwrap();
+                    frame(&mut app, &ctx);
+                    if timing == "before" {
+                        app.session.execute("edit.redo", &json!({})).unwrap();
+                    } else {
+                        app.session.execute(command, &params).unwrap();
+                    }
+                    if draw {
+                        frame(&mut app, &ctx);
+                    }
+                    app.session.execute("edit.undo", &json!({})).unwrap();
+                    // Reusing the removed name and undoing that creation must not change its identity.
+                    app.session.execute("swatch.edit", &json!({"name": "Ink", "newName": "Final"})).unwrap();
+                    app.session.execute("swatch.new", &json!({"name": "Ink", "color": "#00cc66", "spot": true})).unwrap();
+                    app.session.execute("edit.undo", &json!({})).unwrap();
+                    let expected = paint_of(&app, stroke);
+                    let before = undo_len(&app);
+                    ok(&mut app, &ctx);
+                    assert_eq!(paint_of(&app, stroke), expected, "{operation}, {timing}, draw {draw}, stroke {stroke}");
+                    assert_eq!(app.ui.color_guide_base, expected.color());
+                    assert!(app.ui.color_guide_spot.is_some());
+                    assert_eq!(undo_len(&app), before);
+                }
+            }
+        }
+    }
+}
+
+/// Group extensions and nested scope cancellation must keep the surviving step's identity edits.
+/// Each case confirms a fresh picker so group state cannot leak between the cancellation paths.
+#[test]
+fn unchanged_picker_ok_tracks_joined_identity_steps() {
+    for route in ["group", "cancel group", "scope", "joined scope", "empty scope", "batch"] {
+        for draw in [false, true] {
+            let (mut app, ctx) = app_with_ink(true);
+            app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+            app.session.begin_undo_group();
+            if route != "empty scope" {
+                app.session.execute("swatch.edit", &json!({"name": "Ink", "newName": "Middle"})).unwrap();
+            }
+            app.run("ui.colorPicker", json!({})).unwrap();
+            frame(&mut app, &ctx);
+            let scope = matches!(route, "scope" | "joined scope" | "empty scope").then(|| app.session.begin_undo_scope().unwrap());
+            let name = if route == "empty scope" { "Ink" } else { "Middle" };
+            if route == "batch" {
+                app.session
+                    .execute(
+                        "command.batch",
+                        &json!({"commands": [
+                            {"command": "swatch.edit", "params": {"name": name, "newName": "Final"}},
+                            {"command": "swatch.delete", "params": {"name": "Final"}}
+                        ]}),
+                    )
+                    .unwrap();
+            } else {
+                app.session.execute("swatch.edit", &json!({"name": name, "newName": "Final"})).unwrap();
+                app.session.execute("swatch.delete", &json!({"name": "Final"})).unwrap();
+            }
+            if draw {
+                frame(&mut app, &ctx);
+            }
+            if let Some(scope) = scope {
+                app.session.end_undo_scope(scope, true);
+                if route == "joined scope" {
+                    app.session.execute("swatch.edit", &json!({"name": "Middle", "newName": "Survivor"})).unwrap();
+                }
+            }
+            app.session.end_undo_group(route == "cancel group");
+            if !matches!(route, "cancel group" | "empty scope") {
+                app.session.execute("edit.undo", &json!({})).unwrap();
+                app.session.execute("edit.redo", &json!({})).unwrap();
+                app.session.execute("edit.undo", &json!({})).unwrap();
+            }
+            let expected = paint_of(&app, false);
+            let before = undo_len(&app);
+            ok(&mut app, &ctx);
+            assert_eq!(paint_of(&app, false), expected, "{route}, draw {draw}");
+            assert_eq!(app.ui.color_guide_base, expected.color());
+            assert!(app.ui.color_guide_spot.is_some());
+            assert_eq!(undo_len(&app), before);
+        }
+    }
+}
+
+/// Undoing creation detaches the original until that exact creation is redone.
+#[test]
+fn unchanged_picker_ok_tracks_undo_of_linked_swatch_creation() {
+    for restore in [false, true] {
+        let (mut app, ctx) = app();
+        app.run(
+            "command.batch",
+            json!({"commands": [
+                {"command": "swatch.new", "params": {"name": "Ink", "color": "#0066cc", "spot": true}},
+                {"command": "paint.setFill", "params": {"swatch": "Ink", "tint": 40}}
+            ]}),
+        )
+        .unwrap();
+        let opened = paint_of(&app, false);
+        app.run("ui.colorPicker", json!({})).unwrap();
+        frame(&mut app, &ctx);
+        app.session.execute("edit.undo", &json!({})).unwrap();
+        frame(&mut app, &ctx);
+        if restore {
+            app.session.execute("edit.redo", &json!({})).unwrap();
+        } else {
+            app.session.execute("swatch.new", &json!({"name": "Ink", "color": "#cc2200", "spot": true})).unwrap();
+        }
+        ok(&mut app, &ctx);
+        let expected = if restore { opened.clone() } else { Paint::solid(opened.color().unwrap()) };
+        assert_eq!(paint_of(&app, false), expected, "restore {restore}");
+        assert_eq!(app.ui.color_guide_base, expected.color());
+        assert_eq!(app.ui.color_guide_spot.is_some(), restore);
+    }
+}
+
+/// A batch history restore includes the pending interaction, even when it made no step of its own.
+#[test]
+fn unchanged_picker_ok_tracks_both_batch_history_edges() {
+    for direction in ["edit.undo", "edit.redo"] {
+        let (mut app, ctx) = app_with_ink(true);
+        app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+        if direction == "edit.redo" {
+            app.run("swatch.edit", json!({"name": "Ink", "newName": "Future"})).unwrap();
+            app.run("edit.undo", json!({})).unwrap();
+        }
+        app.run("ui.colorPicker", json!({})).unwrap();
+        frame(&mut app, &ctx);
+        app.session
+            .execute(
+                "command.batch",
+                &json!({"commands": [
+                    {"command": "swatch.edit", "params": {"name": "Ink", "newName": "Pending"}},
+                    {"command": direction, "params": {}}
+                ]}),
+            )
+            .unwrap();
+        if direction == "edit.redo" {
+            app.session.execute("edit.undo", &json!({})).unwrap();
+        }
+        app.session.execute("edit.redo", &json!({})).unwrap();
+        let expected = paint_of(&app, false);
+        let before = undo_len(&app);
+        ok(&mut app, &ctx);
+        assert_eq!(paint_of(&app, false), expected, "{direction}");
+        assert_eq!(app.ui.color_guide_base, expected.color());
+        assert!(app.ui.color_guide_spot.is_some());
+        assert_eq!(undo_len(&app), before);
+    }
+}
+
+/// Reusing a generated name inside one rewrite is replacement, including across history.
+/// Fresh confirmations cover both rewrite callers and each final history state.
+#[test]
+fn unchanged_picker_ok_tracks_group_name_reuse_in_one_edit() {
+    for route in ["swatch.editGroup", "recolor.apply"] {
+        for history in ["current", "undo", "redo"] {
+            let (mut app, ctx) = app_with_ink(true);
+            let swatch = app.run("swatch.new", json!({"color": "#0066cc", "spot": true})).unwrap();
+            let name = swatch["name"].as_str().unwrap();
+            app.run("swatch.newGroup", json!({"name": "Palette", "swatches": [name]})).unwrap();
+            app.run("paint.setFill", json!({"swatch": name, "tint": 40})).unwrap();
+            let opened = paint_of(&app, false);
+            app.run("ui.colorPicker", json!({})).unwrap();
+            frame(&mut app, &ctx);
+            let params = if route == "swatch.editGroup" {
+                json!({"group": "Palette", "colors": [null, "#0066cc"]})
+            } else {
+                json!({"map": [], "group": "Palette", "groupColors": [null, "#0066cc"]})
+            };
+            app.session.execute(route, &params).unwrap();
+            app.session.execute("swatch.edit", &json!({"name": name, "spot": true})).unwrap();
+            if history != "current" {
+                app.session.execute("edit.undo", &json!({})).unwrap();
+                app.session.execute("edit.undo", &json!({})).unwrap();
+                if history == "redo" {
+                    app.session.execute("edit.redo", &json!({})).unwrap();
+                    app.session.execute("edit.redo", &json!({})).unwrap();
+                }
+            }
+            ok(&mut app, &ctx);
+            let expected = if history == "undo" { opened.clone() } else { Paint::solid(opened.color().unwrap()) };
+            assert_eq!(paint_of(&app, false), expected, "{route}, {history}");
+            assert_eq!(app.ui.color_guide_base, expected.color());
+            assert_eq!(app.ui.color_guide_spot.is_some(), history == "undo");
+        }
+    }
+}
+
+/// Runs a generated plug-in and confirms the dialog to cover rollback end to end.
+#[test]
+fn unchanged_picker_ok_keeps_its_link_after_a_failed_plugin_call() {
+    use vectorcraft_plugins::wat as tpl;
+
+    let (mut app, ctx) = app_with_ink(true);
+    app.session.allow_plugin_grants_from_requests();
+    let plugin = "test.picker.rollback";
+    let grant = json!(["doc.read", "doc.write", "commands"]);
+    let manifest = json!({"id": plugin, "name": "Picker rollback", "kind": "filter", "api": 2,
+        "permissions": grant, "commandAllowlist": ["swatch.delete"]});
+    let args = r#"{"name":"Ink"}"#;
+    let imports = format!(
+        r#"(import "env" "vc_call" (func $call (param i32 i32 i32 i32) (result i32)))
+        (data (i32.const 8192) "swatch.delete") (data (i32.const 8448) "{}")"#,
+        tpl::string(args)
+    );
+    let first = format!("(drop (call $call (i32.const 8192) (i32.const 13) (i32.const 8448) (i32.const {}))) unreachable", args.len());
+    let wasm = wat::parse_str(tpl::with_imports(&manifest.to_string(), &imports, &first, "{}")).unwrap();
+    app.session.execute("plugin.install", &json!({"dataBase64": vectorcraft_format::base64_encode(&wasm), "grant": grant})).unwrap();
+    app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+    let expected = paint_of(&app, false);
+    app.run("ui.colorPicker", json!({})).unwrap();
+    frame(&mut app, &ctx);
+    assert!(app.session.execute("plugin.run", &json!({"id": plugin})).is_err());
+    assert!(app.session.doc().unwrap().doc.swatch("Ink").is_some());
+    ok(&mut app, &ctx);
+    assert_eq!(paint_of(&app, false), expected);
+    app.session.execute("plugin.remove", &json!({"id": plugin})).unwrap();
+}
+
+/// Real edits exceed the delivery window before a dialog frame drains it.
+#[test]
+fn unchanged_picker_ok_drops_unverified_links_after_notification_overflow() {
+    for reuse in [false, true] {
+        let (mut app, ctx) = app_with_ink(true);
+        app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+        let color = paint_of(&app, false).color().unwrap();
+        app.run("ui.colorPicker", json!({})).unwrap();
+        frame(&mut app, &ctx);
+        if reuse {
+            app.session.execute("swatch.delete", &json!({"name": "Ink"})).unwrap();
+            app.session.execute("swatch.new", &json!({"name": "Ink", "color": "#cc2200", "spot": true})).unwrap();
+        }
+        let names = import_unrelated_palette(&mut app, 4097);
+        app.session.execute("swatch.delete", &json!({"names": names})).unwrap();
+        ok(&mut app, &ctx);
+        assert_eq!(paint_of(&app, false), Paint::solid(color), "reuse: {reuse}");
+        assert_eq!(app.ui.color_guide_base, Some(color));
+        assert!(app.ui.color_guide_spot.is_none());
+    }
+}
+
+/// A script's consolidated step must replay each identity edit in order.
+#[test]
+fn unchanged_picker_ok_tracks_script_swatch_history() {
+    for source in [
+        "vc.run('swatch.edit', {name:'Ink', newName:'Final'});",
+        "vc.run('swatch.edit', {name:'Ink', newName:'Final'}); for (var i=0; i<40; i++) { vc.run('shape.rectangle', {x:i,y:0,width:1,height:1}); }",
+        "for (var i=0; i<600; i++) { vc.run('swatch.edit', {name:i ? 'Ink '+i : 'Ink', newName:'Ink '+(i+1)}); }",
+        "vc.run('swatch.edit', {name:'Ink', newName:'Final'}); for (var i=0; i<40; i++) { vc.run('shape.rectangle', {x:i,y:0,width:1,height:1}); } \
+         vc.run('swatch.edit', {name:'Final', newName:'Later'}); vc.run('edit.undo'); \
+         try { vc.run('command.batch', {commands:[{command:'swatch.edit', params:{name:'Final', newName:'Wrong'}}, {command:'no.such', params:{}}]}); } catch(e) {} \
+         vc.run('edit.redo'); vc.run('edit.undo'); vc.run('shape.rectangle', {x:50,y:0,width:1,height:1});",
+        "vc.run('swatch.delete', {name:'Ink'});",
+        "vc.run('swatch.edit', {name:'Ink', newName:'Middle'}); vc.run('swatch.delete', {name:'Middle'}); vc.run('swatch.new', {name:'Ink', color:'#cc2200', spot:true});",
+    ] {
+        for redo in [false, true] {
+            let (mut app, ctx) = app_with_ink(true);
+            app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+            app.run("ui.colorPicker", json!({})).unwrap();
+            frame(&mut app, &ctx);
+            app.session.doc_mut().unwrap().history.limit = 8;
+            app.session.script_frames = false;
+            app.session.execute("script.run", &json!({"source": source})).unwrap();
+            frame(&mut app, &ctx);
+            app.session.execute("edit.undo", &json!({})).unwrap();
+            frame(&mut app, &ctx);
+            if redo {
+                app.session.execute("edit.redo", &json!({})).unwrap();
+            }
+            let expected = paint_of(&app, false);
+            let linked = matches!(&expected, Paint::Solid { swatch: Some(_), .. });
+            let before = undo_len(&app);
+            ok(&mut app, &ctx);
+            assert_eq!(paint_of(&app, false), expected, "{source}, redo {redo}");
+            assert_eq!(app.ui.color_guide_spot.is_some(), linked);
+            assert_eq!(undo_len(&app), before);
+        }
+    }
+}
+
+fn import_unrelated_palette(app: &mut VectorcraftApp, count: usize) -> Value {
+    let mut data = String::from("GIMP Palette\nName: Unrelated\n");
+    for i in 0..count {
+        data.push_str(&format!("10 20 30 Unrelated {i}\n"));
+    }
+    let library = app.session.execute("swatch.library.load", &json!({"data": data, "name": "unrelated.gpl"})).unwrap()["library"].clone();
+    app.session.execute("swatch.library.add", &json!({"library": library})).unwrap()["added"].clone()
+}
+
+/// Undoing an unrelated palette import must leave the open picker's link verified.
+#[test]
+fn unchanged_picker_ok_keeps_link_after_large_swatch_import_undo() {
+    for count in [300, 700, 4096] {
+        let (mut app, ctx) = app_with_ink(true);
+        app.run("paint.setFill", json!({"swatch": "Ink", "tint": 40})).unwrap();
+        let expected = paint_of(&app, false);
+        app.run("ui.colorPicker", json!({})).unwrap();
+        frame(&mut app, &ctx);
+        let names = import_unrelated_palette(&mut app, count);
+        assert_eq!(names.as_array().unwrap().len(), count);
+        app.session.execute("edit.undo", &json!({})).unwrap();
+        let before = undo_len(&app);
+        ok(&mut app, &ctx);
+        assert_eq!(paint_of(&app, false), expected, "palette size {count}");
+        assert!(app.ui.color_guide_spot.is_some());
+        assert_eq!(undo_len(&app), before);
     }
 }

@@ -1,5 +1,7 @@
 //! File (document-level) and Edit commands, plus document queries.
 
+use crate::swatch_state::Delivery;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -834,6 +836,7 @@ fn undo(s: &mut Session, _: &Value) -> Result<Value> {
     let marks = if let Some((_, after)) = &e.color_mode_paints { marks.matching_defaults(&paint, after) } else { marks };
     let label = e.label.clone();
     let costs = e.costs();
+    let swatch_edits = e.swatch_edits.clone();
     let editing = st.doc.mask_edit.map(|m| m.layer);
     let editing_symbol = st.doc.symbol_edit.clone();
     let doc = std::mem::replace(&mut st.doc, e.doc);
@@ -842,6 +845,7 @@ fn undo(s: &mut Session, _: &Value) -> Result<Value> {
     st.selections = st.selections.wrapping_add(1);
     let selection = shared_selection(selection, st.history.redo.last());
     let mut turned = crate::HistoryEntry::turned(e.label, doc, selection, &st.doc, costs);
+    turned.swatch_edits = e.swatch_edits;
     turned.named = e.named;
     turned.effect = e.effect;
     let paints = e.color_mode_paints.clone();
@@ -869,6 +873,7 @@ fn undo(s: &mut Session, _: &Value) -> Result<Value> {
         let after = s.paint.clone();
         s.restore_gradient_marks(uid, marks, paint_restored.then_some((&paint, &after)));
     }
+    s.deliver_swatch_changes(uid, &swatch_edits, Delivery::Undo);
     Ok(json!({ "undone": label }))
 }
 
@@ -883,6 +888,7 @@ fn redo(s: &mut Session, _: &Value) -> Result<Value> {
     let marks = if let Some((before, _)) = &e.color_mode_paints { marks.matching_defaults(&paint, before) } else { marks };
     let label = e.label.clone();
     let costs = e.costs();
+    let swatch_edits = e.swatch_edits.clone();
     let editing = st.doc.mask_edit.map(|m| m.layer);
     let editing_symbol = st.doc.symbol_edit.clone();
     let doc = std::mem::replace(&mut st.doc, e.doc);
@@ -891,6 +897,7 @@ fn redo(s: &mut Session, _: &Value) -> Result<Value> {
     st.selections = st.selections.wrapping_add(1);
     let selection = shared_selection(selection, st.history.undo.last());
     let mut turned = crate::HistoryEntry::turned(e.label, doc, selection, &st.doc, costs);
+    turned.swatch_edits = e.swatch_edits;
     turned.named = e.named;
     turned.effect = e.effect;
     let paints = e.color_mode_paints.clone();
@@ -917,6 +924,7 @@ fn redo(s: &mut Session, _: &Value) -> Result<Value> {
         let after = s.paint.clone();
         s.restore_gradient_marks(uid, marks, paint_restored.then_some((&paint, &after)));
     }
+    s.deliver_swatch_changes(uid, &swatch_edits, Delivery::Redo);
     Ok(json!({ "redone": label }))
 }
 

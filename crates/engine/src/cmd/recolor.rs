@@ -1905,7 +1905,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let rename = text_param(p, "rename", C)?;
     let colorized_ok = super::paint::check_colorized(&s.doc()?.doc).is_ok();
-    let (changed, edit, added, converted, not_changed) = edit_if_changed(s, label, |now, d| {
+    let (changed, edit, added, converted, not_changed, committed) = edit_if_changed(s, label, |now, d| {
         // The rows' library swatches join the document (one it has with that name and colour is
         // used as it is).
         let mut added = vec![];
@@ -1974,7 +1974,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         // Rewriting the group's swatches and relinking its art are not counted in `changed`, so a
         // pass that counts nothing compares the documents.
         let any = changed > 0 || !added.is_empty() || *d != *now;
-        Ok(((changed, edit, added, map.converted.get(), not_changed), any))
+        Ok(((changed, edit, added, map.converted.get(), not_changed, any), any))
     })?;
     let mut out = json!({ "changed": changed, "swatches": added });
     not_changed.report(&mut out);
@@ -1982,7 +1982,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         out["swatchesNotFound"] = json!(not_found);
     }
     if let Some(e) = edit {
-        e.defaults(s)?;
+        e.defaults(s, committed)?;
         out["relinked"] = json!(e.relinked());
     }
     if converted {

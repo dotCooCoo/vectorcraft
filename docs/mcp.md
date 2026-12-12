@@ -823,7 +823,11 @@ Color Picker… with no default key; a key assigned there opens the picker for t
 Opened without `color`, OK with the color left as it opened keeps a solid fill or stroke with its swatch link, tint and
 color model. When every target already has that paint, OK adds no undo step. When the command targets differ,
 they all take that paint. A text target without a matching active Appearance row takes it on every run, as does a selected
-text part in a dynamic symbol instance.
+text part in a dynamic symbol instance. A committed swatch rename keeps the link under its new name, and OK uses the
+swatch's current color. Undo and Redo track changes to the linked swatch. Swatch changes made by scripts also follow
+Undo and Redo. Canceling an undo group or scope restores the link to its prior state. Undoing the linked swatch's creation
+detaches it until that creation is redone. Deleting the swatch makes OK keep the opening color without a link.
+Reusing a deleted swatch's name does not reconnect the picker.
 While the picker is open, it adds no dimming of its own over the canvas of the current window, so the live preview shows the picked color. Another open dialog, such as New Swatch, can still dim the canvas with its own scrim.
 The wheel scrolls and zooms the view, and a middle-button drag or a drag with Space held pans it; other presses on the
 canvas do not reach the tools or sample a color.

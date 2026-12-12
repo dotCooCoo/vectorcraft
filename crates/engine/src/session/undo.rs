@@ -1,3 +1,5 @@
+use crate::swatch_state::Delivery;
+
 use super::{Arc, BatchSteps, Document, Session, UndoGroup, UndoScope, Value, cmd, deselect_hidden};
 
 impl Session {
@@ -106,6 +108,7 @@ impl Session {
         let mut kept = self.gradient_marks();
         let paint_before = self.paint.clone();
         let mut paints_restored = false;
+        let mut swatches_restored = vec![];
         for st in &mut self.docs {
             if only.is_some_and(|uid| uid != st.uid) {
                 continue;
@@ -145,11 +148,15 @@ impl Session {
                 cmd::globaledit::follow_history(st);
                 st.drop_stale_variables_highlight();
                 st.history_restores += 1;
+                swatches_restored.push((st.uid, e.swatch_edits));
                 st.revision += 1;
                 // The journal drops only the canceled groups' own entries and keeps the ones made in other documents meanwhile.
                 journal.extend(g.journal);
                 steps.extend(g.steps);
             }
+        }
+        for (uid, edits) in swatches_restored {
+            self.deliver_swatch_changes(uid, &edits, Delivery::Undo);
         }
         // Clear current marks on all restored art and on changed default paints before applying any saved marks.
         if paints_restored {
@@ -262,13 +269,19 @@ impl Session {
             .as_ref()
             .and_then(|g| g.first.as_ref())
             .and_then(|first| st.history.undo.last().filter(|e| Arc::ptr_eq(&e.doc, first)).and_then(|e| e.color_mode_paints.clone()));
+        let swatch_edits = st
+            .undo_group
+            .as_ref()
+            .and_then(|g| g.first.as_ref())
+            .and_then(|first| st.history.undo.last().filter(|e| Arc::ptr_eq(&e.doc, first)))
+            .map_or(0, |e| e.swatch_edits.len());
         let paint = self.paint.clone();
         let joined = st.undo_group.as_ref().map(|g| (st.doc.clone(), st.selection.clone(), g.first.clone()));
         let isolation = st.isolation;
         if joined.is_none() {
             self.begin_undo_group();
         }
-        Some(UndoScope { uid, journal, joined, isolation, paint, color_mode_paints })
+        Some(UndoScope { uid, journal, joined, isolation, paint, color_mode_paints, swatch_edits })
     }
 
     /// End `scope` in its own document, whichever document is active now; undo groups open in other
@@ -290,6 +303,11 @@ impl Session {
             return;
         }
         let colors_changed = st.history.undo.last().and_then(|e| e.color_mode_paints.as_ref()) != scope.color_mode_paints.as_ref();
+        if first.as_ref().is_some_and(|f| !g.first.as_ref().is_some_and(|now| Arc::ptr_eq(now, f))) {
+            return;
+        }
+        let swatch_edits =
+            st.history.undo.last_mut().map(|e| e.swatch_edits.split_off(scope.swatch_edits.min(e.swatch_edits.len()))).unwrap_or_default();
         match &first {
             // The scope's first edit recorded the group's step.
             None => {
@@ -316,6 +334,7 @@ impl Session {
             st.history_restores += 1;
         }
         st.revision += 1;
+        self.deliver_swatch_changes(scope.uid, &swatch_edits, Delivery::Undo);
         if colors_changed {
             self.paint = scope.paint;
         }

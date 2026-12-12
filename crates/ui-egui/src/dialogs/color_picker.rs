@@ -32,6 +32,7 @@ use vectorcraft_doc::{ColorMode, NodeId};
 use vectorcraft_engine::cmd::color_value;
 use vectorcraft_engine::cmd::swatchlib;
 use vectorcraft_engine::script::DialogAnswer;
+use vectorcraft_engine::swatch_state::SwatchEdit;
 use vectorcraft_tools::params::stops_json;
 
 use super::preview::LivePreview;
@@ -111,6 +112,8 @@ pub(crate) struct Open {
     pub start: Srgba,
     /// What OK does with `start` unchanged.
     pub unchanged: Unchanged,
+    /// The removal that detached the original, cleared only by its exact history inverse.
+    swatch_deleted: Option<u64>,
     /// The row's opening model values, so clipped display colors do not hide native edits.
     pub start_model: Option<ModelValues>,
     /// The live preview of its colour on the target.
@@ -162,7 +165,8 @@ impl Open {
                 let stroke = matches!(target, Target::Stroke { .. });
                 let (fill, line) = app.session.proxy_paints();
                 let shown = if stroke { line } else { fill };
-                (shown == *paint || shown == current_paint(app, paint)) && app.session.proxy_shows_all(stroke)
+                ((self.swatch_deleted.is_none() && shown == *paint) || shown == current_paint(app, paint, self.swatch_deleted.is_some()))
+                    && app.session.proxy_shows_all(stroke)
             }
             (Unchanged::Keep(color), Target::Artboard { index, .. }) => app
                 .session
@@ -177,6 +181,49 @@ impl Open {
                 let (now, _, unchanged) = proxy_target(app, stroke, None);
                 now == *target && unchanged == Unchanged::Keep(*color)
             }
+        }
+    }
+}
+
+/// Forward committed swatch changes before either dialog consumes a picker answer. Only the
+/// link changes: the captured color still decides whether the user changed the opening color.
+pub(crate) fn follow_swatch_renames(app: &mut VectorcraftApp) {
+    let (changes, lost) = app.session.take_swatch_notifications();
+    if lost {
+        for open in &mut app.color_dialogs.pickers {
+            if let Unchanged::Paint(paint) = &mut open.unchanged
+                && let Some(color) = paint.color()
+            {
+                *paint = Paint::solid(color);
+                open.swatch_deleted = None;
+            }
+        }
+        super::gradient_stop::forget_swatch_pick(app);
+    }
+    for change in changes {
+        let uid = change.document;
+        for open in &mut app.color_dialogs.pickers {
+            if matches!(&open.target, Target::Fill { document: Some(document), .. } | Target::Stroke { document: Some(document), .. } if *document == uid)
+                && let Unchanged::Paint(Paint::Solid { swatch: Some(name), .. }) = &mut open.unchanged
+            {
+                match &change.edit {
+                    SwatchEdit::Rename { from, to } if open.swatch_deleted.is_none() && name == from => name.clone_from(to),
+                    SwatchEdit::Presence { name: removed, token, present: false } if open.swatch_deleted.is_none() && name == removed => {
+                        open.swatch_deleted = Some(*token);
+                    }
+                    SwatchEdit::Presence { name: restored, token, present: true } if open.swatch_deleted == Some(*token) => {
+                        name.clone_from(restored);
+                        open.swatch_deleted = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // The gradient popover intentionally falls back after a history restore.
+        if !change.history
+            && let SwatchEdit::Rename { from, to } = change.edit
+        {
+            super::gradient_stop::follow_swatch_rename(app, uid, &from, &to);
         }
     }
 }
@@ -390,6 +437,8 @@ pub fn open(app: &mut VectorcraftApp, p: &Value) -> Result<Value, String> {
 
 /// [`open`], with `paint` in place of the fill (or stroke) proxy's paint: the selected characters'.
 pub(super) fn open_on(app: &mut VectorcraftApp, p: &Value, paint: Option<Paint>) -> Result<Value, String> {
+    // Queued session edits predate this picker and belong only to dialogs already open.
+    follow_swatch_renames(app);
     let stroke = p.get("stroke").and_then(Value::as_bool).unwrap_or(!app.session.fill_active);
     let artboard = match p.get("artboard") {
         None | Some(Value::Null) => None,
@@ -445,6 +494,7 @@ pub(super) fn open_on(app: &mut VectorcraftApp, p: &Value, paint: Option<Paint>)
         target,
         start,
         unchanged,
+        swatch_deleted: None,
         start_model: None,
         preview: LivePreview::default(),
         view: Vec::new(),
@@ -537,6 +587,7 @@ pub(crate) fn open_for_script(app: &mut VectorcraftApp, color: Color, cmyk: bool
         target,
         start,
         unchanged: Unchanged::Write,
+        swatch_deleted: None,
         start_model: None,
         preview: LivePreview::default(),
         view: Vec::new(),
@@ -608,6 +659,7 @@ pub(super) fn rows_changed() -> String {
 /// each open picker's colour on the art, hands it the screen picks, and settles the ones that
 /// closed.
 pub(crate) fn pump(app: &mut VectorcraftApp, ctx: &egui::Context) {
+    follow_swatch_renames(app);
     let Some(dialogs) = app.dialogs() else { return };
     while let Some((parent, mut request)) = dialogs.with(|h| h.take_color_request()) {
         let key = request.key.clone();
@@ -661,6 +713,7 @@ pub(crate) fn pump(app: &mut VectorcraftApp, ctx: &egui::Context) {
             target: Target::Answer { parent, key },
             start,
             unchanged: Unchanged::Write,
+            swatch_deleted: None,
             start_model: own.as_ref().map(|(color, _)| model_values(color)),
             preview: LivePreview::default(),
             view,
@@ -872,8 +925,11 @@ fn preview(app: &mut VectorcraftApp, open: &mut Open, picked: &PickedColor) {
 }
 
 /// The solid `paint` as the document has it now: in its swatch's current color while the document
-/// has that swatch, else its own color without the link.
-fn current_paint(app: &VectorcraftApp, paint: &Paint) -> Paint {
+/// has the original swatch, else its own color without the link.
+fn current_paint(app: &VectorcraftApp, paint: &Paint, deleted: bool) -> Paint {
+    if deleted && let Some(color) = paint.color() {
+        return Paint::solid(color);
+    }
     match paint {
         Paint::Solid { color, swatch: Some(name), tint } => {
             app.session.active().and_then(|st| st.doc.tint_paint(name, *tint)).unwrap_or_else(|| Paint::solid(*color))
@@ -892,7 +948,7 @@ fn commit(app: &mut VectorcraftApp, open: &Open, preview: LivePreview, picked: &
         preview.clone().cancel(app);
         let keeps = open.target_unchanged(app);
         if let Unchanged::Paint(paint) = &open.unchanged {
-            let paint = current_paint(app, paint);
+            let paint = current_paint(app, paint, open.swatch_deleted.is_some());
             // The selection or its paints are not the ones it opened on: they take the whole paint.
             if !keeps {
                 let cmd = if matches!(open.target, Target::Stroke { .. }) { "paint.setStroke" } else { "paint.setFill" };
