@@ -1273,6 +1273,7 @@ pub(super) fn trace_make(s: &mut Session, p: &Value, expand: bool) -> Result<Val
             g.set_trace_made(&vectorcraft_doc::TraceMade::of(made.into_iter().filter(|i| *i != gid)));
         }
         let (par, idx, _) = d.position(target).ok_or(EngineError::NoNode(target))?;
+        crate::cmd::object::mark_replacement(d, &[target], &mut g);
         d.remove(target)?;
         d.insert(par, idx, g)?;
         sel.set([gid]);
@@ -1411,6 +1412,7 @@ pub(super) fn trace_release(s: &mut Session, p: &Value) -> Result<Value> {
             let n = d.node(*g).cloned().ok_or(EngineError::NoNode(*g))?;
             let mut img = (**n.children().and_then(|c| c.first()).ok_or(EngineError::NoNode(*g))?).clone();
             img.visible = true;
+            crate::cmd::object::mark_replacement(d, &[*g], &mut img);
             out.push(img.id);
             released.put(d, *g, vec![img])?;
         }

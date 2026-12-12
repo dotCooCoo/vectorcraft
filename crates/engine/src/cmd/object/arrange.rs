@@ -163,7 +163,12 @@ pub(crate) fn group_nodes(d: &mut Document, ids: &[NodeId]) -> Result<NodeId> {
         return Err(EngineError::Other("nothing selected".into()));
     }
     let gid = d.alloc_id();
-    Ok(d.wrap(ids, |children| Node::group(gid, children))?)
+    let mask = ids.last().and_then(|id| d.parent_of(*id)).and_then(|id| d.node(id)).and_then(Node::clipping_path).map(|n| n.id);
+    let wrapped = d.wrap(ids, |children| Node::group(gid, children))?;
+    if let Some(mask) = mask.filter(|mask| ids == [*mask]) {
+        d.clipping_replacements.push((mask, wrapped));
+    }
+    Ok(wrapped)
 }
 
 pub(super) fn ungroup(s: &mut Session, _: &Value) -> Result<Value> {

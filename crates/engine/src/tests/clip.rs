@@ -1720,3 +1720,142 @@ fn outlining_a_legacy_mask_keeps_its_conversion_identity() {
     assert_eq!(clips_by(&s, group), Some(replacement));
     assert!(!opaque(&render(&s), 2, 2));
 }
+
+#[test]
+fn moving_an_existing_wrapper_does_not_transfer_the_mask() {
+    for existing in [false, true] {
+        let mut s = session();
+        let art = ellipse(&mut s, 0.0, 100.0);
+        let mask = ellipse(&mut s, 10.0, 80.0);
+        select(&mut s, &[art, mask]);
+        let clip = id_of(&s.execute("object.clippingMask.make", &json!({})).unwrap());
+        let wrapper = id_of(&s.execute("object.newGroup", &json!({})).unwrap());
+        if existing {
+            s.edit("Move existing wrapper", |d, _| {
+                d.move_node(mask, Some(wrapper), 0)?;
+                d.move_node(wrapper, Some(clip), usize::MAX)?;
+                Ok(())
+            })
+            .unwrap();
+            assert!(!s.doc().unwrap().doc.node(clip).unwrap().clips());
+            assert!(!s.doc().unwrap().doc.node(wrapper).unwrap().is_clipping_path());
+        } else {
+            select(&mut s, &[mask]);
+            let wrapped = id_of(&s.execute("object.group", &json!({})).unwrap());
+            assert_eq!(clips_by(&s, clip), Some(wrapped));
+        }
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(clips_by(&s, clip), Some(mask));
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.node(clip).unwrap().clips(), !existing);
+    }
+}
+
+#[test]
+fn ungrouping_a_group_mask_releases_the_outer_clip() {
+    let mut s = session();
+    let art = ellipse(&mut s, 0.0, 100.0);
+    let a = ellipse(&mut s, 10.0, 20.0);
+    let b = ellipse(&mut s, 60.0, 20.0);
+    select(&mut s, &[a, b]);
+    let mask = id_of(&s.execute("object.group", &json!({})).unwrap());
+    // Group masks arise through conversion and native loading.
+    let clip = s
+        .edit("Group mask fixture", |d, _| {
+            let clip = d.alloc_id();
+            d.node_mut(mask).unwrap().set_clipping_path(true);
+            d.wrap(&[art, mask], |children| Node::new(clip, NodeKind::Group { children, clip: true }))?;
+            Ok(clip)
+        })
+        .unwrap();
+    select(&mut s, &[mask]);
+    s.execute("object.ungroup", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().doc.node(clip).unwrap().clips());
+    assert_eq!(child_ids(&s, clip), [art, a, b]);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(clips_by(&s, clip), Some(mask));
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().doc.node(clip).unwrap().clips());
+}
+
+#[test]
+fn command_mask_release_cannot_change_a_groups_type() {
+    for action in ["move", "delete", "release"] {
+        for named in [false, true] {
+            let mut s = session();
+            let art = ellipse(&mut s, 0.0, 100.0);
+            let mask = ellipse(&mut s, 10.0, 80.0);
+            select(&mut s, &[art, mask]);
+            let clip = id_of(&s.execute("object.clippingMask.make", &json!({})).unwrap());
+            s.edit("Image group fixture", |d, _| {
+                d.node_mut(art).unwrap().kind = NodeKind::Image(Box::new(vectorcraft_doc::ImageObject {
+                    key: "missing".into(),
+                    width: 10,
+                    height: 10,
+                    xf: Affine::IDENTITY,
+                    link: None,
+                    placement: Default::default(),
+                    pixels: None,
+                }));
+                d.node_mut(clip).unwrap().name = Some(if named { crate::cmd::TRACE_NAME } else { "Picture" }.into());
+                Ok(())
+            })
+            .unwrap();
+            select(&mut s, &[if action == "release" { clip } else { mask }]);
+            let before = s.doc().unwrap().doc.clone();
+            let result = match action {
+                "move" => {
+                    let layer = s.doc().unwrap().doc.default_layer().unwrap();
+                    s.execute("node.move", &json!({"id":mask.0,"parent":layer.0}))
+                }
+                "delete" => s.execute("edit.clear", &json!({})),
+                _ => s.execute("object.clippingMask.release", &json!({})),
+            };
+            if named {
+                assert!(result.unwrap_err().to_string().contains("can make a tracing"));
+                assert_eq!(*s.doc().unwrap().doc, *before, "the rejected edit must be atomic");
+            } else {
+                result.unwrap();
+                assert!(!s.doc().unwrap().doc.node(clip).unwrap().clips());
+                s.execute("edit.undo", &json!({})).unwrap();
+                assert_eq!(clips_by(&s, clip), Some(mask));
+            }
+            assert!(!crate::cmd::is_trace_group(s.doc().unwrap().doc.node(clip).unwrap()));
+        }
+    }
+}
+
+#[test]
+fn compound_member_moves_preserve_a_blends_clicked_anchor() {
+    for start in [None, Some(0), Some(6), Some(99)] {
+        let mut s = session();
+        let a = ellipse(&mut s, 0.0, 20.0);
+        let b = ellipse(&mut s, 30.0, 20.0);
+        select(&mut s, &[a, b]);
+        let compound = id_of(&s.execute("object.compoundPath.make", &json!({})).unwrap());
+        let other = ellipse(&mut s, 60.0, 20.0);
+        select(&mut s, &[compound, other]);
+        let blend = id_of(&s.execute("object.blend.make", &json!({"steps":1})).unwrap());
+        s.edit("Set clicked anchor", |d, _| {
+            if let NodeKind::Blend { spec, .. } = &mut d.node_mut(blend).unwrap().kind {
+                spec.starts = vec![start, None];
+            }
+            Ok(())
+        })
+        .unwrap();
+        let point = start.and_then(|start| vectorcraft_doc::blend::start_point(s.doc().unwrap().doc.node(compound).unwrap(), start as usize));
+        s.execute("node.move", &json!({"id": b.0,"parent":compound.0,"index":0})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let NodeKind::Blend { spec, .. } = &d.node(blend).unwrap().kind else { panic!("blend") };
+        let expected = match start {
+            Some(0) => Some(4),
+            Some(6) => Some(2),
+            v => v,
+        };
+        assert_eq!(spec.starts, vec![expected, None]);
+        assert_eq!(spec.starts[0].and_then(|start| vectorcraft_doc::blend::start_point(d.node(compound).unwrap(), start as usize)), point);
+        s.execute("edit.undo", &json!({})).unwrap();
+        let NodeKind::Blend { spec, .. } = &s.doc().unwrap().doc.node(blend).unwrap().kind else { panic!("blend") };
+        assert_eq!(spec.starts, vec![start, None]);
+    }
+}

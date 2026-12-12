@@ -3689,7 +3689,7 @@ through `$`:
 - `object.newGroup {parent?, index?, compound?}` adds an empty group to a shown, unlocked layer or group (`parent`;
   default: the current layer), on top of its contents or at `index` (0 is the bottom).
   In an Image Trace object, index 0 is refused and changes nothing,
-  since the source image stays at the bottom, and index 1 puts it directly above the source image), as one undo step
+  since the source image stays at the bottom, and index 1 puts it directly above the source image, as one undo step
   named Group, and
   gives `{id}`. With `compound: true` it adds an empty compound path instead, as one undo step named Compound Path.
   A Shaper group is refused as `parent` and changes nothing, since its contents are made from the source art it holds
@@ -3701,7 +3701,8 @@ through `$`:
   gives up its own paint. An empty compound path takes the paint the first path that goes in was drawn with. A
   path that `node.move` takes out of a compound path into a layer or a group takes the compound path's paint and pixel
   alignment, and a pixel-aligned compound path snaps a path it takes to the pixel grid. Moving a clipping path
-  among its siblings retains the mask. Moving the clipping path out releases the clip.
+  among its siblings retains the mask. Moving the clipping path out releases the clip. If releasing it would change an ordinary image group
+  into a tracing, the edit is refused without changing the document; rename the group first.
 - `app.preferences` (https://ai-scripting.docsforadobe.dev/jsobjref/Preferences/) has `getBooleanPreference(key)`,
   `getIntegerPreference(key)`, `getRealPreference(key)`, `getStringPreference(key)`, the four matching `set…(key,
   value)` and `removePreference(key)`. The key `ShowExternalJSXWarning` is the preference `showExternalScriptWarning`.
@@ -5660,8 +5661,12 @@ plain group and keeps the clipping path with whatever paint it has.
 The clipping path stays the clipping path wherever it goes among the members of its clip group or clipping layer
 (`layer.move`, `node.move`, Object › Arrange, art pasted or drawn behind it): what shows does not change. Deleting it,
 or moving it out (into another layer or group, or into a group made of it and art inside the clip), releases the clip
-as `object.clippingMask.release` does; the path it moved is a plain path, and stays one if it goes back. A copy of a
-clipping path alone (pasted or duplicated) is a plain object too.
+as `object.clippingMask.release` does; the object moved out is plain art and stays so if it goes back. A copy of a
+clipping path alone (pasted or duplicated) is a plain object too. A release that would change an ordinary image
+group into a tracing is refused without changing the document; rename the group first. Grouping the mask alone
+transfers its role to the new group. Ungrouping a group mask releases its outer clip. Release Compound Path
+explicitly transfers the role to the first released path. A bitmap used as a mask keeps that role when traced;
+expanding or releasing the tracing keeps the role on the result.
 
 Files keep each clipping path first among its clip's members, under the art, where versions that take a clip's first
 member as its clipping path find it. Opening a document, from any format, puts every clipping path back on top of its

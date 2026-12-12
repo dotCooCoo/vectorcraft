@@ -67,6 +67,8 @@ struct Changes {
     starts: Vec<(NodeId, usize, u32)>,
     /// The clipping paths of those, moved out of them.
     moved_out: Vec<NodeId>,
+    /// Releasing an ordinary group must not change its scripting type.
+    makes_tracing: bool,
 }
 
 /// After any edit ([`crate::Session::edit`]), for each layer and group the edit changed:
@@ -81,19 +83,31 @@ struct Changes {
 ///   moved loses the mark, unless it is the clipping path of the clip it went into.
 /// - When a conversion explicitly records the identity of the art it made of the clipping path
 ///   (such as type's outlines), that art is the clipping path. When it made members of the
-///   clipping path's parts (a compound path released), the bottom one is, wherever it is. When it
-///   wrapped the clipping path alone in a new member (Group, Make Compound Path), that member is,
+///   clipping path's parts (a compound path released), the explicitly recorded bottom one is. When it
+///   explicitly wrapped the clipping path in a new member (Group, Make Compound Path), that member is,
 ///   and the clip clips by its shape as before; the path inside it loses the mark.
 /// - A layer or group that starts clipping in the edit (Make Clipping Mask) keeps the clipping path
 ///   it was made with, and its other members lose the mark.
 /// - In a layer or group that doesn't clip, an object the edit put there loses the mark: a copy of
 ///   a clipping path, or one taken out of its clip, is a plain object.
 ///
-/// Layers and groups the edit did not change are not visited.
-pub(crate) fn refresh(before: &Document, doc: &mut Document) {
+/// Layers and groups the edit did not change are not visited. A release that would turn an
+/// ordinary image group into a tracing returns an error so the edit rolls back atomically.
+pub(crate) fn refresh(before: &Document, doc: &mut Document) -> crate::Result<()> {
     let mut out = Changes::default();
     let replacements = Replacements::new(&doc.clipping_replacements);
     walk(before, doc, &before.layers, &doc.layers, &replacements, &mut out);
+    if out.makes_tracing
+        || out.release.iter().any(|id| {
+            doc.node(*id).is_some_and(|n| {
+                let mut released = n.clone();
+                released.set_clips(false);
+                crate::cmd::is_trace_group(&released)
+            })
+        })
+    {
+        return Err(crate::EngineError::Other("releasing this clipping mask can make a tracing; rename the group first".into()));
+    }
     for &(id, key, start) in &out.starts {
         if let Some(NodeKind::Blend { spec, .. }) = doc.node_mut(id).map(|n| &mut n.kind) {
             spec.starts[key] = Some(start);
@@ -111,6 +125,7 @@ pub(crate) fn refresh(before: &Document, doc: &mut Document) {
             mark(doc, &[path], false);
         }
     }
+    Ok(())
 }
 
 /// [`decide`] for the objects with members among `after` (the list `before` was before the edit)
@@ -130,6 +145,7 @@ fn walk<'a>(old: &'a Document, doc: &Document, before: &'a [Arc<Node>], after: &
         // after `old`, is not looked for).
         let was = b.map(|b| &**b).or_else(|| if a.id.0 < old.peek_next_id() { old.node(a.id) } else { None });
         if let Some(was) = was {
+            out.makes_tracing |= was.clips() && crate::cmd::is_trace_group(a);
             remap_starts(was, a, out);
         }
         decide(was, a, doc, replacements, out);
@@ -184,24 +200,13 @@ fn decide(was: Option<&Node>, now: &Node, doc: &Document, replacements: &Replace
 }
 
 /// What becomes of `now`, a clip group or clipping layer the edit changed, which was `was` before
-/// it. None when it has no members.
+/// it. None when neither state identifies a clipping path.
 fn outcome(was: Option<&Node>, now: &Node, doc: &Document, replacements: &Replacements) -> Option<Outcome> {
     let children = now.children()?;
-    let before = was.filter(|w| w.clips()).and_then(|w| {
-        let k = w.clipping_path_index()?;
-        Some((w, k, w.children()?.get(k)?.id))
-    });
+    let before = was.filter(|w| w.clips()).and_then(Node::clipping_path).map(|n| n.id);
     // A clip made in this edit: as it was made.
-    let Some((was, k, path)) = before else { return now.clipping_path_index().map(Outcome::Keep) };
+    let Some(path) = before else { return now.clipping_path_index().map(Outcome::Keep) };
     if let Some(i) = children.iter().position(|c| c.id == path) {
-        return Some(Outcome::Keep(i));
-    }
-    let old: std::collections::HashSet<NodeId> = was.children().into_iter().flatten().map(|o| o.id).collect();
-    let had = |id: NodeId| old.contains(&id);
-    // Wrapped alone in an object the edit made of it (Group, Make Compound Path): that object takes
-    // its place and clips by its shape.
-    let wraps_it = |c: &Arc<Node>| c.children().is_some_and(|w| matches!(w.as_slice(), [only] if only.id == path));
-    if let Some(i) = children.iter().position(|c| !had(c.id) && wraps_it(c)) {
         return Some(Outcome::Keep(i));
     }
     // A conversion may retain its source elsewhere (Stencil Bridges' hidden originals).
@@ -214,19 +219,6 @@ fn outcome(was: Option<&Node>, now: &Node, doc: &Document, replacements: &Replac
     }
     if doc.node(path).is_some() {
         return Some(Outcome::Release(Some(path)));
-    }
-    // Deleted, unless surviving parts identify its art.
-    // Its parts, members of their own now (a compound path released): the bottom one, wherever
-    // the edit put it among the others, which other objects released with it may have moved.
-    let mut parts = std::collections::HashSet::new();
-    if let Some(old) = was.children().and_then(|w| w.get(k)) {
-        old.walk(&mut |n| {
-            parts.insert(n.id);
-        });
-        parts.remove(&old.id);
-    }
-    if let Some(i) = children.iter().position(|c| !had(c.id) && parts.contains(&c.id)) {
-        return Some(Outcome::Keep(i));
     }
     // A new child at the old index alone does not identify a replacement for a deleted mask.
     Some(Outcome::Release(None))

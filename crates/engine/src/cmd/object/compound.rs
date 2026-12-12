@@ -191,6 +191,9 @@ pub(super) fn compound_release(s: &mut Session, _: &Value) -> Result<Value> {
                 }
                 _ => {}
             }
+            if let Some(first) = parts.first() {
+                d.clipping_replacements.push((*id, first.id));
+            }
             released.push((*id, parts));
         }
         d.insert_beside(released, true)?;

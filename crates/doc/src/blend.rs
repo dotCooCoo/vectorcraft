@@ -1398,12 +1398,13 @@ pub(crate) fn moved_start(before: &Node, after: &Node, s: usize, move_child: imp
     follow(before, after, s, &mut vec![], &move_child).unwrap_or(s)
 }
 
-/// Follow an explicit blend start through reordered group members by their identities.
+/// Follow an explicit blend start through reordered group and compound members by their identities.
 /// Missing members and invalid starts retain their value.
 pub fn reordered_start(before: &Node, after: &Node, start: usize) -> usize {
     fn follow(before: &Node, after: &Node, start: usize) -> Option<usize> {
         match (&before.kind, &after.kind) {
-            (NodeKind::Group { children: old, .. }, NodeKind::Group { children: new, .. }) => {
+            (NodeKind::Group { children: old, .. }, NodeKind::Group { children: new, .. })
+            | (NodeKind::Compound { children: old, .. }, NodeKind::Compound { children: new, .. }) => {
                 let (i, local) = child_start(old, Some(start))?;
                 let j = new.iter().position(|n| n.id == old[i].id)?;
                 let local = follow(&old[i], &new[j], local)?;
@@ -5295,6 +5296,24 @@ mod tests {
         assert_eq!(reordered_start(&before, &after, 1), start_anchor_count(&b) + 1);
         assert_eq!(reordered_start(&before, &after, usize::MAX), usize::MAX);
         let missing = group(vec![Arc::new(b)]);
-        assert_eq!(reordered_start(&before, &missing, 1), 1, "a removed member keeps an unresolved start");
+        assert_eq!(reordered_start(&before, &missing, 1), 1, "a removed member keeps the original ordinal");
+    }
+    #[test]
+    fn reordered_compound_starts_keep_offsets_and_unresolved_members() {
+        let mut a = square(0.0, 0.0, 20.0);
+        a.id = NodeId(1);
+        let mut b = square(30.0, 0.0, 20.0);
+        b.id = NodeId(2);
+        let compound = |children| Node::new(NodeId(10), NodeKind::Compound { children, rule: FillRule::NonZero });
+        let before = compound(vec![Arc::new(a.clone()), Arc::new(b.clone())]);
+        let after = compound(vec![Arc::new(b.clone()), Arc::new(a.clone())]);
+        assert_eq!(reordered_start(&before, &after, 1), start_anchor_count(&b) + 1);
+        assert_eq!(reordered_start(&before, &after, start_anchor_count(&a) + 2), 2);
+        assert_eq!(reordered_start(&before, &before, 1), 1);
+        assert_eq!(reordered_start(&before, &after, usize::MAX), usize::MAX);
+        let missing = compound(vec![Arc::new(b)]);
+        assert_eq!(reordered_start(&before, &missing, 1), 1, "a removed member keeps the original ordinal");
+        let group = |child| Node::group(NodeId(11), vec![Arc::new(child)]);
+        assert_eq!(reordered_start(&group(before), &group(after), 1), start_anchor_count(&a) + 1);
     }
 }

@@ -636,16 +636,16 @@ impl Renderer {
             NodeKind::Group { children, clip: true } | NodeKind::Layer { children, clip: true, .. } if f.opts.outline => {
                 // Inside live type (a color glyph's clip box), the clipping path draws hollow and
                 // clips the filled layers, as it does in Preview.
-                if self.outline_type
-                    && let Some((clip, rest)) = children.split_first()
-                    && let Some(region) = self.clip_of(clip)
-                {
+                if self.outline_type {
+                    let Some((clip, rest)) = vectorcraft_doc::split_clipping_path(children) else { return };
+                    // A mask without a clipping outline hides all glyph layers.
+                    let Some(region) = self.clip_of(clip) else { return };
                     self.outline_type = false;
                     self.draw_outline_member(ctx, f, clip);
                     self.outline_type = true;
                     let comp = Composite { clip: Some((&region.0, region.1)), ..Default::default() };
                     self.group(ctx, f, comp, &mut |r, c, fr| {
-                        for m in rest {
+                        for m in rest.clone() {
                             r.draw_outline_member(c, fr, m);
                         }
                     });
