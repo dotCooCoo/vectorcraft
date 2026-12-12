@@ -170,6 +170,7 @@ impl VectorcraftApp {
                 view_moved: None,
                 hover_cursor: None,
                 hover_object: None,
+                hover_outline: Default::default(),
                 grab: None,
                 carry_target: None,
                 last_drag: None,
@@ -754,6 +755,8 @@ impl VectorcraftApp {
         // A `prefs.reset` run in this frame outside `Self::run` (a script's, say): the pass that follows draws the
         // reset rows.
         prefs_dialog::apply_prefs_resets(self);
+        // Interface state loaded or merged from another window this frame brings its workspace's units.
+        crate::workspaces::sync_units(self);
     }
 
     /// The canvas panel's body: the document tabs, then the canvas (a pane for each document while
@@ -820,6 +823,9 @@ impl VectorcraftApp {
         if let Err(msg) = file_access::confine(confined.as_ref(), || {
             vectorcraft_engine::guard::catch_panic(|| {
                 self.handle_input(&ctx);
+                if cfg!(target_arch = "wasm32") {
+                    crate::ui_fonts::retry_failed_languages(&ctx, i18n::served_faces());
+                }
                 self.ui_frame(ui);
                 self.window_keys(&ctx);
                 io::save::after_ui(self, &ctx);
