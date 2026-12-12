@@ -484,8 +484,14 @@ fn native_separated_print_obeys_each_composite_overprint_policy() {
         let settings = serde_json::from_value(json!({"advanced": {"overprints": policy}})).unwrap();
         let report = print(&d, &PrintOptions { settings, ..Default::default() }).unwrap();
         let (draws, _) = drawn_rasters(&report.bytes);
-        assert!(!draws.is_empty());
-        assert_eq!(draws.iter().any(|draw| draw.overprint), policy == "preserve", "{policy}: {draws:?}");
+        assert_eq!(draws.len(), if policy == "preserve" { 2 } else { 1 }, "{policy}: {draws:?}");
+        assert_eq!(draws[0].space, "DeviceCMYK", "{policy}: process base or composite");
+        assert_eq!(draws[0].spot, None);
+        assert!(!draws[0].overprint);
+        if policy == "preserve" {
+            assert_eq!(draws[1].spot.as_deref(), Some("SpotRed"));
+            assert!(draws[1].overprint);
+        }
     }
 }
 
@@ -722,8 +728,166 @@ fn a_native_separated_image_exports_its_independent_ink_samples() {
     }
 }
 
-/// Quartz #2159 needs the drawn CMYK composite to carry its same-grid alpha directly. Keep
-/// that route for both unsupported output policies and unsupported image blends.
+/// A source-grid mask weights ink samples before reduction, including shared warp resources.
+#[test]
+fn native_separated_downsampling_weights_grid_masks_before_averaging_inks() {
+    for distorted in [false, true] {
+        for case in ["masked reduced", "masked full", "unmasked reduced", "disabled mask", "masked blend"] {
+            let mut d = native_separated_doc();
+            let id = d.layers[0].children().unwrap()[0].id;
+            let n = d.node_mut(id).unwrap();
+            let NodeKind::Image(im) = &mut n.kind else { panic!("image fixture") };
+            im.xf = Affine::scale(3.6);
+            if distorted {
+                n.set_image_corners([(0.0, 0.0), (14.4, 0.0), (13.6, 3.6), (0.8, 3.6)].map(|(x, y)| Point::new(x, y))).unwrap();
+            }
+            if case != "unmasked reduced" {
+                let mut art = d.node(id).unwrap().clone();
+                art.id = d.alloc_id();
+                let NodeKind::Image(im) = &mut art.kind else { panic!("image mask") };
+                im.key = "mask".into();
+                d.images.insert("mask".into(), ImageBlob::png(png(image::GrayImage::from_raw(4, 1, vec![254, 0, 254, 0]).unwrap())));
+                let mut mask = vectorcraft_doc::OpacityMask::new(art, true);
+                mask.disabled = case == "disabled mask";
+                d.node_mut(id).unwrap().extras_mut().mask = Some(Box::new(mask));
+            }
+            if case == "masked blend" {
+                d.node_mut(id).unwrap().blend = BlendMode::Multiply;
+            }
+            let compression = if case == "masked full" {
+                json!({})
+            } else {
+                json!({"color": {"downsample": "average", "ppi": 10.0, "abovePpi": 15.0, "compression": "zip"}})
+            };
+            let out = export_with_report(&d, &opts(json!({"compression": compression}))).unwrap();
+            let (draws, _) = drawn_rasters(&out.bytes);
+            assert!(!draws.is_empty(), "{case}, distorted={distorted}");
+            if matches!(case, "masked reduced" | "masked blend") {
+                let warning = if case == "masked blend" { "blend mode is not Normal" } else { "alpha-weighted composite" };
+                assert!(out.warnings.iter().any(|w| w.contains(warning)), "{case}: {:?}", out.warnings);
+                for draw in &draws {
+                    assert_eq!(draw.spot, None);
+                    assert_eq!(draw.space, "DeviceCMYK");
+                    assert!(!draw.overprint);
+                    assert_eq!(draw.multiply, case == "masked blend");
+                    assert_eq!(draw.samples.len(), 8);
+                    assert!(draw.samples.as_chunks::<4>().0.iter().all(|p| p[3] == 0), "hidden black must not contribute: {draw:?}");
+                    assert_eq!(draw.alpha.as_deref(), Some([127, 127].as_slice()));
+                }
+            } else {
+                assert!(draws.iter().any(|draw| draw.spot.as_deref() == Some("SpotRed")), "{case}: {draws:?}");
+                assert!(!out.warnings.iter().any(|w| w.contains("alpha-weighted composite")));
+            }
+        }
+    }
+}
+
+#[test]
+fn native_separated_downsampling_keeps_plates_under_non_grid_masks() {
+    for distorted in [false, true] {
+        for case in [
+            "path",
+            "group",
+            "transform",
+            "width",
+            "height",
+            "invert",
+            "opacity",
+            "blend",
+            "nested",
+            "effect",
+            "corners",
+            "RGB",
+            "CMYK",
+            "raster width",
+            "raster height",
+            "unreadable",
+        ] {
+            let mut d = native_separated_doc();
+            let id = d.layers[0].children().unwrap()[0].id;
+            let n = d.node_mut(id).unwrap();
+            let NodeKind::Image(im) = &mut n.kind else { panic!("image fixture") };
+            im.xf = Affine::scale(3.6);
+            if distorted {
+                n.set_image_corners([(0.0, 0.0), (14.4, 0.0), (13.6, 3.6), (0.8, 3.6)].map(|(x, y)| Point::new(x, y))).unwrap();
+            }
+            mask_native_separated(&mut d, id);
+            // Copy the corners too, so each case isolates one eligibility condition.
+            let corners = d.node(id).unwrap().image_quad();
+            let mut extras = d.node_mut(id).unwrap().extras_mut();
+            let mask = extras.mask.as_mut().unwrap();
+            let art = Arc::make_mut(&mut mask.art);
+            if let Some(q) = corners {
+                art.set_image_corners(q).unwrap();
+            }
+            match case {
+                "path" | "group" => {
+                    let path = Node::path(
+                        art.id,
+                        shapes::rectangle(Rect::new(0.0, 0.0, 14.4, 3.6)),
+                        Appearance::basic(Paint::solid(Color::WHITE), Paint::None, 0.0),
+                    );
+                    *art = if case == "path" { path } else { Node::group(art.id, vec![Arc::new(path)]) };
+                }
+                "RGB" | "CMYK" | "raster width" | "raster height" | "unreadable" => {}
+                "invert" => mask.invert = true,
+                "opacity" => art.opacity = 0.5,
+                "blend" => art.blend = BlendMode::Multiply,
+                "nested" => art.extras_mut().mask = Some(Box::new(vectorcraft_doc::OpacityMask::new(art.clone(), true))),
+                "effect" => art.appearance.effects.push(vectorcraft_doc::Effect {
+                    id: "distort.transform".into(),
+                    params: json!({"moveH": 1.0}),
+                    visible: true,
+                }),
+                "corners" => {
+                    art.set_image_corners([(0.0, 0.0), (14.4, 0.0), (12.0, 3.6), (0.8, 3.6)].map(|(x, y)| Point::new(x, y))).unwrap();
+                }
+                _ => {
+                    let NodeKind::Image(im) = &mut art.kind else { panic!("mask fixture") };
+                    match case {
+                        "transform" => im.xf *= Affine::translate((1.0, 0.0)),
+                        "width" => im.width += 1,
+                        "height" => im.height += 1,
+                        _ => panic!("unknown mask case: {case}"),
+                    }
+                }
+            }
+            drop(extras);
+            // Object geometry still matches; these pixels cannot supply source-grid alpha.
+            let replacement = match case {
+                "RGB" => Some(ImageBlob::png(png(image::RgbImage::from_pixel(4, 1, image::Rgb([255, 0, 0]))))),
+                "CMYK" => Some(ImageBlob::new("image/jpeg", cmyk_jpeg(&flat([0, 255, 255, 0], 4), 4, 1))),
+                "raster width" => Some(ImageBlob::png(png(image::GrayImage::from_pixel(3, 1, image::Luma([128]))))),
+                "raster height" => Some(ImageBlob::png(png(image::GrayImage::from_pixel(4, 2, image::Luma([128]))))),
+                "unreadable" => Some(ImageBlob::new("image/png", b"unreadable mask".to_vec())),
+                _ => None,
+            };
+            if let Some(blob) = replacement {
+                d.images.insert("mask".into(), blob);
+            }
+            let out = export_with_report(
+                &d,
+                &opts(json!({"compression": {"color": {"downsample": "average", "ppi": 10.0, "abovePpi": 15.0, "compression": "zip"}}})),
+            )
+            .unwrap();
+            let (draws, _) = drawn_rasters(&out.bytes);
+            if case == "unreadable" {
+                // An undecodable outer mask omits its art; preparation is checked separately.
+                assert!(draws.is_empty(), "{case}, distorted={distorted}: {draws:?}");
+                assert!(out.warnings.iter().any(|w| w.contains("couldn't be decoded")), "{:?}", out.warnings);
+            } else {
+                assert!(draws.iter().any(|draw| draw.spot.as_deref() == Some("SpotRed")), "{case}, distorted={distorted}: {draws:?}");
+            }
+            assert!(
+                draws.iter().filter(|draw| draw.spot.is_some()).all(|draw| draw.overprint && draw.mask.is_some()),
+                "{case}, distorted={distorted}: {draws:?}"
+            );
+            assert!(!out.warnings.iter().any(|w| w.contains("alpha-weighted composite")), "{case}, distorted={distorted}: {:?}", out.warnings);
+        }
+    }
+}
+
+/// Composite fallbacks keep same-grid alpha directly on each drawn CMYK image (#2159).
 #[test]
 fn native_separated_composite_fallback_keeps_its_grid_mask_on_the_drawn_image() {
     for (case, warning, space) in [

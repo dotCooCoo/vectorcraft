@@ -436,7 +436,7 @@ impl Exporter<'_> {
         let separated = match (&piece, &shown, &expanded, colorize) {
             (Some(RasterDraw::Separated(im)), _, _, None) => Some(im.clone()),
             (None, Some(im), Some(g), None) => self.prepare_distorted_separated(n, im, g),
-            (None, Some(im), None, None) => self.prepare_separated(im, n.blend, n.extras().pixelated),
+            (None, Some(im), None, None) => self.prepare_node_separated(n, im),
             _ => None,
         };
         if shown.is_some() && vectorcraft_doc::cancel::is_cancelled() {

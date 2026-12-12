@@ -1817,6 +1817,8 @@ lossless). `none`, `jpeg2000`, CCITT and `runLength` are written as ZIP, with a 
 
 PDF output that retains native named image plates uses ZIP compression and the `color` downsampling settings.
 Explicit `jpeg`, `jpeg2000`, and `none` choices in `compression.color` return warnings for retained plates.
+Downsampled images with a mask on the source pixel grid use the alpha-weighted composite and report a warning.
+That route requires a plain, non-inverted image mask with matching transform, dimensions, and distortion corners, whose pixels decode as neutral RGB or grayscale on the source grid; other masks retain eligible native plates inside the outer mask.
 Composite PDF print uses the image composite when overprints are discarded or simulated.
 `file.print` returns an error before output when native plate decoding is canceled.
 
