@@ -695,3 +695,33 @@ fn thumbnail_margins_preserve_translucent_paper() {
         }
     }
 }
+
+/// Region coverage distinguishes vector black from image inks and stays empty when the screen
+/// does not use the rich-black pass, including a mask view and a non-CMYK document.
+#[test]
+fn region_black_coverage_follows_the_screen_pass() {
+    let mut d = Document::new_with_mode(40.0, 20.0, ColorMode::Cmyk);
+    let image = black_image(&mut d);
+    add(&mut d, image);
+    let mut vector = rect(&mut d, Rect::new(20.0, 0.0, 40.0, 20.0), Color::cmyk(0.0, 0.0, 0.0, 1.0));
+    let mask = rect(&mut d, Rect::new(20.0, 0.0, 40.0, 20.0), Color::WHITE);
+    vector.extras_mut().mask = Some(Box::new(OpacityMask::new(mask, true)));
+    let id = vector.id;
+    add(&mut d, vector);
+    let region = d.artboards[0].rect;
+    let on = RenderOptions { rich_black: true, ..Default::default() };
+    let mut r = Renderer::new();
+    let coverage = r.render_region_black_coverage(&d, region, 1.0, &on);
+    assert!(coverage[10 * 40 + 30] > coverage[10 * 40 + 10], "only vector black gets extra coverage");
+    for opts in [RenderOptions::default(), RenderOptions { mask_view: Some(id), ..on.clone() }] {
+        let skipped = r.render_region_black_coverage(&d, region, 1.0, &opts);
+        assert!(!skipped.is_empty());
+        assert_eq!(skipped.len(), coverage.len());
+        assert!(skipped.iter().all(|v| *v == 0), "a skipped pass has no coverage");
+    }
+    d.color_mode = ColorMode::Rgb;
+    let rgb = r.render_region_black_coverage(&d, region, 1.0, &on);
+    assert!(!rgb.is_empty());
+    assert_eq!(rgb.len(), coverage.len());
+    assert!(rgb.iter().all(|v| *v == 0), "RGB does not use an ink coverage pass");
+}

@@ -1479,13 +1479,16 @@ around it, since the mask sets how much of the color shows at each point; and wi
 blend mode other than Normal (its row's, the object's, or a group's or layer's) while the art read behind it (a 1 pt
 square at the center, as each level reads it) is not one color, since the mode mixes the color with each part of
 that art in its own way. `against` in the
-answer is the background as a working RGB `#rrggbb`, the form `against` takes; the sampled background is rounded to 8
-bits, so giving it back answers the same ratio, except when `opacity` is omitted and a group or layer around the
-object is translucent, has a blend mode or isolates its blending, or the measured row is translucent or blends over
-rows below it: there `"below"` reads the art below each such level, and a given background stands for that art.
+answer is the background as a working RGB `#rrggbb`, the form `against` takes. In an RGB document, the sampled
+background is rounded to 8 bits before measurement, so giving it back answers the same ratio, except when `opacity`
+is omitted and a group or layer around the object is translucent, has a blend mode or isolates its blending, or the
+measured row is translucent or blends over rows below it: there `"below"` reads the art below each such level, and a
+given background stands for that art.
 In a CMYK document the color, the background and the art below each level composite as inks, as the canvas draws
-the document: each blend mode and opacity applies to the C, M and Y inks and to K. There a translucent or blending
-color over a background given back can answer another ratio, since the `#rrggbb` is separated into inks again.
+the document: each blend mode and opacity applies to the C, M and Y inks and to K. Sampled pixels retain their
+inks through each level and convert to display colors before averaging. The returned hex rounds that average
+in working RGB; the ratio uses the display average before that rounding. Giving back the hex can answer another
+ratio, since it loses the individual pixels and is separated into inks again.
 Headless MCP answers it too. The answer also has `for` (the category `for` names: `normalText`, the default,
 `largeText` or `graphics`) and `fix: {aa, aaa}` (no `aaa` for graphics): for each level of that category, the closest
 color that meets it when drawn the same way, in the model of the measured color, as the Color Wheel stores a pick. The

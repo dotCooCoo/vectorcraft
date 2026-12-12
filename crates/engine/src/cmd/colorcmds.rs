@@ -162,7 +162,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Contrast",
             [],
             None,
-            "{color?: a color (#rrggbbaa and #rgba are refused; default the active Fill or Stroke proxy's color, or its selected gradient stop or freeform point, or a gradient mesh's first picked point; a picked object's solid color mixed towards the fill that stains its dynamic symbol instance; recolored by the live color adjustments of its fill or stroke row, the object, and its groups and layer, as the canvas draws it; with nothing selected, new art's paint, drawn as a new path would draw it: its appearance, opacity and blend mode, in the group or layer it would go into), against?: a color or \"below\" (default: the color VectorCraft draws at the center of the selection's bounds with the selected objects hidden, as the canvas shows it without template layers and guides; a picked object of a dynamic symbol instance hides only itself and is measured at its own center; needs a selection), opacity?: 0..100 (default the opacity the proxy's color is drawn with: the object's opacity times that of its groups and layer (for a picked symbol object, also of its instance and the groups of the symbol's art around it), its fill's or stroke's row (not for type's character paint) and a stop's or point's own, a translucent group or layer drawing the art inside it, the art behind the object included, over what is outside it; 100 for a given `color` or while the active tool paints with the proxy's color), for?: normalText|largeText|graphics (default normalText: the category `fix` answers for)} (with \"below\", a color drawn with a blend mode other than Normal over art that is not one color where it is read is an error) the WCAG 2 contrast ratio (https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio) of the color, drawn at that opacity over the background with the blend modes the proxy's color is drawn with (its row's, the object's and those of its groups and layer, innermost first, each blending the result with the art below it inside the object, groups and layer around it, the object's rows below its row included (with `against` or `opacity` given, with the background); inside an object, group or layer that isolates its blending, the modes blend only with the art it holds; Normal for a given `color` or while the active tool paints with the proxy's color), against the background, in display sRGB (in a CMYK document the color, the background and the art below each level composite as inks, as the canvas draws the document): normal text needs 4.5:1 for AA and 7:1 for AAA, large text 3:1 and 4.5:1, and graphics 3:1 for AA; a level passes when it is met both by the unrounded ratio and by the ratio with the color, the background, the art below each group or layer, the opacities, and the color and alpha each level gives rounded to 8 bits per channel, as the canvas paints them; `ratio` is the unrounded one → {ratio, against: \"#rrggbb\" (the background in working RGB, as `against` takes it; the sampled one rounded to 8 bits, so giving it back answers the same ratio unless `opacity` is omitted and a group or layer around the object is translucent, has a blend mode or isolates its blending, or the measured row is translucent or blends over rows below it, since a given background stands for the art below each such level, or in a CMYK document the color is translucent or blends, since the given background is separated into inks again), normalText: {aa, aaa}, largeText: {aa, aaa}, graphics: {aa}, for, fix: {aa, aaa (not for graphics)}: for each level of `for`, the closest color that meets it, drawn the same way, in the model of the measured color (as the Color Wheel stores a pick): the same OKLCH hue with the lightness raised or lowered, whichever takes the smaller step, and the chroma lowered where sRGB cannot show it, that also meets the level with the color, the background, the art below each group or layer, the opacities, and the color and alpha each level gives rounded to 8 bits per channel (16 lightnesses are tested on each side and the first that passes is narrowed down, so where the passing ones fall apart in more than one stretch, a nearer one between two tested can be missed); null when the color already meets the level, or when no lightness of its hue does}",
+            "{color?: a color (#rrggbbaa and #rgba are refused; default the active Fill or Stroke proxy's color, or its selected gradient stop or freeform point, or a gradient mesh's first picked point; a picked object's solid color mixed towards the fill that stains its dynamic symbol instance; recolored by the live color adjustments of its fill or stroke row, the object, and its groups and layer, as the canvas draws it; with nothing selected, new art's paint, drawn as a new path would draw it: its appearance, opacity and blend mode, in the group or layer it would go into), against?: a color or \"below\" (default: the color VectorCraft draws at the center of the selection's bounds with the selected objects hidden, as the canvas shows it without template layers and guides; a picked object of a dynamic symbol instance hides only itself and is measured at its own center; needs a selection), opacity?: 0..100 (default the opacity the proxy's color is drawn with: the object's opacity times that of its groups and layer (for a picked symbol object, also of its instance and the groups of the symbol's art around it), its fill's or stroke's row (not for type's character paint) and a stop's or point's own, a translucent group or layer drawing the art inside it, the art behind the object included, over what is outside it; 100 for a given `color` or while the active tool paints with the proxy's color), for?: normalText|largeText|graphics (default normalText: the category `fix` answers for)} (with \"below\", a color drawn with a blend mode other than Normal over art that is not one color where it is read is an error) the WCAG 2 contrast ratio (https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio) of the color, drawn at that opacity over the background with the blend modes the proxy's color is drawn with (its row's, the object's and those of its groups and layer, innermost first, each blending the result with the art below it inside the object, groups and layer around it, the object's rows below its row included (with `against` or `opacity` given, with the background); inside an object, group or layer that isolates its blending, the modes blend only with the art it holds; Normal for a given `color` or while the active tool paints with the proxy's color), against the background, in display sRGB (in a CMYK document the color, the background and the art below each level composite as inks, as the canvas draws the document; sampled pixels convert to display colors before averaging): normal text needs 4.5:1 for AA and 7:1 for AAA, large text 3:1 and 4.5:1, and graphics 3:1 for AA; a level passes when it is met both by the unrounded ratio and by the ratio with the color, the background, the art below each group or layer, the opacities, and the color and alpha each level gives rounded to 8 bits per channel, as the canvas paints them; `ratio` is the unrounded one → {ratio, against: \"#rrggbb\" (the background in working RGB, as `against` takes it; the sampled one rounded to 8 bits (CMYK measures the display average before that rounding), so giving it back answers the same ratio unless `opacity` is omitted and a group or layer around the object is translucent, has a blend mode or isolates its blending, or the measured row is translucent or blends over rows below it, since a given background stands for the art below each such level, or in a CMYK document, since the given background loses the individual pixels and is separated into inks again), normalText: {aa, aaa}, largeText: {aa, aaa}, graphics: {aa}, for, fix: {aa, aaa (not for graphics)}: for each level of `for`, the closest color that meets it, drawn the same way, in the model of the measured color (as the Color Wheel stores a pick): the same OKLCH hue with the lightness raised or lowered, whichever takes the smaller step, and the chroma lowered where sRGB cannot show it, that also meets the level with the color, the background, the art below each group or layer, the opacities, and the color and alpha each level gives rounded to 8 bits per channel (16 lightnesses are tested on each side and the first that passes is narrowed down, so where the passing ones fall apart in more than one stretch, a nearer one between two tested can be missed); null when the color already meets the level, or when no lightness of its hue does}",
             always,
             contrast
         ),
@@ -1075,12 +1075,10 @@ const BELOW_SCALE: f64 = 4.0;
 pub struct Backdrop {
     /// The background in display sRGB.
     against: [f32; 3],
-    /// The background as the color is composited over it ([`Planes`]).
-    under: Planes,
+    /// The background cells and the levels the color is drawn through.
+    cells: Vec<ContrastCell>,
     /// The background in working RGB, rounded to 8 bits, as the answer writes it.
     written: [u8; 3],
-    /// The levels the color is drawn through, innermost first, without those that leave it as it is.
-    passes: Vec<Pass>,
     /// The color and amount a fill stains the picked object of a dynamic symbol instance with.
     stain: Option<(Color, f32)>,
     /// The live color adjustments the measured color is drawn through, one per level, innermost
@@ -1095,6 +1093,28 @@ pub struct Backdrop {
     rich_black: bool,
     /// Whether colors composite as ink planes (a CMYK document).
     inks: bool,
+    /// Whether a zero-opacity level removes the entire selected contribution.
+    invisible: bool,
+}
+
+/// One background cell and its levels. CMYK retains one cell per sampled pixel until display
+/// conversion; RGB uses one cell for its averaged background.
+#[derive(Clone, Debug, PartialEq)]
+struct ContrastCell {
+    under: Planes,
+    passes: Vec<Pass>,
+}
+
+fn average_display(colors: impl Iterator<Item = [f32; 3]>) -> [f32; 3] {
+    let mut sum = [0.0f64; 3];
+    let mut count = 0;
+    for color in colors {
+        for (sum, value) in sum.iter_mut().zip(color) {
+            *sum += f64::from(value);
+        }
+        count += 1;
+    }
+    sum.map(|v| (v / count.max(1) as f64) as f32)
 }
 
 /// A color as [`contrast`] composites it, as the renderer draws the document, each plane blended on
@@ -1225,9 +1245,16 @@ impl Backdrop {
     /// The display sRGB the canvas shows for `shown` drawn as the measured color is drawn, over the
     /// background.
     pub fn front(&self, shown: Planes) -> [f32; 3] {
-        let (color, alpha, _) = self.passes.iter().fold((shown, 1.0f32, 1.0f32), |d, p| p.draw(d));
-        let front = if alpha >= 1.0 { color } else { over_planes(color, alpha, self.under) };
-        self.display(front)
+        // Replaying a contribution that disappears completely can differ from the background by
+        // a container's render-time ink rounding. A row with surviving lower paint must replay.
+        if self.invisible {
+            return self.against;
+        }
+        average_display(self.cells.iter().map(|cell| {
+            let (color, alpha, _) = cell.passes.iter().fold((shown, 1.0f32, 1.0f32), |d, p| p.draw(d));
+            let front = if alpha >= 1.0 { color } else { over_planes(color, alpha, cell.under) };
+            self.display(front)
+        }))
     }
 
     /// The display sRGB the canvas shows for composited `planes`.
@@ -1245,13 +1272,20 @@ impl Backdrop {
     fn ratio_at_eight_bits(&self, shown: Planes) -> f64 {
         let eight = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() / 255.0;
         let painted = |c: Planes| c.map(|p| p.map(eight));
-        let against = self.against.map(eight);
-        let (color, alpha, _) = self.passes.iter().fold((painted(shown), 1.0f32, 1.0f32), |d, p| {
-            let (color, alpha, alone) = p.with(eight).draw(d);
-            (painted(color), eight(alpha), eight(alone))
-        });
-        let front = if alpha >= 1.0 { color } else { painted(over_planes(color, alpha, painted(self.under))) };
-        wcag::contrast_ratio(self.display(front).map(eight), against)
+        let front = average_display(self.cells.iter().map(|cell| {
+            let (color, alpha, _) = cell.passes.iter().fold((painted(shown), 1.0f32, 1.0f32), |d, p| {
+                let (color, alpha, alone) = p.with(eight).draw(d);
+                (painted(color), eight(alpha), eight(alone))
+            });
+            let front = if alpha >= 1.0 { color } else { painted(over_planes(color, alpha, painted(cell.under))) };
+            self.display(front).map(eight)
+        }));
+        let against = if self.inks {
+            average_display(self.cells.iter().map(|cell| self.display(painted(cell.under)).map(eight)))
+        } else {
+            self.against.map(eight)
+        };
+        wcag::contrast_ratio(front, against)
     }
 
     /// The ratio AA and AAA are rated on: the lower of [`Backdrop::ratio`] and
@@ -1403,16 +1437,20 @@ fn contrast_reading(s: &Session, p: &Value, need_color: bool) -> Result<(Option<
     let mut uniform = true;
     // The background in display sRGB, as the color composites over it, and as the working RGB
     // `#rrggbb` a given `against` reads as.
-    let (against, under, written) = match p.get("against").filter(|_| !below) {
+    let (against, backgrounds, written) = match p.get("against").filter(|_| !below) {
         None => {
-            // The sample in working RGB, rounded to 8 bits: the background the answer writes is the
-            // one the ratio uses, and giving it back answers the same ratio. In a CMYK document the
-            // color composites over the sample's own inks, which `#rrggbb` does not hold.
+            // RGB uses the written background. CMYK keeps each pixel's inks through every level
+            // and averages only after conversion to display RGB; a hex color cannot hold those inks.
             let sample = color_below(s, rich_black, None, &[], None).map_err(|e| bad(C, e))?;
             uniform &= sample.uniform;
-            let working = to_8bit(cms.srgb_to_rgb(sample.display));
+            let display = if inks {
+                average_display(sample.pixels.iter().map(|(planes, _)| planes_display(&cms, rich_black, true, *planes)))
+            } else {
+                sample.display
+            };
+            let working = to_8bit(cms.srgb_to_rgb(display));
             let against = cms.rgb_to_srgb(working.map(|v| f32::from(v) / 255.0));
-            (against, if inks { sample.planes } else { [against; 3] }, working)
+            (if inks { display } else { against }, if inks { sample.pixels } else { vec![([against; 3], 1.0)] }, working)
         }
         Some(v) => {
             let key = "against";
@@ -1420,7 +1458,7 @@ fn contrast_reading(s: &Session, p: &Value, need_color: bool) -> Result<(Option<
             // In a CMYK document the canvas shows an RGB or Lab color separated into inks.
             let under = planes_of(&cms, rich_black, inks, &color);
             let shown = planes_display(&cms, rich_black, inks, under);
-            (shown, under, to_8bit(cms.srgb_to_rgb(shown)))
+            (shown, vec![(under, 1.0)], to_8bit(cms.srgb_to_rgb(shown)))
         }
     };
     // Innermost first: the row (inside the object), the object, then its groups and layer. A given
@@ -1453,27 +1491,34 @@ fn contrast_reading(s: &Session, p: &Value, need_color: bool) -> Result<(Option<
     // The alphas, the art below each level and `alone` do not depend on the color, so each level
     // is read once here and [`Backdrop::front`] draws any color through the levels.
     let blends = |a: &Step| a.blend != BlendMode::Normal && !a.isolate;
-    let mut passes = vec![];
-    let mut alpha = 1.0f32;
-    let mut alone = 1.0f32;
+    let mut cells = backgrounds.iter().map(|(under, _)| ContrastCell { under: *under, passes: vec![] }).collect::<Vec<_>>();
+    let mut alphas = vec![(1.0f32, 1.0f32); cells.len()];
     // Whether a level so far read art that is not one color.
     let mut mixed = false;
+    let mut invisible = false;
     for (k, step) in steps.iter().enumerate() {
-        if step.blend == BlendMode::Normal && step.opacity >= 1.0 && alpha >= 1.0 && alone >= 1.0 {
+        if step.blend == BlendMode::Normal && step.opacity >= 1.0 && alphas.iter().all(|(alpha, alone)| *alpha >= 1.0 && *alone >= 1.0) {
             continue;
         }
         let above = &steps[k + 1..];
         let scope = above.iter().find(|a| a.isolate);
         let full = above.iter().filter(|a| a.blend != BlendMode::Normal || a.opacity < 1.0).map(|a| &a.within).collect::<Vec<_>>();
         let read = |scope: Option<&Part>| color_below(s, rich_black, step.hide.as_ref(), &full, scope).map_err(|e| bad(C, e));
-        let (backdrop, one) = match scope {
-            Some(_) if !sampled => (([[0.0; 3]; 3], 0.0), true),
-            None if !sampled => ((under, 1.0), uniform),
-            // The background itself, as the answer writes it.
-            None if step.hide.is_none() && full.is_empty() => ((under, 1.0), uniform),
+        if inks && step.opacity <= 0.0 && (step.within != Part::Rows || !sampled || read(Some(&Part::Object))?.alpha == 0.0) {
+            invisible = true;
+        }
+        let expand = |sample: Sample| {
+            let pixels = if inks { sample.pixels } else { vec![([sample.display; 3], sample.alpha)] };
+            (pixels, sample.uniform)
+        };
+        let (backdrops, one) = match scope {
+            Some(_) if !sampled => (vec![([[0.0; 3]; 3], 0.0); cells.len()], true),
+            None if !sampled => (backgrounds.clone(), uniform),
+            // The background itself, with each sampled pixel's inks preserved.
+            None if step.hide.is_none() && full.is_empty() => (backgrounds.clone(), uniform),
             _ => {
                 let sample = read(scope.map(|a| &a.within))?;
-                ((sample.planes, sample.alpha), sample.uniform)
+                expand(sample)
             }
         };
         // The alpha of the art below the level inside the level around it, while a blending level
@@ -1481,9 +1526,10 @@ fn contrast_reading(s: &Session, p: &Value, need_color: bool) -> Result<(Option<
         let (inner, inner_one) = match above.first() {
             Some(around) if sampled && above.iter().take_while(|a| !a.isolate).any(blends) => {
                 let sample = read(Some(&around.within))?;
-                (sample.alpha, sample.uniform)
+                let (pixels, uniform) = expand(sample);
+                (pixels.into_iter().map(|(_, alpha)| alpha).collect::<Vec<_>>(), uniform)
             }
-            _ => (0.0, true),
+            _ => (vec![0.0; cells.len()], true),
         };
         // A blend mode mixes the color with the art below it pixel by pixel, which one color read for
         // art of several colors does not stand for, also when that art reaches it through the levels
@@ -1492,9 +1538,11 @@ fn contrast_reading(s: &Session, p: &Value, need_color: bool) -> Result<(Option<
         if mixed && step.blend != BlendMode::Normal && step.opacity > 0.0 {
             return Err(bad(C, "the art behind the selection is not one color where it is read, and the color blends with it: give `against`"));
         }
-        let pass = Pass { blend: step.blend, opacity: step.opacity, backdrop, blends: blends(step), isolate: step.isolate, inner };
-        (_, alpha, alone) = pass.draw(([[0.0; 3]; 3], alpha, alone));
-        passes.push(pass);
+        for (((cell, (alpha, alone)), backdrop), inner) in cells.iter_mut().zip(&mut alphas).zip(backdrops).zip(inner) {
+            let pass = Pass { blend: step.blend, opacity: step.opacity, backdrop, blends: blends(step), isolate: step.isolate, inner };
+            (_, *alpha, *alone) = pass.draw(([[0.0; 3]; 3], *alpha, *alone));
+            cell.passes.push(pass);
+        }
     }
     let stain = if given { None } else { stain_of(s, !need_color) };
     // A given color is drawn without adjustments (`Drawn::default`).
@@ -1503,7 +1551,7 @@ fn contrast_reading(s: &Session, p: &Value, need_color: bool) -> Result<(Option<
         Some(st) if !adjust.is_empty() => effects::addons::duotone::swatch_kinds(&st.doc),
         _ => HashMap::new(),
     };
-    Ok((color, Backdrop { against, under, written, passes, stain, adjust, link, spots, rich_black, inks }))
+    Ok((color, Backdrop { against, cells, written, stain, adjust, link, spots, rich_black, inks, invisible }))
 }
 
 /// An object around the proxy's object: one in the document, or a group of the picked object's
@@ -1924,7 +1972,7 @@ fn new_art_enclosing(s: &Session) -> Vec<Level> {
 /// hidden in place of the selection, or for [`Part::Rows`], the proxy's row and the rows above it;
 /// the objects of `full` draw at full opacity in Normal mode; and with `scope` (a group or layer
 /// around the selection, or the proxy's objects), only the art inside it is drawn, over nothing,
-/// without artboards. Also the square's average as a color composites over it (in a CMYK document,
+/// without artboards. Also each pixel as a color composites over it (in a CMYK document,
 /// its inks), and whether its pixels are all one color.
 fn color_below(s: &Session, rich_black: bool, hide: Option<&Part>, full: &[&Part], scope: Option<&Part>) -> std::result::Result<Sample, String> {
     super::has_selection(s)?;
@@ -2065,7 +2113,7 @@ fn color_below(s: &Session, rich_black: bool, hide: Option<&Part>, full: &[&Part
         let paper = scope.is_none();
         let (display, alpha) = if paper { ([1.0; 3], 1.0) } else { ([0.0; 3], 0.0) };
         let planes = if inks.is_some() { ink_planes([0.0; 4], 1.0) } else { [display; 3] };
-        return Ok(Sample { display, planes, alpha, uniform: true });
+        return Ok(Sample { display, pixels: vec![(planes, alpha); px.len().max(1)], alpha, uniform: true });
     }
     // The display, inks, and black coverage must each be uniform to within one byte value.
     let one = |px: &[[u8; 4]]| px.first().is_none_or(|first| px.iter().all(|p| p.iter().zip(first).all(|(a, b)| a.abs_diff(*b) <= 1)));
@@ -2086,30 +2134,35 @@ fn color_below(s: &Session, rich_black: bool, hide: Option<&Part>, full: &[&Part
     let alpha = colors[3];
     if alpha <= 0.0 {
         let planes = if inks.is_some() { ink_planes([0.0; 4], 1.0) } else { [[0.0; 3]; 3] };
-        return Ok(Sample { display: [0.0; 3], planes, alpha: 0.0, uniform });
+        return Ok(Sample { display: [0.0; 3], pixels: vec![(planes, 0.0); px.len()], alpha: 0.0, uniform });
     }
     let unmultiplied = |s: [f64; 4], i: usize| (s[i] / alpha).clamp(0.0, 1.0) as f32;
     let display = [0, 1, 2].map(|i| unmultiplied(colors, i));
-    let planes = match ink_px {
-        Some(i) => {
-            let amounts = sum(i);
-            let inks = [0, 1, 2, 3].map(|k| unmultiplied(amounts, k));
-            let coverage = coverage_px.as_ref().map_or(1.0, |c| {
-                let total = c.iter().zip(px).map(|(&cover, p)| f64::from(cover.min(p[3]))).sum::<f64>();
-                (1.0 - total / (alpha * px.len() as f64 * 255.0)).clamp(0.0, 1.0) as f32
-            });
-            ink_planes(inks, coverage)
-        }
-        None => [display; 3],
-    };
-    Ok(Sample { display, planes, alpha: alpha as f32, uniform })
+    let pixels = px
+        .iter()
+        .enumerate()
+        .map(|(index, p)| {
+            let alpha = f32::from(p[3]) / 255.0;
+            let planes = match ink_px {
+                Some(inks) => {
+                    let amounts = inks[index].map(|v| if p[3] == 0 { 0.0 } else { (f32::from(v) / f32::from(p[3])).clamp(0.0, 1.0) });
+                    let coverage =
+                        coverage_px.as_ref().map_or(1.0, |c| if p[3] == 0 { 1.0 } else { 1.0 - f32::from(c[index].min(p[3])) / f32::from(p[3]) });
+                    ink_planes(amounts, coverage)
+                }
+                None => [[p[0], p[1], p[2]].map(|v| if p[3] == 0 { 0.0 } else { f32::from(v) / f32::from(p[3]) }); 3],
+            };
+            (planes, alpha)
+        })
+        .collect();
+    Ok(Sample { display, pixels, alpha: alpha as f32, uniform })
 }
 
-/// The art [`color_below`] reads: its average color in display sRGB and as the color composites
-/// over it ([`Planes`]), its alpha, and whether its pixels are one color.
+/// The art [`color_below`] reads: its average display color and alpha, each pixel as the color
+/// composites over it ([`Planes`]), and whether the pixels are one color.
 struct Sample {
     display: [f32; 3],
-    planes: Planes,
+    pixels: Vec<(Planes, f32)>,
     alpha: f32,
     uniform: bool,
 }
