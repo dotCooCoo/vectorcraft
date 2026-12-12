@@ -1050,7 +1050,7 @@ fn squares_and_dots_in(app: &VectorcraftApp, look: &MarkLook, rect: Rect) -> (Ve
     (squares, dots)
 }
 
-/// Halos measure outward from the painted edge, including a circle's centered stroke and a square's inside stroke.
+/// Halos extend by the requested width beyond the tessellated mark, for joined and separate fill/stroke shapes.
 #[test]
 fn anchor_and_handle_halos_have_the_requested_width_outside_the_stroke() {
     let (mut app, _) = scene();
@@ -1067,25 +1067,37 @@ fn anchor_and_handle_halos_have_the_requested_width_outside_the_stroke() {
                     mark_shapes(&mut shapes, &set, &view, screen, &look, joins);
                 }
                 let (mut squares, mut circles) = (0, 0);
-                for pair in shapes.windows(2) {
-                    match (&pair[0], &pair[1]) {
+                // Disable feathering and pixel snapping to measure the geometric painted boundary.
+                let options = egui::epaint::TessellationOptions { feathering: false, round_rects_to_pixels: false, ..Default::default() };
+                let bounds = |shapes: &[Shape]| {
+                    let mut tessellator = egui::epaint::Tessellator::new(1.0, options, [1, 1], Vec::new());
+                    let mut mesh = egui::Mesh::default();
+                    for shape in shapes {
+                        tessellator.tessellate_shape(shape.clone(), &mut mesh);
+                    }
+                    assert!(!mesh.is_empty(), "the measured shape paints geometry");
+                    mesh.calc_bounds()
+                };
+                for (i, pair) in shapes.windows(2).enumerate() {
+                    let (kind, stroke) = match (&pair[0], &pair[1]) {
                         (Shape::Rect(halo), Shape::Rect(mark)) if halo.fill == look.halo => {
                             squares += 1;
-                            let expected = mark.rect.expand(width);
-                            assert!(
-                                (halo.rect.min - expected.min).length() < 1e-4 && (halo.rect.max - expected.max).length() < 1e-4,
-                                "the square halo starts at its inside stroke's outer edge: {thin}, {width}"
-                            );
+                            ("square", mark.stroke)
                         }
                         (Shape::Circle(halo), Shape::Circle(mark)) if halo.fill == look.halo => {
                             circles += 1;
-                            assert!(
-                                (halo.radius - mark.radius - thin / 2.0 - width).abs() < 1e-4,
-                                "the circle halo starts outside its centered stroke: {thin}, {width}"
-                            );
+                            ("circle", mark.stroke)
                         }
-                        _ => {}
-                    }
+                        _ => continue,
+                    };
+                    // Without joined painting the next shape supplies the mark's separate stroke.
+                    let end = i + if stroke == Stroke::NONE && thin > 0.0 { 3 } else { 2 };
+                    let expected = bounds(&shapes[i + 1..end]).expand(width);
+                    let halo = bounds(&shapes[i..i + 1]);
+                    assert!(
+                        (halo.min - expected.min).length() < 1e-4 && (halo.max - expected.max).length() < 1e-4,
+                        "the {kind} halo extends beyond the tessellated stroke: {thin}, {width}: {halo:?} vs {expected:?}"
+                    );
                 }
                 assert!(squares > 0 && circles > 0, "both anchors and handle ends were checked");
             }
