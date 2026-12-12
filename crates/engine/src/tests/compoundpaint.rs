@@ -375,6 +375,10 @@ fn clearing_group_contents_in_a_compound_shape_leaves_the_shape_alone() {
     let before = appearances(&s);
     let before_transparency = transparency(&s, shape);
 
+    // A path in the group is edited alone, then the group's contents.
+    run(&mut s, "appearance.clear", json!({"ids": [a.0], "target": "contents"}));
+    assert_eq!((paint(&s, a, true), paint(&s, b, true)), (None, solid("#ffff00")));
+    assert_eq!(appearances(&s), before);
     run(&mut s, "appearance.clear", json!({"ids": [group.0], "target": "contents"}));
 
     for id in [a, b] {

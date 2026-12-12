@@ -2127,8 +2127,7 @@ fn proxy_recolor(s: &mut Session, p: &Value, cmd: &str, label: &str, f: &dyn Fn(
             }
             // A Live Paint group's fill is its faces' fills and its stroke its edges' strokes, also with `target: "contents"`;
             // like any group, it recolors rows of its own as well.
-            let parts_skipped =
-                if contents { live_paint_contents_skipped(d, &ids, !stroke) } else { live_paint_parts_skipped(d, &ids, !stroke) };
+            let parts_skipped = if contents { live_paint_contents_skipped(d, &ids, !stroke) } else { live_paint_parts_skipped(d, &ids, !stroke) };
             let roots: Vec<NodeId> = roots.into_iter().filter(|id| !parts_skipped.contains(id)).collect();
             if roots.is_empty() {
                 return Ok(json!({ "changed": 0 }));
