@@ -1368,14 +1368,18 @@ fn colorized_gray(s: &mut Session, gray: u8, fill: &str) -> NodeId {
 /// colorized black looks light gray, not black.
 #[test]
 fn a_colorized_image_is_measured_as_strongly_as_its_pixels_are_dark() {
+    for gray in [0, 191, 255] {
+        let mut s = session();
+        let id = colorized_gray(&mut s, gray, "#000000");
+        assert!(s.doc().unwrap().doc.node(id).unwrap().extras().colorize.is_some(), "the fill colorizes the image");
+        let r = s.execute("color.contrast", &json!({})).unwrap();
+        assert_eq!(r["against"], "#ffffff", "{r}");
+        let shown = f32::from(gray) / 255.0;
+        let want = vectorcraft_color::wcag::contrast_ratio([shown; 3], [1.0; 3]);
+        assert!((ratio(&r) - want).abs() < 0.02, "gray {gray}: {r} against {want}");
+    }
     let mut s = session();
     let id = colorized_gray(&mut s, 191, "#000000");
-    assert!(s.doc().unwrap().doc.node(id).unwrap().extras().colorize.is_some(), "the fill colorizes the image");
-    let r = s.execute("color.contrast", &json!({})).unwrap();
-    assert_eq!(r["against"], "#ffffff", "{r}");
-    let shown = 1.0 - 64.0 / 255.0;
-    let want = vectorcraft_color::wcag::contrast_ratio([shown; 3], [1.0; 3]);
-    assert!((ratio(&r) - want).abs() < 0.02, "{r} against {want}");
     // A given color is drawn fully opaque.
     let given = s.execute("color.contrast", &json!({"color": "#000000"})).unwrap();
     assert!((ratio(&given) - 21.0).abs() < 1e-3, "{given}");

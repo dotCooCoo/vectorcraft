@@ -218,6 +218,56 @@ fn saved_pins_preserve_components_outside_the_unit_range() {
     }
 }
 
+/// Measurement, fallback contours and Current Color preserve the command's stored components.
+#[test]
+fn pinned_measurements_preserve_cmyk_and_gray_components() {
+    for pin in [
+        json!({"model": "cmyk", "c": 100, "m": 0, "y": 0, "k": 0}),
+        json!({"model": "cmyk", "c": 150, "m": 25, "y": 0, "k": 0}),
+        json!({"model": "cmyk", "c": -0.5, "m": 0, "y": 0, "k": 0}),
+        json!({"model": "cmyk", "c": 0, "m": 150, "y": 0, "k": 0}),
+        json!({"model": "cmyk", "c": 0, "m": 0, "y": 150, "k": 0}),
+        json!({"model": "cmyk", "c": 0, "m": 0, "y": 0, "k": 150}),
+        json!({"model": "gray", "k": 1.5}),
+        json!({"model": "gray", "k": 0.5}),
+        json!({"model": "gray", "k": -0.5}),
+        json!([0.2, 0.4, 0.6]),
+        json!({"l": 55, "a": 20, "b": -10}),
+    ] {
+        let mut app = app("#000000");
+        let stored = vectorcraft_engine::cmd::color_value(&pin).unwrap();
+        let expected = app.session.execute("color.contrast", &json!({"against": pin})).unwrap();
+        app.run("ui.colorWheel", json!({"contrastBackground": pin})).unwrap();
+        let saved: crate::UiState = serde_json::from_value(serde_json::to_value(&app.ui).unwrap()).unwrap();
+        app.ui.color_wheel = saved.color_wheel;
+        let mut panel = Panel::new(app);
+        assert_eq!(panel.app().ui.color_wheel_panel.ratio.as_ref().unwrap().1.as_ref(), Some(&expected), "pin {pin}");
+        assert_eq!(vectorcraft_engine::cmd::color_value(&super::color_json(&stored)), Some(stored), "command round trip {pin}");
+        panel.fx.idle(2);
+        assert_eq!(measured(&panel).as_deref(), expected["against"].as_str(), "cached pin {pin}");
+        let contours = panel.app().ui.color_wheel_panel.lines.as_ref().unwrap().1.clone();
+        panel.run("paint.setFill", json!({"none": true}));
+        assert!(panel.app().ui.color_wheel_panel.ratio.as_ref().unwrap().1.is_none(), "no paint to measure");
+        assert_eq!(panel.value("Background").as_deref(), expected["against"].as_str(), "contours keep pin {pin}");
+        assert_eq!(panel.app().ui.color_wheel_panel.lines.as_ref().unwrap().1, contours, "missing paint keeps the same passing contours");
+        panel.run("paint.setFill", json!({"color": pin, "keepModel": true}));
+        let current = super::color::target_now(&panel.app()).color().unwrap();
+        super::color_wheel::run(&mut panel.app_mut(), "ui.colorWheel.contrastBackground.current", &Value::Null).unwrap().unwrap();
+        assert_eq!(panel.app().ui.color_wheel.contrast_background, Some(current), "Current Color keeps {pin}");
+    }
+}
+
+#[test]
+fn command_colors_keep_large_finite_components_and_reject_nonfinite_components() {
+    use vectorcraft_color::Color;
+    for color in [Color::cmyk(f32::MAX, -0.5, 0.25, 0.0), Color::gray(f32::MAX)] {
+        assert_eq!(vectorcraft_engine::cmd::color_value(&super::color_json(&color)), Some(color));
+    }
+    for color in [Color::cmyk(f32::INFINITY, 0.0, 0.0, 0.0), Color::gray(f32::NAN)] {
+        assert!(vectorcraft_engine::cmd::color_value(&super::color_json(&color)).is_none());
+    }
+}
+
 #[test]
 fn nothing_selected_and_nothing_pinned_shows_no_ratio() {
     let mut app = app("#000000");
