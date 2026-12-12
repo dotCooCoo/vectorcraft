@@ -151,6 +151,58 @@ fn the_paints_of_a_compound_show_for_its_members() {
     }
 }
 
+/// Inverting a selected or given member recolors its compound once and leaves every member's
+/// own appearance unchanged, including groups and Live Paint groups inside a compound shape.
+#[test]
+fn inverting_compound_members_recolors_only_the_compound() {
+    for (make, nested) in [
+        ("object.compoundPath.make", None),
+        ("object.compoundShape.make", None),
+        ("object.compoundShape.make", Some("object.group")),
+        ("object.compoundShape.make", Some("livePaint.make")),
+    ] {
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({"width": 200, "height": 100}));
+        let (a, b) = (rect(&mut s, 0.0), rect(&mut s, 100.0));
+        let member = if let Some(nested) = nested {
+            run(&mut s, "select.set", json!({"ids": [a.0]}));
+            NodeId(run(&mut s, nested, json!({}))["id"].as_u64().unwrap())
+        } else {
+            a
+        };
+        run(&mut s, "select.set", json!({"ids": [member.0, b.0]}));
+        let compound = NodeId(run(&mut s, make, json!({}))["id"].as_u64().unwrap());
+        run(&mut s, "paint.setStroke", json!({"color": "#0000ff", "ids": [compound.0]}));
+        give_unused_paint(&mut s, member, "#00ff00", 2.0);
+        give_unused_paint(&mut s, b, "#ffff00", 9.0);
+        let appearances = |s: &Session| {
+            let mut own = vec![];
+            s.doc().unwrap().doc.node(compound).unwrap().walk(&mut |n| {
+                if n.id != compound {
+                    own.push((n.id, n.appearance.clone()));
+                }
+            });
+            own
+        };
+        let before = appearances(&s);
+        s.fill_active = true;
+        for given in [false, true] {
+            for ids in [vec![member.0], vec![member.0, b.0]] {
+                run(&mut s, "paint.setFill", json!({"color": "#ff0000", "ids": [compound.0]}));
+                run(&mut s, "select.set", json!({"ids": ids}));
+                assert_eq!(s.appearance_item(), None);
+                let params = if given { json!({"ids": ids}) } else { json!({}) };
+                run(&mut s, "paint.invert", params);
+                assert_eq!(paint(&s, compound, true), solid("#00ffff"), "{make} {nested:?} {given} {ids:?}");
+                let (fill, stroke) = s.proxy_paints();
+                assert_eq!(fill.color().unwrap().to_hex(), "#00ffff");
+                assert_eq!(stroke.color().unwrap().to_hex(), "#0000ff");
+                assert_eq!(appearances(&s), before, "every member keeps its own appearance");
+            }
+        }
+    }
+}
+
 /// A member that leaves the selection takes out only its own share of the compound's paints: the other
 /// member is still compared with the loose path.
 #[test]
@@ -212,13 +264,18 @@ fn contrast_measures_the_compounds_color_for_a_member() {
 #[test]
 fn contrast_below_a_member_hides_its_compound() {
     for make in COMPOUNDS {
-        let (mut s, _, [a, b], _) = compound_with_unused_paint(make);
-        run(&mut s, "paint.setStroke", json!({"none": true, "ids": [a.0]}));
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({"width": 200, "height": 100}));
+        // Two paths that do not overlap, so the center of each is inside the compound's fill.
+        let (a, b) = (rect(&mut s, 0.0), rect(&mut s, 60.0));
+        run(&mut s, "select.set", json!({"ids": [a.0, b.0]}));
+        run(&mut s, make, json!({}));
+        run(&mut s, "paint.setFill", json!({"color": "#ff0000"}));
         s.fill_active = true;
         let on_white = run(&mut s, "color.contrast", json!({"color": "#ff0000", "against": "#ffffff"}));
-        for ids in [vec![a.0], vec![a.0, b.0]] {
-            run(&mut s, "select.set", json!({ "ids": ids }));
-            assert_eq!(run(&mut s, "color.contrast", json!({"against": "below"}))["ratio"], on_white["ratio"], "{make} {ids:?}");
+        for id in [a, b] {
+            run(&mut s, "select.set", json!({"ids": [id.0]}));
+            assert_eq!(run(&mut s, "color.contrast", json!({"against": "below"}))["ratio"], on_white["ratio"], "{make} {id:?}");
         }
     }
 }

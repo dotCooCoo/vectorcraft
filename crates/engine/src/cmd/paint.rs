@@ -379,8 +379,8 @@ fn same_in_proxy(a: &Paint, b: &Paint) -> bool {
 }
 
 /// Does `n` stand for its contents in the proxies? Groups and layers do, and so do blends and other
-/// containers inside them (`top` false). A compound path and a compound shape stand for their parts,
-/// which they draw with their own appearance.
+/// containers inside them (`top` false). A compound path or compound shape does not: it is one
+/// object, which paints its members with its own appearance.
 pub(super) fn expands(n: &Node, top: bool) -> bool {
     !owns_members_appearance(n) && (matches!(n.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) || (!top && n.is_container()))
 }
@@ -2096,13 +2096,13 @@ fn proxy_recolor(s: &mut Session, p: &Value, cmd: &str, label: &str, f: &dyn Fn(
         ItemTarget::Top => {
             let mut roots = vec![];
             for id in &ids {
-                let n = s.doc()?.doc.node(*id);
-                let group =
-                    !contents && n.is_some_and(|n| matches!(n.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) && !n.is_compound_shape());
+                let d = &s.doc()?.doc;
+                let Some(n) = d.node(*id).map(|n| appearance_owner(d, n)) else { continue };
+                let group = !contents && matches!(n.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) && !n.is_compound_shape();
                 if group {
-                    roots.push(*id);
+                    roots.push(n.id);
                 } else {
-                    roots.extend(leaf_targets(s, &[*id])?);
+                    roots.extend(leaf_targets(s, &[n.id])?);
                 }
             }
             let d = &s.doc()?.doc;
@@ -2121,6 +2121,10 @@ fn proxy_recolor(s: &mut Session, p: &Value, cmd: &str, label: &str, f: &dyn Fn(
             }
             let mut art: std::collections::HashSet<NodeId> = super::appearance::design_art_in(d, &roots).into_iter().collect();
             art.extend(parts_skipped.iter().copied());
+            // A compound paints its members with its own appearance, so their paints stay as they are.
+            for n in roots.iter().filter_map(|id| d.node(*id)).filter(|n| owns_members_appearance(n)) {
+                art.extend(n.children().into_iter().flatten().map(|child| child.id));
+            }
             // The fill or stroke the proxy shows of each group among the roots, before the edit (a Live Paint group shows
             // its faces' or edges').
             let own = |d: &Document, id: NodeId| {

@@ -267,6 +267,12 @@ fn the_stroke_panel_shows_and_edits_a_groups_own_stroke() {
     run(&mut s, "stroke.setAdvanced", json!({"arrowScale": [50, 200]}));
     assert_eq!(s.shown_stroke().unwrap().arrow_scale, (50.0, 200.0));
     assert_eq!(node(&s, a).appearance.stroke().unwrap().arrow_scale, (100.0, 100.0));
+    let own = node(&s, g).appearance.stroke().unwrap().clone();
+    run(&mut s, "stroke.setAdvanced", json!({"arrowScale": [75, 150], "target": "contents"}));
+    for id in [a, b] {
+        assert_eq!(node(&s, id).appearance.stroke().unwrap().arrow_scale, (75.0, 150.0));
+    }
+    assert_eq!(node(&s, g).appearance.stroke().unwrap(), &own, "the group's own stroke stays unchanged");
     run(&mut s, "stroke.set", json!({"weight": 4, "target": "contents"}));
     assert_eq!((width(&s, g), width(&s, a), width(&s, b)), (5.0, 4.0, 4.0));
     run(&mut s, "stroke.setAdvanced", json!({"brush": "3 pt. Round"}));
