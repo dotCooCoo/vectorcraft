@@ -2118,6 +2118,19 @@ fn a_clipping_trap_layers_export_bounds_leave_out_a_retained_shaper_groups_sourc
     assert!(fits(kept), "a renderer's effect bounds leave out the Shaper source art: {kept:?}");
     let on = Renderer::new().art_bounds_on(&d, Rect::new(0.0, 0.0, 600.0, 100.0));
     assert!(fits(on), "Fit to Artwork Bounds leaves out the Shaper source art: {on:?}");
+    let mut outer = Node::group(d.alloc_id(), vec![d.layers[0].clone()]);
+    outer.appearance.effects.push(vectorcraft_doc::Effect {
+        id: "stylize.dropShadow".into(),
+        params: serde_json::json!({"x": 0, "y": 0, "blur": 0}),
+        visible: true,
+    });
+    let outer = Arc::new(outer);
+    let symbols = d.symbol_boxes();
+    for bounds in
+        [crate::effect_bounds(&symbols, &outer), Renderer::new().effect_bounds(&symbols, &outer), crate::encode::drawn_bounds(&symbols, &outer)]
+    {
+        assert!(fits(bounds), "a shadow ancestor also leaves out the transparent Shaper source art: {bounds:?}");
+    }
 }
 
 #[test]
@@ -2213,4 +2226,175 @@ fn clip_regions_are_cached_per_clipping_path() {
     let first = r.clip_of(&clip).unwrap();
     assert!(Arc::ptr_eq(&first, &r.clip_of(&clip).unwrap()));
     assert_eq!(first.1, FillRule::NonZero);
+}
+
+#[test]
+fn retained_trap_containers_measure_painted_descendants() {
+    for painted in [false, true] {
+        for layer in [false, true] {
+            let mut d = clipping_layer_with("pathfinder.trap");
+            let far = {
+                let children = Arc::make_mut(&mut d.layers[0]).children_mut().unwrap();
+                let far = Arc::make_mut(&mut children[2]);
+                far.appearance = Appearance::basic(if painted { Paint::solid(Color::BLACK) } else { Paint::None }, Paint::None, 0.0).into();
+                children[2].clone()
+            };
+            let inner = Arc::new(Node::group(d.alloc_id(), vec![far]));
+            let mut container = Node::group(d.alloc_id(), vec![inner]);
+            if layer {
+                let mut kind = d.layers[0].kind.clone();
+                if let NodeKind::Layer { children, clip, .. } = &mut kind {
+                    *children = container.children().unwrap().clone();
+                    *clip = false;
+                }
+                container.kind = kind;
+            }
+            Arc::make_mut(&mut d.layers[0]).children_mut().unwrap()[2] = Arc::new(container);
+            let symbols = d.symbol_boxes();
+            for bounds in [
+                crate::effect_bounds(&symbols, &d.layers[0]),
+                Renderer::new().effect_bounds(&symbols, &d.layers[0]),
+                crate::encode::art_bounds(&d),
+                Renderer::new().art_bounds_on(&d, Rect::new(450.0, 0.0, 650.0, 100.0)),
+            ] {
+                assert_eq!(bounds.is_some_and(|b| b.x1 >= 600.0), painted, "only painted descendants extend output bounds: {bounds:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn retained_trap_mask_contours_leave_artboard_gaps_empty() {
+    for compound in [false, true] {
+        let mut d = clipping_layer_with("pathfinder.trap");
+        let mut data = rect(Rect::new(0.0, 0.0, 50.0, 100.0));
+        let other = rect(Rect::new(300.0, 0.0, 350.0, 100.0));
+        data.subpaths.extend(other.subpaths);
+        let mut mask = Node::path(d.alloc_id(), data, Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0));
+        if compound {
+            let child = Arc::new(mask.clone());
+            mask.id = d.alloc_id();
+            mask.kind = NodeKind::Compound { children: vec![child], rule: FillRule::NonZero };
+        }
+        let layer = Arc::make_mut(&mut d.layers[0]);
+        let children = layer.children_mut().unwrap();
+        children.truncate(1);
+        children[0] = Arc::new(mask);
+        for (board, present) in [
+            (Rect::new(10.0, 10.0, 40.0, 90.0), true),
+            (Rect::new(150.0, 10.0, 200.0, 90.0), false),
+            (Rect::new(310.0, 10.0, 340.0, 90.0), true),
+            (Rect::new(400.0, 10.0, 450.0, 90.0), false),
+        ] {
+            let bounds = crate::encode::art_bounds_on(&d, board);
+            assert_eq!(bounds.is_some(), present, "retained mask contours determine art on the board: {bounds:?}");
+            assert_eq!(bounds, Renderer::new().art_bounds_on(&d, board));
+        }
+    }
+}
+
+#[test]
+fn shadowed_trap_output_omits_hidden_retained_descendants() {
+    for visible in [false, true] {
+        let mut d = clipping_layer_with("pathfinder.trap");
+        let far = {
+            let children = Arc::make_mut(&mut d.layers[0]).children_mut().unwrap();
+            Arc::make_mut(&mut children[2]).visible = visible;
+            children[2].clone()
+        };
+        let mut near = d.layers[0].children().unwrap()[1].as_ref().clone();
+        near.id = d.alloc_id();
+        let inner = Arc::new(Node::group(d.alloc_id(), vec![Arc::new(near), far]));
+        let group = Arc::new(Node::group(d.alloc_id(), vec![inner]));
+        Arc::make_mut(&mut d.layers[0]).children_mut().unwrap()[2] = group;
+        let original = d.layers[0].clone();
+        let mut outer = Node::group(d.alloc_id(), vec![original]);
+        outer.appearance.effects.push(vectorcraft_doc::Effect {
+            id: "stylize.dropShadow".into(),
+            params: serde_json::json!({"x": 0, "y": 10, "blur": 0}),
+            visible: true,
+        });
+        let top = Arc::new(outer);
+        let mut layer = Node::layer(d.alloc_id(), "Output", vectorcraft_doc::LayerColor::Preset(1));
+        layer.children_mut().unwrap().push(top.clone());
+        d.layers[0] = Arc::new(layer);
+        let symbols = d.symbol_boxes();
+        for bounds in [crate::effect_bounds(&symbols, &top), Renderer::new().effect_bounds(&symbols, &top), crate::encode::art_bounds(&d)] {
+            assert!(bounds.is_some_and(|b| b.x1 >= 50.0), "visible near art stays measured: {bounds:?}");
+            assert_eq!(bounds.is_some_and(|b| b.x1 >= 600.0), visible, "only visible descendants extend shadowed output: {bounds:?}");
+        }
+    }
+}
+
+#[test]
+fn branching_symbol_output_has_a_shared_placement_budget() {
+    for depth in [2, 12] {
+        let mut d = Document::new(200.0, 100.0);
+        let path = Node::path(d.alloc_id(), rect(Rect::new(10.0, 10.0, 50.0, 90.0)), Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0));
+        let mut art = Node::group(d.alloc_id(), vec![Arc::new(path)]);
+        art.appearance.effects.push(vectorcraft_doc::Effect { id: "pathfinder.trap".into(), params: serde_json::json!({}), visible: true });
+        art.appearance.effects.push(vectorcraft_doc::Effect {
+            id: "stylize.dropShadow".into(),
+            params: serde_json::json!({"x": 30, "y": 10, "blur": 0}),
+            visible: true,
+        });
+        d.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: "Base".into(), art: Arc::new(art) });
+        let mut name = "Base".to_string();
+        for level in 0..depth {
+            let children = [0.0, 1.0]
+                .into_iter()
+                .map(|x| Arc::new(Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: name.clone(), xf: Affine::translate((x, 0.0)) })))
+                .collect();
+            let art = Arc::new(Node::group(d.alloc_id(), children));
+            name = format!("Level {level}");
+            d.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: name.clone(), art });
+        }
+        let instance = Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: name, xf: Affine::IDENTITY });
+        let symbols = d.symbol_boxes();
+        let bounds = crate::effect_bounds(&symbols, &instance);
+        assert!(
+            bounds.is_some_and(|b| b.x0 <= 10.0 && b.x1 >= 80.0 + f64::from(depth)),
+            "budget fallback contains every painted placement: {bounds:?}"
+        );
+        assert!(symbols.art_measured() < 2_000, "branching placements share bounded work: {} measurements", symbols.art_measured());
+    }
+}
+
+#[test]
+fn unrelated_hidden_source_geometry_keeps_cached_and_standalone_bounds_aligned() {
+    let mut d = Document::new(200.0, 100.0);
+    let near = Node::path(d.alloc_id(), rect(Rect::new(10.0, 10.0, 40.0, 60.0)), Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0));
+    let mut far =
+        Node::path(d.alloc_id(), rect(Rect::new(140.0, 10.0, 170.0, 60.0)), Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0));
+    far.visible = false;
+    let mut source = Node::group(d.alloc_id(), vec![Arc::new(near), Arc::new(far)]);
+    source.appearance.effects.push(vectorcraft_doc::Effect {
+        id: "stylize.dropShadow".into(),
+        params: serde_json::json!({"x": 0, "y": 6, "blur": 0}),
+        visible: true,
+    });
+    let top = Arc::new(source);
+    let symbols = d.symbol_boxes();
+    let viewport = crate::painted_bounds(&d, &top);
+    assert!(viewport.is_some_and(|b| b.x1 >= 170.0), "ordinary culling keeps conservative source geometry");
+    assert_eq!(crate::effect_bounds(&symbols, &top), viewport, "standalone measurements preserve unrelated source geometry");
+    assert_eq!(Renderer::new().effect_bounds(&symbols, &top), viewport, "cached measurements preserve the same source geometry");
+}
+
+#[test]
+fn retained_trap_mask_keeps_its_painted_effects() {
+    let mut d = clipping_layer_with("pathfinder.trap");
+    let mut mask = Node::path(d.alloc_id(), rect(Rect::new(0.0, 0.0, 50.0, 100.0)), Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0));
+    mask.appearance.effects.push(vectorcraft_doc::Effect {
+        id: "stylize.dropShadow".into(),
+        params: serde_json::json!({"x": 100, "y": 0, "blur": 0, "opacity": 100}),
+        visible: true,
+    });
+    *Arc::make_mut(&mut d.layers[0]).children_mut().unwrap() = vec![Arc::new(mask)];
+    let image = Renderer::new().render(&d, 200, 100, Affine::IDENTITY, &RenderOptions { background: None, artboards: false, ..Default::default() });
+    assert!(image.pixel(125, 50)[3] > 0, "the retained mask paints its shadow outside the clip");
+    let board = Rect::new(110.0, 20.0, 140.0, 80.0);
+    let bounds = crate::encode::art_bounds_on(&d, board);
+    assert!(bounds.is_some_and(|b| b.x1 >= 150.0), "the retained mask's painted effect gives the artboard bounds: {bounds:?}");
+    assert_eq!(bounds, Renderer::new().art_bounds_on(&d, board), "both entry points keep the mask's painted effects");
 }

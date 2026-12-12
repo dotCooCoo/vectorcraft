@@ -6,6 +6,9 @@ use super::{
 };
 use vectorcraft_doc::symbol_overrides::dynamic_art;
 
+/// Maximum external art placements expanded for one output measurement before conservative fallback.
+const OUTPUT_PLACEMENTS: usize = 256;
+
 pub(super) fn node_bezpath(n: &Node) -> Option<BezPath> {
     match &n.kind {
         NodeKind::Path { path, .. } => Some(path.to_bezpath()),
@@ -666,33 +669,50 @@ fn outset(symbols: &SymbolBoxes, fx: &[Effect], b: Rect) -> f64 {
 /// the subtree (a shadow can reach the view while its object is outside it). Symbol instances are
 /// measured by their art from `symbols`.
 pub(crate) fn cull_bounds(symbols: &SymbolBoxes, n: &Node) -> Option<Rect> {
-    cull_bounds_in(symbols, n, true, false, false)
+    cull_bounds_in(symbols, n, true, false, false, &std::cell::Cell::new(OUTPUT_PLACEMENTS))
 }
 
 /// [`cull_bounds`] for effect and export measurements: container traversal omits unpainted
 /// Pathfinder result pieces, except in a remaining Rasterize image's source geometry. Viewport
 /// culling continues to include their geometry.
 pub(crate) fn effect_cull_bounds(symbols: &SymbolBoxes, n: &Node) -> Option<Rect> {
-    cull_bounds_in(symbols, n, true, false, true)
+    effect_cull_bounds_with_budget(symbols, n, OUTPUT_PLACEMENTS)
+}
+
+/// Output bounds with a shared limit on expanded symbol and placed-document art. Exhaustion
+/// retains conservative viewport bounds rather than omitting placements.
+pub(crate) fn effect_cull_bounds_with_budget(symbols: &SymbolBoxes, n: &Node, placements: usize) -> Option<Rect> {
+    // Ordinary source geometry keeps the same conservative measure as cached viewport bounds.
+    // Only boolean results and external art need the separate output traversal.
+    let painted_results =
+        crate::node_checks::holds_pathfinder(n) || crate::node_checks::holds_instance(n) || crate::node_checks::holds_placed_document(n);
+    cull_bounds_in(symbols, n, true, false, painted_results, &std::cell::Cell::new(placements))
 }
 
 /// [`cull_bounds`] with room for the brush art of the members of the groups and layers in `n`, each
 /// member measured as [`crate::brush_fx::cull_bounds`] measures it. The room for `n`'s own brushed
 /// strokes is left to the caller.
 pub(crate) fn brushed_cull_bounds(symbols: &SymbolBoxes, n: &Node) -> Option<Rect> {
-    cull_bounds_in(symbols, n, true, true, false)
+    cull_bounds_in(symbols, n, true, true, false, &std::cell::Cell::new(OUTPUT_PLACEMENTS))
 }
 
 /// [`cull_bounds_in`] of `c`, a member of a group or layer; with `brush`, grown by the room its
 /// brushed strokes leave for brush art, as [`crate::brush_fx::cull_bounds`] measures it.
-fn member_cull_bounds(symbols: &SymbolBoxes, c: &Node, after_reshape: bool, brush: bool, painted_results: bool) -> Option<Rect> {
+fn member_cull_bounds(
+    symbols: &SymbolBoxes,
+    c: &Node,
+    after_reshape: bool,
+    brush: bool,
+    painted_results: bool,
+    work: &std::cell::Cell<usize>,
+) -> Option<Rect> {
     if !brush {
-        return cull_bounds_in(symbols, c, after_reshape, false, painted_results);
+        return cull_bounds_in(symbols, c, after_reshape, false, painted_results, work);
     }
     if let Some(b) = painted_cull_bounds(symbols, c) {
         return b;
     }
-    let b = cull_bounds_in(symbols, c, after_reshape, true, painted_results)?;
+    let b = cull_bounds_in(symbols, c, after_reshape, true, painted_results, work)?;
     let pad = crate::brush_fx::pad(symbols, c);
     Some(b.inflate(pad, pad))
 }
@@ -721,16 +741,27 @@ pub(crate) fn path_cull_bounds(symbols: &SymbolBoxes, n: &Node, visual: impl FnO
 /// linear part. With `brush` true, the members of a group or layer are measured with the room
 /// their brushed strokes leave for brush art ([`member_cull_bounds`]). With `painted_results` true,
 /// unpainted Pathfinder result pieces are omitted, including through effect-bearing ancestors,
-/// except where a remaining Rasterize image still needs their source geometry.
-fn cull_bounds_in(symbols: &SymbolBoxes, n: &Node, after_reshape: bool, brush: bool, painted_results: bool) -> Option<Rect> {
+/// except where a remaining Rasterize image still needs their source geometry. `work` is shared
+/// across recursive calls and limits external art placements expanded for output measurement.
+fn cull_bounds_in(
+    symbols: &SymbolBoxes,
+    n: &Node,
+    after_reshape: bool,
+    brush: bool,
+    painted_results: bool,
+    work: &std::cell::Cell<usize>,
+) -> Option<Rect> {
+    if painted_results && (!n.visible || n.is_guide() || n.is_template()) {
+        return None;
+    }
     // A layer is measured in the mode its Layer Options draw it in, as the renderer measures the
     // members of a group or layer without effects ([`crate::Renderer::bounds_of`]).
     let _mode = crate::placed_document::enter_layer(n);
-    let inner = |c: &Node| cull_bounds_in(symbols, c, after_reshape, false, painted_results);
-    let member = |c: &Node| member_cull_bounds(symbols, c, after_reshape, brush, painted_results);
+    let inner = |c: &Node| cull_bounds_in(symbols, c, after_reshape, false, painted_results, work);
+    let member = |c: &Node| member_cull_bounds(symbols, c, after_reshape, brush, painted_results, work);
     // The art that a group's or layer's crop marks or Vector Halftone draw holds its members. The
     // caller leaves the room for an object's own brushed strokes.
-    let held = |art: &Node| cull_bounds_in(symbols, art, after_reshape, brush && is_container(n), painted_results);
+    let held = |art: &Node| cull_bounds_in(symbols, art, after_reshape, brush && is_container(n), painted_results, work);
     match &n.kind {
         // The object and its crop marks.
         _ if effects::has_crop_marks(n) => effects::crop_marks_art(n).and_then(|art| held(&art)),
@@ -763,12 +794,15 @@ fn cull_bounds_in(symbols: &SymbolBoxes, n: &Node, after_reshape: bool, brush: b
                 art.children()?
                     .iter()
                     .filter(|c| !filter_results || crate::bounds::result_piece_paints(c))
-                    .fold(None, |acc, c| craft_geom::union_opt(acc, member_cull_bounds(symbols, c, after_reshape, brush, painted_results)))
+                    .fold(None, |acc, c| craft_geom::union_opt(acc, member_cull_bounds(symbols, c, after_reshape, brush, painted_results, work)))
             }?;
             Some(with_own_raster_reach(symbols, n, b))
         }
         NodeKind::Layer { children, clip: false, .. } | NodeKind::Group { children, clip: false } => {
-            let members = children.iter().fold(None, |acc, c| craft_geom::union_opt(acc, member(c)));
+            let members = children
+                .iter()
+                .skip(usize::from(painted_results && n.extras().shaper.is_some()))
+                .fold(None, |acc, c| craft_geom::union_opt(acc, member(c)));
             // A group with a Pathfinder effect also takes in the effect's result, which can draw past
             // its members: Add takes the art a clip hides, Outline strokes the edges of filled paths,
             // and a placed document's file art can reach past its box.
@@ -805,7 +839,12 @@ fn cull_bounds_in(symbols: &SymbolBoxes, n: &Node, after_reshape: bool, brush: b
                         || crate::node_checks::holds_placed_document(&s.art)
                 }) =>
         {
-            let fallback = || cull_bounds_in(symbols, n, after_reshape, brush, false);
+            let fallback = || cull_bounds_in(symbols, n, after_reshape, brush, false, work);
+            // Nesting limits do not bound a branching symbol graph. Share a placement budget
+            // across this output traversal; viewport bounds conservatively include all result
+            // geometry on exhaustion and use the existing symbol reach caches.
+            let Some(left) = work.get().checked_sub(1) else { return fallback() };
+            work.set(left);
             symbols
                 .measure_art(symbol, |source| {
                     effects::instance_as_art(Some(symbols.document()), n, Some(&dynamic_art(source, n)))
@@ -818,9 +857,12 @@ fn cull_bounds_in(symbols: &SymbolBoxes, n: &Node, after_reshape: bool, brush: b
                 .unwrap_or_else(fallback)
         }
         NodeKind::PlacedDocument(p) if painted_results => {
+            // Placed files can repeat nested placements as symbol definitions can.
+            let Some(left) = work.get().checked_sub(1) else { return cull_bounds_in(symbols, n, after_reshape, brush, false, work) };
+            work.set(left);
             let source = p.art(n);
             if source.is_empty() {
-                cull_bounds_in(symbols, n, after_reshape, brush, false)
+                cull_bounds_in(symbols, n, after_reshape, brush, false, work)
             } else if has_object_fx(n) {
                 match effects::reshape(Some(symbols.document()), n, None) {
                     Some(mut art) => {
@@ -828,7 +870,7 @@ fn cull_bounds_in(symbols: &SymbolBoxes, n: &Node, after_reshape: bool, brush: b
                         crate::bounds::retain_painted_results(&source, &mut art);
                         inner(&art)
                     }
-                    None => cull_bounds_in(symbols, n, after_reshape, brush, false),
+                    None => cull_bounds_in(symbols, n, after_reshape, brush, false, work),
                 }
             } else {
                 source.iter().fold(None, |acc, c| craft_geom::union_opt(acc, inner(c)))
@@ -853,7 +895,7 @@ fn cull_bounds_in(symbols: &SymbolBoxes, n: &Node, after_reshape: bool, brush: b
                 && let Some(r) = &reshaped
             {
                 let a = live_content_reach(symbols, n);
-                return cull_bounds_in(symbols, r, after_reshape, false, painted_results).map(|b| b.inflate(a, a));
+                return cull_bounds_in(symbols, r, after_reshape, false, painted_results, work).map(|b| b.inflate(a, a));
             }
             let b = match &reshaped {
                 Some(r) if has_instance_row_effects(n) => instance_piece_bounds(symbols, r),
@@ -1098,7 +1140,10 @@ fn reshaped_art_effects_reach(symbols: &SymbolBoxes, n: &Node, r: &Node) -> f64 
     if !symbols.has_effects(symbol) {
         return 0.0;
     }
-    let art = r.children().into_iter().flatten().fold(None, |acc, c| craft_geom::union_opt(acc, cull_bounds_in(symbols, c, false, false, false)));
+    let art =
+        r.children().into_iter().flatten().fold(None, |acc, c| {
+            craft_geom::union_opt(acc, cull_bounds_in(symbols, c, false, false, false, &std::cell::Cell::new(OUTPUT_PLACEMENTS)))
+        });
     match (art, r.visual_bounds_with(symbols)) {
         (Some(c), Some(v)) => [v.x0 - c.x0, v.y0 - c.y0, c.x1 - v.x1, c.y1 - v.y1].into_iter().fold(0.0, f64::max),
         _ => 0.0,

@@ -1869,3 +1869,20 @@ fn a_document_that_places_itself_draws_a_few_levels_deep_then_stops() {
     settle();
     assert_eq!(&render(&d, true).pixel(50, 30)[..3], &[0, 0, 255]);
 }
+
+#[test]
+fn placed_output_budget_exhaustion_keeps_conservative_bounds() {
+    let _serial = serial();
+    let d = doc_with("placed-output-work-budget", b"blank-result");
+    let top = d.layers[0].children().unwrap()[0].clone();
+    let frame = top.geometric_bounds().unwrap();
+    let unread = crate::fx::effect_cull_bounds_with_budget(&d.symbol_boxes(), &top, 1).unwrap();
+    assert!(unread.x0 <= frame.x0 && unread.x1 >= frame.x1, "an unread file keeps its placed box");
+    d.with_placed_art();
+    let symbols = d.symbol_boxes();
+    let precise = crate::fx::effect_cull_bounds_with_budget(&symbols, &top, 1).unwrap();
+    let exhausted = crate::fx::effect_cull_bounds_with_budget(&symbols, &top, 0).unwrap();
+    assert!(precise.width() < frame.width(), "available work measures the painted result rather than the blank source");
+    assert!(exhausted.x0 <= frame.x0 && exhausted.x1 >= frame.x1, "exhaustion keeps the full placed box");
+    assert!(exhausted.x0 <= precise.x0 && exhausted.x1 >= precise.x1, "fallback includes the painted horizontal reach");
+}

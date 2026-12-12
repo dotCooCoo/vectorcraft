@@ -557,8 +557,17 @@ fn art_bounds_on_with(doc: &Document, rect: Rect, mut renderer: Option<&mut crat
                 let retained: std::collections::HashSet<*const Node> = n.children().into_iter().flatten().map(Arc::as_ptr).collect();
                 // Reuse the contour-aware clip measure even when no result piece paints.
                 let shown = on_members(symbols, n, n, &[], &MemberLookup::default(), &mut Members::new(), keep);
+                let mask = n.children().and_then(|children| children.first());
                 crate::bounds::container_result_pieces(n, &items).filter(|c| crate::bounds::result_piece_paints(c)).fold(shown, |acc, c| {
-                    let b = if retained.contains(&Arc::as_ptr(c)) {
+                    // Retained masks keep their contour measure and their painted effects.
+                    // Other retained artwork is still measured as one object.
+                    let b = if mask.is_some_and(|mask| Arc::ptr_eq(mask, c)) {
+                        piece_bounds(c, keep, &mut |p| {
+                            // Contour nodes are temporary; the original mask can reuse its cache entry.
+                            let held = std::ptr::eq(p, &**c).then_some(c);
+                            drawn_bounds_with(symbols, p, held, renderer.as_deref_mut())
+                        })
+                    } else if retained.contains(&Arc::as_ptr(c)) {
                         drawn_bounds_with(symbols, c, Some(c), renderer.as_deref_mut()).and_then(&mut *keep)
                     } else {
                         piece_bounds(c, keep, &mut |p| fx::effect_cull_bounds(symbols, p))

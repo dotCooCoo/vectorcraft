@@ -22,7 +22,8 @@ pub fn painted_bounds_with(symbols: &SymbolBoxes, n: &Node) -> Option<Rect> {
 /// [`Node::visual_bounds_with`] does; one with a Pathfinder effect is measured by its members, and
 /// also by the effect's painted result pieces, which can draw past them. A clipping layer with a Pathfinder
 /// effect is measured by the region its clip shows and by the result's objects that paint past
-/// it. Symbol instances are measured by their art in `symbols`.
+/// it. Symbol instances are measured by their art in `symbols`; branching external art uses
+/// conservative viewport bounds after the shared output placement limit.
 pub fn effect_bounds(symbols: &SymbolBoxes, n: &Node) -> Option<Rect> {
     effect_bounds_with(symbols, n, None, None)
 }
@@ -147,12 +148,25 @@ pub(crate) fn container_result_pieces<'a>(n: &Node, items: &'a [Arc<Node>]) -> i
 /// Can `n`, a generated or retained member, draw anything Rasterize and exports measure? Paths
 /// and compound paths need painted items or effects that can produce paint. A visible painted
 /// item's effects can paint even with no stroke width, as Rasterize's white background does.
+/// Containers need an appearance that can paint or painted descendants; clipping geometry stays.
 pub(crate) fn result_piece_paints(n: &Node) -> bool {
     let paints = |e: &vectorcraft_doc::Effect| e.visible && !crate::effects::is_geometry_only(&e.id);
     match &n.kind {
         NodeKind::Path { .. } | NodeKind::Compound { .. } => {
             n.appearance.items.iter().any(|i| crate::effects::paints(i) || (crate::effects::draws_effects(n, i) && i.effects().iter().any(paints)))
                 || n.appearance.effects.iter().any(paints)
+        }
+        NodeKind::Group { children, clip } | NodeKind::Layer { children, clip, .. } => {
+            *clip
+                || n.appearance
+                    .items
+                    .iter()
+                    .any(|i| crate::effects::paints(i) || (crate::effects::draws_effects(n, i) && i.effects().iter().any(paints)))
+                || n.appearance.effects.iter().any(paints)
+                || children
+                    .iter()
+                    .skip(usize::from(n.extras().shaper.is_some()))
+                    .any(|c| c.visible && !c.is_guide() && !c.is_template() && result_piece_paints(c))
         }
         _ => true,
     }
