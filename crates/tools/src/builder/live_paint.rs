@@ -1271,6 +1271,10 @@ impl Tool for LivePaintSelectionTool {
         self.drag.is_some()
     }
 
+    fn edits_on_release(&self) -> bool {
+        false
+    }
+
     fn deactivate(&mut self, _cx: &ToolContext) -> Vec<Action> {
         self.drag = None;
         self.recent = [None; 2];
