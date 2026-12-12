@@ -663,7 +663,7 @@ fn an_unfinished_weight_is_dropped_when_a_group_member_gets_a_stroke_on_top() {
 }
 
 #[test]
-fn an_unfinished_arrowhead_scale_is_dropped_when_a_member_of_a_stroked_group_gets_a_stroke_on_top() {
+fn an_unfinished_arrowhead_scale_is_dropped_when_a_stroked_group_gets_a_stroke_on_top() {
     let (mut app, a, b) = two_lines();
     run(&mut app, "select.set", json!({"ids": [a.0, b.0]}));
     run(&mut app, "object.group", json!({}));
@@ -671,16 +671,66 @@ fn an_unfinished_arrowhead_scale_is_dropped_when_a_member_of_a_stroked_group_get
     run(&mut app, "appearance.addStroke", json!({"ids": [group.0]}));
     assert!(app.session.active().unwrap().doc.node(group).unwrap().appearance.stroke().is_some());
     assert_eq!(app.session.appearance_item(), None, "no row is active");
-    let before = stroke_of(&app, b).arrow_scale;
+    run(&mut app, "stroke.set", json!({"startArrow": "Triangle"}));
+    let members = [a, b].map(|id| stroke_of(&app, id));
+    let before = stroke_of(&app, group).arrow_scale;
     let mut p = Panel::new(app, stroke::show);
     start_typing(&mut p, "Scale 1");
-    p.app().run("appearance.addStroke", json!({"ids": [b.0]})).unwrap();
-    assert_eq!(stroke_of(&p.app(), b).arrow_scale, before, "the new top stroke has the same arrowhead scale");
+    p.app().run("appearance.duplicateItem", json!({"ids": [group.0], "index": 0})).unwrap();
+    assert_eq!(stroke_of(&p.app(), group).arrow_scale, before, "the new top stroke has the same arrowhead scale");
     assert_eq!(p.app().session.active().unwrap().selection.objects, [group]);
     assert_eq!(p.app().session.appearance_item(), None, "no row is active");
     p.frame();
     finish_typing(&mut p);
-    assert_eq!(stroke_of(&p.app(), b).arrow_scale.0, 5.0, "the member's top stroke takes 5, not 3+5");
+    assert_eq!(stroke_of(&p.app(), group).arrow_scale.0, 5.0, "the group's top stroke takes 5, not 3+5");
+    assert_eq!([a, b].map(|id| stroke_of(&p.app(), id)), members, "the members keep their strokes");
+}
+
+/// The weight the Stroke panel's field shows after `weight` is typed into it.
+fn typed_weight(app: VectorcraftApp, weight: &str) -> (Panel, Option<String>) {
+    let mut p = Panel::new(app, stroke::show);
+    p.type_into("Weight", weight);
+    p.frame();
+    let shown = p.value_role("Weight", Role::SPIN_BUTTON);
+    (p, shown)
+}
+
+/// #11855: a path selected in a compound path takes the weight on the compound path, and the field
+/// shows that weight, not the one of the path's own stroke, which is never drawn.
+#[test]
+fn the_weight_typed_for_a_member_of_a_compound_stays_in_the_field() {
+    for make in ["object.compoundPath.make", "object.compoundShape.make"] {
+        let (mut app, a, b) = two_lines();
+        run(&mut app, "select.set", json!({"ids": [a.0, b.0]}));
+        let compound = NodeId(run(&mut app, make, json!({}))["id"].as_u64().unwrap());
+        let d = std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+        d.node_mut(a).unwrap().appearance.set_stroke(vectorcraft_color::Paint::solid(vectorcraft_color::Color::BLACK));
+        d.node_mut(a).unwrap().appearance.stroke_mut().unwrap().width = 2.975;
+        run(&mut app, "select.set", json!({"ids": [a.0]}));
+        let (mut p, shown) = typed_weight(app, "7");
+        assert_eq!(shown.as_deref(), Some("7 pt"), "{make}: the field keeps the typed weight");
+        assert_eq!(stroke_of(&p.app(), compound).width, 7.0, "{make}");
+        assert_eq!(stroke_of(&p.app(), a).width, 2.975, "{make}: the member's own stroke is left alone");
+        p.app().run("edit.undo", json!({})).unwrap();
+        p.frame();
+        assert_ne!(p.value_role("Weight", Role::SPIN_BUTTON).as_deref(), Some("7 pt"), "{make}: one undo step");
+    }
+}
+
+/// A group with a stroke of its own takes the weight on that stroke, and the field shows it, not a
+/// member's.
+#[test]
+fn the_weight_typed_for_a_group_with_its_own_stroke_stays_in_the_field() {
+    let (mut app, a, b) = two_lines();
+    run(&mut app, "select.set", json!({"ids": [a.0, b.0]}));
+    run(&mut app, "object.group", json!({}));
+    let group = app.session.active().unwrap().selection.objects[0];
+    run(&mut app, "appearance.addStroke", json!({"ids": [group.0]}));
+    let before = stroke_of(&app, a).width;
+    let (p, shown) = typed_weight(app, "7");
+    assert_eq!(shown.as_deref(), Some("7 pt"));
+    let app = p.app();
+    assert_eq!((stroke_of(&app, group).width, stroke_of(&app, a).width), (7.0, before));
 }
 
 #[test]

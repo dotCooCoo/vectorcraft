@@ -244,6 +244,87 @@ fn stroke_options_on_a_group_with_its_own_stroke_edit_that_stroke() {
     assert_eq!((st.paint, st.width), (Paint::solid(Color::BLACK), 3.0));
 }
 
+/// A selected group with a stroke of its own shows that stroke in the Stroke panel, and the weight
+/// steps and the arrowhead options edit it too, as `stroke.set` does. `target: "contents"` and a brush
+/// go to the members, and the Stroke proxy, whose paint goes to the members, shows theirs.
+#[test]
+fn the_stroke_panel_shows_and_edits_a_groups_own_stroke() {
+    let mut s = session();
+    let (a, b) = (rect(&mut s, 100.0), rect(&mut s, 250.0));
+    run(&mut s, "stroke.set", json!({"ids": [a.0, b.0], "weight": 2}));
+    let g = NodeId(run(&mut s, "object.group", json!({"ids": [a.0, b.0]}))["id"].as_u64().unwrap());
+    run(&mut s, "appearance.addStroke", json!({"ids": [g.0]}));
+    run(&mut s, "select.set", json!({"ids": [g.0]}));
+    let width = |s: &Session, id: NodeId| node(s, id).appearance.stroke().unwrap().width;
+    run(&mut s, "stroke.set", json!({"weight": 5}));
+    assert_eq!((s.shown_stroke().unwrap().width, width(&s, g), width(&s, a)), (5.0, 5.0, 2.0));
+    run(&mut s, "stroke.set", json!({"ids": [b.0], "weight": 3}));
+    assert!(!s.active().unwrap().stroke_mixed().weight, "one stroke is shown, whatever the members have");
+    run(&mut s, "stroke.weightUp", json!({}));
+    assert_eq!((s.shown_stroke().unwrap().width, width(&s, g), width(&s, a)), (6.0, 6.0, 2.0));
+    run(&mut s, "stroke.weightDown", json!({"ids": [g.0, g.0]}));
+    assert_eq!(width(&s, g), 5.0, "a group given twice takes one step");
+    run(&mut s, "stroke.setAdvanced", json!({"arrowScale": [50, 200]}));
+    assert_eq!(s.shown_stroke().unwrap().arrow_scale, (50.0, 200.0));
+    assert_eq!(node(&s, a).appearance.stroke().unwrap().arrow_scale, (100.0, 100.0));
+    run(&mut s, "stroke.set", json!({"weight": 4, "target": "contents"}));
+    assert_eq!((width(&s, g), width(&s, a), width(&s, b)), (5.0, 4.0, 4.0));
+    run(&mut s, "stroke.setAdvanced", json!({"brush": "3 pt. Round"}));
+    assert_eq!(node(&s, a).appearance.stroke().unwrap().brush.as_deref(), Some("3 pt. Round"));
+    assert!(node(&s, g).appearance.stroke().unwrap().brush.is_none());
+    // New art takes the stroke's color and weight from one place: the members, which the proxy shows.
+    run(&mut s, "select.none", json!({}));
+    s.paint.stroke_width = 0.5;
+    run(&mut s, "select.add", json!({"ids": [g.0]}));
+    assert_eq!(s.paint.stroke_width, 4.0);
+    // The group targeted in the Layers panel, with members whose weights differ, leaves it as it is.
+    run(&mut s, "stroke.set", json!({"ids": [b.0], "weight": 3}));
+    run(&mut s, "select.none", json!({}));
+    s.paint.stroke_width = 0.5;
+    run(&mut s, "layer.target", json!({"id": g.0}));
+    assert_eq!((s.active().unwrap().selection.objects.as_slice(), s.paint.stroke_width), (&[g][..], 0.5));
+    run(&mut s, "select.set", json!({"ids": [g.0]}));
+    run(&mut s, "paint.setStroke", json!({"gradient": {}}));
+    run(&mut s, "paint.editGradient", json!({"stroke": true, "strokeMode": "along"}));
+    assert_eq!(s.proxy_stroke_mode(), Some(vectorcraft_doc::StrokeGradientMode::Along), "the gradient is on the members");
+    assert_eq!(s.shown_stroke().unwrap().gradient_mode, vectorcraft_doc::StrokeGradientMode::Within, "the group's own stroke keeps its mode");
+}
+
+/// A group's own stroke can align inside or outside only when all its painted objects enclose an area.
+#[test]
+fn a_groups_own_stroke_aligns_only_when_its_contents_enclose_an_area() {
+    for open in [false, true] {
+        let mut s = session();
+        let a = rect(&mut s, 100.0);
+        let b = if open {
+            NodeId(run(&mut s, "shape.line", json!({"x1": 250, "y1": 100, "x2": 350, "y2": 200}))["id"].as_u64().unwrap())
+        } else {
+            rect(&mut s, 250.0)
+        };
+        let g = NodeId(run(&mut s, "object.group", json!({"ids": [a.0, b.0]}))["id"].as_u64().unwrap());
+        run(&mut s, "appearance.addStroke", json!({"ids": [g.0]}));
+        run(&mut s, "select.set", json!({"ids": [g.0]}));
+        assert_eq!(s.active().unwrap().stroke_mixed().can_align, !open);
+    }
+}
+
+/// With nothing selected the Gradient panel's stroke mode is the next object's, and it is none for a
+/// selected object without a stroke.
+#[test]
+fn proxy_stroke_mode_without_a_stroke_on_the_selection() {
+    use vectorcraft_doc::StrokeGradientMode;
+    let mut s = session();
+    let a = rect(&mut s, 100.0);
+    run(&mut s, "select.none", json!({}));
+    run(&mut s, "paint.setStroke", json!({"gradient": {}}));
+    run(&mut s, "paint.editGradient", json!({"stroke": true, "strokeMode": "across"}));
+    assert_eq!(s.proxy_stroke_mode(), Some(StrokeGradientMode::Across));
+    run(&mut s, "appearance.removeItem", json!({"ids": [a.0], "index": 1}));
+    run(&mut s, "select.set", json!({"ids": [a.0]}));
+    assert_eq!(s.proxy_stroke_mode(), None);
+    assert_eq!(Session::new().proxy_stroke_mode(), None, "no document");
+}
+
 /// `brushed_strokes_profiled` reads the strokes `stroke.set` edits: a group's own stroke when it
 /// has one, else its members'. It answers only while each of them draws with a brush, and not
 /// while an object has no stroke row, which `stroke.set` would give a plain stroke.
