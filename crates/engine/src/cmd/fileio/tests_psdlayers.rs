@@ -2366,19 +2366,60 @@ fn cmyk_native_read_fits_without_room_for_rgba() {
     let cms = |c: [f32; 4]| [c[0], c[1], c[2]];
     let mut layers = [L { inks: Some([191, 127, 63, 223]), ..layer("Ink", [0, 0, 1000, 1200], [0, 0, 0, 255]) }];
     let allowed = psdlayers::ink_tiff_bytes(4 * 1200 * 1000, 0);
-    let mut f = cmyk_file(1200, 1000, &layers, 8, &[]);
-    for transparency in [true, false] {
-        if !transparency {
-            hide_channel(&mut f, &layer_info(&layers, 8, false, false), 0);
+    for zip in [None, Some(false), Some(true)] {
+        layers[0].zip = zip;
+        let mut f = cmyk_file(1200, 1000, &layers, 8, &[]);
+        for transparency in [true, false] {
+            if !transparency {
+                hide_channel(&mut f, &layer_info(&layers, 8, false, false), 0);
+            }
+            let (doc, warnings) = psdlayers::import(&f, false, allowed, cms).unwrap().unwrap();
+            let blob = cmyk_blob(&doc, &doc.layers[0].children().unwrap()[0]);
+            assert!(blob.is_cmyk(), "{transparency}: {zip:?}");
+            assert_eq!(craft_image_codecs::decode(&blob.bytes).unwrap().data(), [64, 128, 192, 32].repeat(1200 * 1000));
+            assert!(warnings.is_empty(), "{transparency}: {zip:?}: {warnings:?}");
         }
-        let (doc, warnings) = psdlayers::import(&f, false, allowed, cms).unwrap().unwrap();
-        assert!(cmyk_blob(&doc, &doc.layers[0].children().unwrap()[0]).is_cmyk(), "{transparency}");
-        assert!(warnings.is_empty(), "{transparency}: {warnings:?}");
     }
     layers[0].rgba[3] = 128;
-    let f = cmyk_file(1200, 1000, &layers, 8, &[]);
-    let e = psdlayers::import(&f, false, allowed, cms).err();
-    assert!(e.as_deref().is_some_and(|e| e.contains("too large to read")), "{e:?}");
+    for zip in [None, Some(false), Some(true)] {
+        layers[0].zip = zip;
+        let f = cmyk_file(1200, 1000, &layers, 8, &[]);
+        let e = psdlayers::import(&f, false, allowed, cms).err();
+        assert!(e.as_deref().is_some_and(|e| e.contains("too large to read")), "{zip:?}: {e:?}");
+    }
+}
+
+/// ZIP planes retain only the admitted sample bytes, including at sizes where a growing
+/// decoder would reserve more. Prediction and raw channels use the same bound.
+#[test]
+fn zipped_layer_planes_stay_within_the_sample_budget() {
+    for depth in [8, 16] {
+        for zip in [None, Some(false), Some(true)] {
+            let data = channel(191, 1200 * 1000, 1200, depth, false, false, zip);
+            let plane = super::psdread::layer_channel(&data, 1000, 1200 * usize::from(depth / 8), false, depth).unwrap();
+            let raw = channel(191, 1200 * 1000, 1200, depth, false, false, None);
+            assert_eq!(plane, raw[2..], "{depth}: {zip:?}");
+            assert!(plane.capacity() <= raw.len() - 2, "the admitted sample bytes cover the retained plane: {depth} {zip:?}");
+        }
+    }
+}
+
+/// ZIP reads stop at the admitted length and reject short or corrupt streams rather than
+/// returning a partially initialized plane, with and without prediction.
+#[test]
+fn zipped_layer_planes_bound_output_and_reject_damaged_data() {
+    for zip in [Some(false), Some(true)] {
+        let data = channel(191, 4, 4, 8, false, false, zip);
+        let plane = super::psdread::layer_channel(&data, 1, 2, false, 8).unwrap();
+        assert_eq!(plane, [191, 191]);
+        assert!(plane.capacity() <= 2);
+        let short = super::psdread::layer_channel(&data, 1, 5, false, 8).unwrap_err();
+        assert!(short.contains("cut short"), "{short}");
+        let mut corrupt = data;
+        corrupt[2] = 0;
+        let error = super::psdread::layer_channel(&corrupt, 1, 4, false, 8).unwrap_err();
+        assert!(error.contains("can't be read"), "{error}");
+    }
 }
 
 /// Without a transparency channel, an opaque layer still keeps its inks when they fit, or warns

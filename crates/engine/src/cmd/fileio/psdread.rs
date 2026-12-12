@@ -488,14 +488,12 @@ fn channel_data(data: &[u8], h: &Header<'_>, channels: usize, row: usize) -> Res
 /// then their second bytes, and so on, and the differences run byte by byte along the whole row (as
 /// psd-tools, MIT, reads it: <https://github.com/psd-tools/psd-tools>, `compression/__init__.py`).
 fn inflate(src: &[u8], wanted: usize, predicted: bool, depth: u16, row: usize) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    flate2::read::ZlibDecoder::new(src)
-        .take(wanted as u64)
-        .read_to_end(&mut out)
-        .map_err(|e| format!("the PSD file's image data can't be read: {e}"))?;
-    if out.len() < wanted {
-        return Err(TRUNCATED.into());
-    }
+    // Keep each decoded plane within the byte count admitted by the caller's memory budget.
+    // Growing a Vec while reading can retain substantially more capacity than that count.
+    let mut out = vec![0; wanted];
+    flate2::read::ZlibDecoder::new(src).read_exact(&mut out).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof { TRUNCATED.into() } else { format!("the PSD file's image data can't be read: {e}") }
+    })?;
     if predicted && row > 0 {
         match depth {
             8 => out.chunks_exact_mut(row).for_each(|r| (1..r.len()).for_each(|i| r[i] = r[i].wrapping_add(r[i - 1]))),
