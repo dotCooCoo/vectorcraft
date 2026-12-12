@@ -63,6 +63,39 @@ fn stroke_set_with_item_changes_only_that_stroke() {
 }
 
 #[test]
+fn stroke_mixed_follows_the_active_stroke_row() {
+    for (lower, top, active_mixed) in [([2, 2], [4, 6], false), ([2, 3], [4, 4], true)] {
+        let mut s = session();
+        let a = rect(&mut s, 50.0);
+        let b = rect(&mut s, 200.0);
+        for (i, id) in [a, b].into_iter().enumerate() {
+            run(&mut s, "appearance.addStroke", json!({"ids": [id.0]}));
+            run(&mut s, "stroke.set", json!({"ids": [id.0], "item": 1, "weight": lower[i]}));
+            run(&mut s, "stroke.set", json!({"ids": [id.0], "item": 2, "weight": top[i]}));
+        }
+        run(&mut s, "select.set", json!({"ids": [a.0, b.0]}));
+        run(&mut s, "appearance.setActiveItem", json!({"index": 1}));
+        // In the second case, a's lower weight differs from both strokes on b.
+        assert_eq!(s.stroke_mixed().weight, active_mixed, "the active row uses the strokes stroke.set edits");
+        run(&mut s, "appearance.setActiveItem", json!({"index": null}));
+        assert_eq!(s.stroke_mixed().weight, !active_mixed, "without an active row, compare the top strokes");
+    }
+
+    let mut s = session();
+    let t = run(&mut s, "text.create", json!({"x": 200, "y": 100, "text": "Type"}))["id"].as_u64().unwrap();
+    run(&mut s, "stroke.set", json!({"ids": [t], "weight": 4}));
+    let a = rect(&mut s, 50.0);
+    run(&mut s, "appearance.addStroke", json!({}));
+    run(&mut s, "stroke.set", json!({"item": 1, "weight": 2}));
+    run(&mut s, "stroke.set", json!({"item": 2, "weight": 4}));
+    run(&mut s, "select.set", json!({"ids": [a.0, t]}));
+    run(&mut s, "appearance.setActiveItem", json!({"index": 1}));
+    assert!(s.stroke_mixed().weight, "the lower stroke differs from the character stroke");
+    run(&mut s, "appearance.setActiveItem", json!({"index": null}));
+    assert!(!s.stroke_mixed().weight, "the top stroke matches the character stroke");
+}
+
+#[test]
 fn edit_gradient_on_the_lower_fill() {
     let mut s = session();
     let id = rect(&mut s, 100.0);

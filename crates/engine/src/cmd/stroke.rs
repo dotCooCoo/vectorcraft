@@ -577,10 +577,48 @@ impl Session {
             .is_some_and(|strokes| strokes.iter().any(|s| s.profile.is_some()))
     }
 
+    /// Returns which values the strokes that `stroke.set` edits do not share and whether they can align.
+    /// An active stroke row follows the same targeting as the edit. It returns the default without a document.
+    pub fn stroke_mixed(&self) -> StrokeMixed {
+        let Some(st) = self.active() else { return StrokeMixed::default() };
+        let mixed = st.stroke_mixed();
+        let Ok(item) = item_target(self, &json!({}), "stroke.set") else { return mixed };
+        if item.of_kind(self, false) == ItemTarget::Top {
+            return mixed;
+        }
+        let Some(targets) = self.edited_stroke_targets() else { return mixed };
+        let mut strokes = vec![];
+        for (n, row) in targets {
+            if row.is_none()
+                && let NodeKind::Text(t) = &n.kind
+            {
+                strokes.extend(t.runs.iter().map(|r| r.style.stroke_layer()));
+            } else {
+                strokes.extend(n.appearance.stroke_at(row).cloned());
+            }
+        }
+        compare_strokes(&strokes, mixed.can_align)
+    }
+
     /// The strokes that `stroke.set` edits without `ids` or `item`, one for each target, `None` for
     /// a target without a stroke row (see [`Session::brushed_strokes_profiled`]). Type without an
     /// active Appearance row is skipped with `skip_type`, and makes the result `None` without it.
     fn edited_strokes(&self, skip_type: bool) -> Option<Vec<Option<&StrokeLayer>>> {
+        let mut strokes = vec![];
+        for (n, row) in self.edited_stroke_targets()? {
+            if row.is_none() && matches!(n.kind, NodeKind::Text(_)) {
+                if skip_type {
+                    continue;
+                }
+                return None;
+            }
+            strokes.push(n.appearance.stroke_at(row));
+        }
+        Some(strokes)
+    }
+
+    /// Returns each target node and the row that `stroke.set` edits without `ids` or `item`.
+    fn edited_stroke_targets(&self) -> Option<Vec<(&Node, Option<usize>)>> {
         const C: &str = "stroke.set";
         let st = self.active()?;
         if st.selected_symbol_part().is_some() {
@@ -593,19 +631,13 @@ impl Session {
         if item == ItemTarget::Top {
             ids.retain(|id| !matches!(st.doc.node(*id).map(|n| &n.kind), Some(NodeKind::Image(_) | NodeKind::SymbolInstance { .. })));
         }
-        let mut strokes = vec![];
+        let mut targets = vec![];
         for (id, each) in ids.iter().zip(item.each_target(self, &ids)) {
             let n = st.doc.node(*id)?;
             let row = each?.resolve(&n.appearance, false, C).ok()?;
-            if row.is_none() && matches!(n.kind, NodeKind::Text(_)) {
-                if skip_type {
-                    continue;
-                }
-                return None;
-            }
-            strokes.push(n.appearance.stroke_at(row));
+            targets.push((n, row));
         }
-        Some(strokes)
+        Some(targets)
     }
 }
 
@@ -651,17 +683,22 @@ impl DocState {
                 }
             }
         }
-        let Some((first, rest)) = strokes.split_first() else { return StrokeMixed { can_align, ..Default::default() } };
-        let differs = |same: fn(&StrokeLayer, &StrokeLayer) -> bool| rest.iter().any(|s| !same(first, s));
-        StrokeMixed {
-            weight: differs(|a, b| a.width == b.width),
-            cap: differs(|a, b| a.cap == b.cap),
-            join: differs(|a, b| a.join == b.join),
-            miter_limit: differs(|a, b| a.miter_limit == b.miter_limit),
-            align: differs(|a, b| a.align == b.align),
-            dash: differs(|a, b| a.dash == b.dash),
-            can_align,
-        }
+        compare_strokes(&strokes, can_align)
+    }
+}
+
+/// Which values `strokes` do not share, with `can_align` for whether Align Stroke applies to them.
+fn compare_strokes(strokes: &[StrokeLayer], can_align: bool) -> StrokeMixed {
+    let Some((first, rest)) = strokes.split_first() else { return StrokeMixed { can_align, ..Default::default() } };
+    let differs = |same: fn(&StrokeLayer, &StrokeLayer) -> bool| rest.iter().any(|s| !same(first, s));
+    StrokeMixed {
+        weight: differs(|a, b| a.width == b.width),
+        cap: differs(|a, b| a.cap == b.cap),
+        join: differs(|a, b| a.join == b.join),
+        miter_limit: differs(|a, b| a.miter_limit == b.miter_limit),
+        align: differs(|a, b| a.align == b.align),
+        dash: differs(|a, b| a.dash == b.dash),
+        can_align,
     }
 }
 

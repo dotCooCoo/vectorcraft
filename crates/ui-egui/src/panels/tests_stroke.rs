@@ -29,6 +29,28 @@ fn turning_dashes_on_fits_them_to_corners_and_turning_back_on_restores_the_last_
 }
 
 #[test]
+fn stroke_mixed_cache_follows_active_row_changes_without_a_revision_change() {
+    let mut app = app_with_rect();
+    let a = app.session.active().unwrap().selection.objects[0];
+    let b = run(&mut app, "shape.rectangle", json!({"x": 120, "y": 10, "width": 50, "height": 100}))["id"].clone();
+    for (id, top) in [(json!(a.0), 4), (b.clone(), 6)] {
+        run(&mut app, "appearance.addStroke", json!({"ids": [id]}));
+        run(&mut app, "stroke.set", json!({"ids": [id], "item": 1, "weight": 2}));
+        run(&mut app, "stroke.set", json!({"ids": [id], "item": 2, "weight": top}));
+    }
+    run(&mut app, "select.set", json!({"ids": [a.0, b]}));
+    let ctx = egui::Context::default();
+    let revision = app.session.active().unwrap().revision;
+    assert!(stroke_mixed(&app, &ctx).weight);
+    run(&mut app, "appearance.setActiveItem", json!({"index": 1}));
+    assert_eq!(app.session.active().unwrap().revision, revision);
+    assert!(!stroke_mixed(&app, &ctx).weight);
+    run(&mut app, "appearance.setActiveItem", json!({"index": null}));
+    assert_eq!(app.session.active().unwrap().revision, revision);
+    assert!(stroke_mixed(&app, &ctx).weight);
+}
+
+#[test]
 fn the_panel_rows_start_their_controls_at_one_x() {
     let mut panel = Panel::new(app_with_rect(), stroke::show);
     // Dashes show the Dash offset row.
