@@ -199,6 +199,23 @@ pub(crate) fn paint_definition(cx: &ContentPainterCx, rect: Rect, doc: Option<&D
     });
 }
 
+/// Samples the same raster and coordinates that the Brush Options preview shows, before its
+/// transparent pixels are composited on the preview's white background.
+pub(crate) fn sample_definition(doc: &Document, def: &Value, rect: Rect, at: egui::Pos2, pixels_per_point: f32) -> Option<Color> {
+    if !rect.is_positive() || !rect.contains(at) {
+        return None;
+    }
+    let request = ThumbRequest::for_cell(rect.width().max(rect.height()), pixels_per_point);
+    let ThumbRender::Ready(image) = (BrushPictures { doc, def }).render(&BrushThumb::of(0, rect), &request) else { return None };
+    let [width, height] = image.size;
+    let x = ((at.x - rect.left()) / rect.width() * width as f32) as usize;
+    let y = ((at.y - rect.top()) / rect.height() * height as f32) as usize;
+    let pixel = *image.pixels.get(y.min(height.checked_sub(1)?) * width + x.min(width.checked_sub(1)?))?;
+    let [r, g, b, a] = pixel.to_srgba_unmultiplied();
+    let srgb = [r, g, b].map(|channel| f32::from(channel) / 255.0);
+    (a > 0).then(|| crate::screen_color::sampled(&vectorcraft_color::cms::active(), srgb))
+}
+
 /// What a stroke preview of brush definition `def`, `w` × `h` pt, renders: a copy of `resources`
 /// (a document whose patterns, symbols, swatches and images the brush art may use) without its art,
 /// and a stroke painted with the brush across it. The stroke goes from light to heavy pen pressure
