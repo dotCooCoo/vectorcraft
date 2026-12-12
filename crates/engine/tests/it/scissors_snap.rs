@@ -861,3 +861,114 @@ fn review_8655_session_canonical_control(mut session: Session, view: ViewInfo) -
     assert_eq!(path(&session, closed), opened);
     (canonical_markers, canonical)
 }
+
+/// Near-end segment parameters use the stored endpoint for pass-through. An exact
+/// crossing at the snapped click wins over one at that endpoint; nearby paths do not.
+#[test]
+fn scissors_canonical_endpoint_passes_on_at_the_click_then_the_stored_anchor() {
+    for end in [false, true] {
+        for crossing in ["stored", "click", "nearby", "none"] {
+            let mut session = Session::new();
+            session.execute("file.new", &json!({"width": 800, "height": 600})).unwrap();
+            let d = if end {
+                "M0.00005 100 C33.33338333333333 100 66.66671666666667 100 100.00005 100"
+            } else {
+                "M99.99995 100 C133.33328333333333 100 166.66661666666666 100 199.99995 100"
+            };
+            let source = NodeId(session.execute("path.create", &json!({"d": d})).unwrap()["id"].as_u64().unwrap());
+            let original = path(&session, source);
+            let stored = if end { original.subpaths[0].anchors.last().unwrap().p } else { original.subpaths[0].anchors[0].p };
+            let (_, _, t, _, _) = original.nearest(Point::new(100.0, 100.0)).unwrap();
+            assert!(if end { (1.0 - 1e-6..1.0).contains(&t) } else { t > 0.0 && t <= 1e-6 }, "{t}");
+            let mut target = None;
+            for x in match crossing {
+                "stored" => vec![stored.x],
+                "click" => vec![stored.x, 100.0],
+                "nearby" => vec![stored.x + 0.01],
+                _ => vec![],
+            } {
+                target =
+                    Some(NodeId(session.execute("shape.line", &json!({"x1": x, "y1": 50, "x2": x, "y2": 150})).unwrap()["id"].as_u64().unwrap()));
+            }
+            session.execute("select.set", &json!({"ids": [source.0]})).unwrap();
+            let mut prefs = session.prefs.clone();
+            prefs.gridline_every = 10.0;
+            prefs.grid_subdivisions = 1;
+            session.apply_prefs(prefs);
+            let view = ViewInfo { smart_guides: false, snap_to_point: false, snap_to_grid: true, snap_to_pixel: false, ..ViewInfo::default() };
+            session.select_tool("scissors", view).unwrap();
+            let before = json!(session.doc().unwrap().doc.as_ref());
+            let undo = session.doc().unwrap().history.undo.len();
+            session.pointer(&PointerEvent::new(PointerKind::Move, 100.1, 100.2), view).unwrap();
+            let markers = review_8655_session_markers(&session.overlays(view));
+            let result = session.pointer(&PointerEvent::new(PointerKind::Down, 100.1, 100.2), view);
+            if matches!(crossing, "stored" | "click") {
+                result.unwrap();
+                let expected = if crossing == "click" { Point::new(100.0, 100.0) } else { stored };
+                assert!(markers.iter().any(|p| p.distance(expected) < 1e-6), "{end} {crossing}: {markers:?}");
+                let cut = path(&session, target.unwrap());
+                assert!(cut.subpaths[0].anchors.last().unwrap().p.distance(expected) < 1e-6);
+                assert_eq!(session.doc().unwrap().history.undo.len(), undo + 1);
+            } else {
+                assert!(result.unwrap_err().to_string().contains("cannot split an open path at its end point"));
+                assert!(markers.is_empty());
+                assert_eq!(json!(session.doc().unwrap().doc.as_ref()), before);
+                assert_eq!(session.doc().unwrap().history.undo.len(), undo);
+            }
+            assert_eq!(path(&session, source), original);
+        }
+    }
+}
+
+/// A canonical endpoint must not offer a later (or earlier) segment of its own
+/// subpath. An exact crossing in another subpath of the object remains eligible.
+#[test]
+fn scissors_canonical_endpoint_excludes_its_own_crossing_subpath() {
+    use craft_geom::kurbo::ParamCurveNearest;
+    for end in [false, true] {
+        for other in [false, true] {
+            let mut session = Session::new();
+            session.execute("file.new", &json!({"width": 800, "height": 600})).unwrap();
+            let mut d = if end {
+                "M50 50 L150 150 L0.00005 100 C33.33338333333333 100 66.66671666666667 100 100.00005 100".to_owned()
+            } else {
+                "M99.99995 100 C133.33328333333333 100 166.66661666666666 100 199.99995 100 L150 150 L50 50".to_owned()
+            };
+            if other {
+                d.push_str(" M100 50 L100 150");
+            }
+            let id = NodeId(session.execute("path.create", &json!({"d": d})).unwrap()["id"].as_u64().unwrap());
+            session.execute("select.set", &json!({"ids": [id.0]})).unwrap();
+            let original = path(&session, id);
+            let sp = &original.subpaths[0];
+            let seg = if end { sp.segment_count() - 1 } else { 0 };
+            let t = sp.segment(seg).nearest(Point::new(100.0, 100.0), 1e-6).t;
+            assert!(if end { (1.0 - 1e-6..1.0).contains(&t) } else { t > 0.0 && t <= 1e-6 }, "end={end}: {t}");
+            let mut prefs = session.prefs.clone();
+            prefs.gridline_every = 10.0;
+            prefs.grid_subdivisions = 1;
+            session.apply_prefs(prefs);
+            let view = ViewInfo { smart_guides: false, snap_to_point: false, snap_to_grid: true, snap_to_pixel: false, ..ViewInfo::default() };
+            session.select_tool("scissors", view).unwrap();
+            let before = json!(session.doc().unwrap().doc.as_ref());
+            let undo = session.doc().unwrap().history.undo.len();
+            session.pointer(&PointerEvent::new(PointerKind::Move, 100.1, 100.2), view).unwrap();
+            let markers = review_8655_session_markers(&session.overlays(view));
+            let result = session.pointer(&PointerEvent::new(PointerKind::Down, 100.1, 100.2), view);
+            if other {
+                result.unwrap();
+                let cut = path(&session, id);
+                assert_eq!(cut.subpaths[0], original.subpaths[0]);
+                assert!(cut.subpaths.len() > original.subpaths.len());
+                assert!(markers.iter().any(|p| p.distance(Point::new(100.0, 100.0)) < 1e-6));
+                assert_eq!(session.doc().unwrap().history.undo.len(), undo + 1);
+            } else {
+                let error = result.expect_err("a canonical endpoint must reject its own crossing");
+                assert!(error.to_string().contains("cannot split an open path at its end point"), "end={end}, other={other}: {error}");
+                assert!(markers.is_empty());
+                assert_eq!(json!(session.doc().unwrap().doc.as_ref()), before);
+                assert_eq!(session.doc().unwrap().history.undo.len(), undo);
+            }
+        }
+    }
+}
