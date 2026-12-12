@@ -309,6 +309,53 @@ fn nested_objects_in_a_compound_shape_take_and_show_its_paint() {
     }
 }
 
+/// Paint edits of a group's contents preserve the enclosing compound shape's appearance.
+#[test]
+fn painting_group_contents_in_a_compound_shape_leaves_the_shape_alone() {
+    for given in [false, true] {
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({"width": 200, "height": 100}));
+        let (a, b, c) = (rect(&mut s, 0.0), rect(&mut s, 10.0), rect(&mut s, 100.0));
+        let group = NodeId(run(&mut s, "object.group", json!({"ids": [a.0, b.0]}))["id"].as_u64().unwrap());
+        run(&mut s, "select.set", json!({"ids": [group.0, c.0]}));
+        let shape = NodeId(run(&mut s, "object.compoundShape.make", json!({}))["id"].as_u64().unwrap());
+        run(&mut s, "select.set", json!({"ids": [group.0]}));
+        let appearances = |s: &Session| [shape, group, c].map(|id| s.doc().unwrap().doc.node(id).unwrap().appearance.clone());
+        let before = appearances(&s);
+        for (cmd, mut p) in [
+            ("paint.setFill", json!({"color": "#ff0000"})),
+            ("stroke.set", json!({"weight": 7})),
+            ("paint.invert", json!({"stroke": false})),
+            ("paint.editGradient", json!({"stroke": false, "kind": "radial"})),
+            ("paint.setGradientGeom", json!({"stroke": false, "start": [0, 0], "end": [80, 0]})),
+        ] {
+            p["target"] = json!("contents");
+            if given {
+                p["ids"] = json!([group.0]);
+            }
+            let members_before = [a, b].map(|id| s.doc().unwrap().doc.node(id).unwrap().appearance.clone());
+            run(&mut s, cmd, p);
+            for (id, was) in [a, b].into_iter().zip(members_before) {
+                let n = s.doc().unwrap().doc.node(id).unwrap();
+                assert_ne!(n.appearance, was, "{cmd} edits each member, given: {given}");
+                match cmd {
+                    "paint.setFill" => assert_eq!(paint(&s, id, true), solid("#ff0000")),
+                    "stroke.set" => assert_eq!(n.appearance.stroke().unwrap().width, 7.0),
+                    "paint.invert" => assert_eq!(paint(&s, id, true), solid("#00ffff")),
+                    "paint.editGradient" => {
+                        assert!(matches!(n.appearance.fill_paint(), Paint::Gradient(g) if g.gradient.kind == vectorcraft_color::GradientKind::Radial));
+                    }
+                    _ => {}
+                }
+            }
+            if cmd == "paint.invert" {
+                assert_eq!(s.last_solid.to_hex(), "#00ffff", "the remembered paint comes from the edited members");
+            }
+            assert_eq!(appearances(&s), before, "{cmd} preserves the shape, group and sibling, given: {given}");
+        }
+    }
+}
+
 /// Clearing a group's contents preserves the enclosing compound shape's appearance and transparency.
 #[test]
 fn clearing_group_contents_in_a_compound_shape_leaves_the_shape_alone() {

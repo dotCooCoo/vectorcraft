@@ -95,6 +95,26 @@ fn stroke_mixed_follows_the_active_stroke_row() {
     assert!(!s.stroke_mixed().weight, "the top stroke matches the character stroke");
 }
 
+/// Stroke alignment follows the active row's objects, including a compound shape's members.
+#[test]
+fn stroke_mixed_alignment_follows_the_active_stroke_rows_objects() {
+    for compound in [false, true] {
+        let mut s = session();
+        let a = rect(&mut s, 50.0);
+        let b = NodeId(run(&mut s, "shape.line", json!({"x1": 250, "y1": 100, "x2": 350, "y2": 200}))["id"].as_u64().unwrap());
+        if compound {
+            run(&mut s, "select.set", json!({"ids": [a.0, b.0]}));
+            run(&mut s, "object.compoundShape.make", json!({}));
+        }
+        for include_open in [true, false] {
+            let ids = if include_open { vec![a.0, b.0] } else { vec![a.0] };
+            run(&mut s, "select.set", json!({"ids": ids}));
+            run(&mut s, "appearance.setActiveItem", json!({"index": 1}));
+            assert_eq!(s.stroke_mixed().can_align, !include_open, "alignment follows the active rows, compound: {compound}");
+        }
+    }
+}
+
 #[test]
 fn scaled_character_strokes_match_document_stroke_weights() {
     let mut s = session();

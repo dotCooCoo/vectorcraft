@@ -318,10 +318,12 @@ pub(crate) fn item_target_at(s: &Session, p: &Value, key: &str, cmd: &str) -> Re
 }
 
 impl ItemTarget {
-    /// Objects a fill/stroke edit changes: the selected objects' own stacks when an item is
-    /// targeted, else the painted leaves ([`paint_targets`]).
+    /// Returns the objects a fill or stroke edit changes: their own stacks when an item is
+    /// targeted, else the painted leaves ([`paint_targets`]). With `target: "contents"`, plain
+    /// groups and layers expand without promotion to their appearance owners.
     pub(crate) fn targets(self, s: &Session, p: &Value) -> Result<Vec<NodeId>> {
         match self {
+            ItemTarget::Top if targets_contents(p)? => super::contents_targets(s, &super::targets(s, p)?),
             ItemTarget::Top => paint_targets(s, p),
             ItemTarget::Item { .. } => appearance_targets(s, p),
         }
@@ -341,7 +343,9 @@ impl ItemTarget {
     pub(crate) fn targets_and_skipped(self, s: &Session, p: &Value, fill: bool) -> Result<(Vec<NodeId>, bool)> {
         let mut ids = self.targets(s, p)?;
         // An item edit of the contents of a Live Paint group goes to its parts of the edited kind too.
-        let skipped = if self == ItemTarget::Top {
+        let skipped = if self == ItemTarget::Top && targets_contents(p)? {
+            super::paint::live_paint_contents_skipped(&s.doc()?.doc, &super::targets(s, p)?, fill)
+        } else if self == ItemTarget::Top {
             super::paint::live_paint_parts_skipped(&s.doc()?.doc, &super::targets(s, p)?, fill)
         } else {
             contents_skipped(s, p, fill)?

@@ -2072,7 +2072,6 @@ fn proxy_recolor(s: &mut Session, p: &Value, cmd: &str, label: &str, f: &dyn Fn(
         ItemTarget::Item { .. } => super::appearance::reference_of(s, p, item, cmd)?,
         ItemTarget::Top => None,
     };
-    // Read before the check below too: `targets` reads no `target` for the topmost fill or stroke.
     let contents = super::appearance::targets_contents(p)?;
     let ids = super::appearance::drop_design_art(&s.doc()?.doc, ids);
     // Only design art was given or selected: nothing changes, the defaults and remembered colors included.
@@ -2106,9 +2105,13 @@ fn proxy_recolor(s: &mut Session, p: &Value, cmd: &str, label: &str, f: &dyn Fn(
         ItemTarget::Top => {
             let mut roots = vec![];
             for id in &ids {
+                if contents {
+                    roots.extend(super::contents_targets(s, &[*id])?);
+                    continue;
+                }
                 let d = &s.doc()?.doc;
                 let Some(n) = d.node(*id).map(|n| appearance_owner(d, n)) else { continue };
-                let group = !contents && matches!(n.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) && !n.is_compound_shape();
+                let group = matches!(n.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) && !n.is_compound_shape();
                 if group {
                     roots.push(n.id);
                 } else {
@@ -2124,7 +2127,8 @@ fn proxy_recolor(s: &mut Session, p: &Value, cmd: &str, label: &str, f: &dyn Fn(
             }
             // A Live Paint group's fill is its faces' fills and its stroke its edges' strokes, also with `target: "contents"`;
             // like any group, it recolors rows of its own as well.
-            let parts_skipped = live_paint_parts_skipped(d, &ids, !stroke);
+            let parts_skipped =
+                if contents { live_paint_contents_skipped(d, &ids, !stroke) } else { live_paint_parts_skipped(d, &ids, !stroke) };
             let roots: Vec<NodeId> = roots.into_iter().filter(|id| !parts_skipped.contains(id)).collect();
             if roots.is_empty() {
                 return Ok(json!({ "changed": 0 }));
@@ -2157,7 +2161,8 @@ fn proxy_recolor(s: &mut Session, p: &Value, cmd: &str, label: &str, f: &dyn Fn(
                     shown_at = Some((*id, None));
                     break;
                 }
-                let leaves = leaf_targets(s, &[*id])?.into_iter().filter(|leaf| !parts_skipped.contains(leaf)).collect();
+                let leaves = if contents { super::contents_targets(s, &[*id])? } else { leaf_targets(s, &[*id])? };
+                let leaves = leaves.into_iter().filter(|leaf| !parts_skipped.contains(leaf)).collect();
                 if let Some(leaf) = super::appearance::drop_design_art(d, leaves).first() {
                     shown_at = Some((*leaf, None));
                     break;

@@ -588,7 +588,9 @@ impl Session {
         }
         let Some(targets) = self.edited_stroke_targets() else { return mixed };
         let mut strokes = vec![];
+        let mut can_align = true;
         for (n, row) in targets {
+            can_align &= matches!(n.kind, NodeKind::Text(_)) || encloses(n);
             if row.is_none()
                 && let NodeKind::Text(t) = &n.kind
             {
@@ -597,7 +599,7 @@ impl Session {
                 strokes.extend(n.appearance.stroke_at(row).cloned());
             }
         }
-        compare_strokes(&strokes, mixed.can_align)
+        compare_strokes(&strokes, can_align)
     }
 
     /// The strokes that `stroke.set` edits without `ids` or `item`, one for each target, `None` for
