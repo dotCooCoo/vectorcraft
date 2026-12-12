@@ -1172,26 +1172,129 @@ fn edits_contents(n: &Node) -> bool {
     matches!(n.kind, NodeKind::Envelope { editing: true, .. })
 }
 
-/// Is `p` inside the region `clip` clips to: the region its live effects or its members' overlap
-/// give it ([`clip_region`]), else its plain parts ([`clip_plain_parts`]), every one of which `p`
-/// must be in. In outline mode ([`HitOptions::outline`]) the canvas draws no effects, so the plain
-/// parts count.
-fn clip_contains(clip: &Node, p: Point, outline: bool) -> bool {
-    let inside = |areas: &[(BezPath, FillRule)]| areas.iter().any(|(bp, rule)| fill_contains(bp, *rule, p));
-    match (!outline).then(|| clip_region(clip)).flatten() {
-        Some(region) => inside(region.as_ref().as_slice()),
-        None => {
-            let parts = clip_plain_parts(clip);
-            !parts.is_empty() && parts.iter().all(|part| inside(part))
-        }
+/// Is `p` inside the computed clipping region, or one shape of every plain part?
+/// Outline mode ignores live effects and uses the plain parts ([`clip_plain_parts`]).
+pub(crate) fn clip_contains(clip: &Node, p: Point, outline: bool) -> bool {
+    PreparedClip::new(clip, outline).contains(p)
+}
+
+/// A clipping region prepared once for several candidate points: a computed region as one
+/// part, or plain parts whose filled areas must all contain the point.
+pub(crate) struct PreparedClip {
+    parts: Vec<PreparedClipPart>,
+}
+
+/// Alternative filled areas within one required part of a clipping region.
+struct PreparedClipPart {
+    regions: Vec<(BezPath, FillRule)>,
+    boundary_segments: std::cell::OnceCell<Vec<Vec<PathSeg>>>,
+}
+
+impl PreparedClip {
+    pub(crate) fn new(clip: &Node, outline: bool) -> Self {
+        #[cfg(test)]
+        CLIP_WORK.with(|c| {
+            let (prepared, tested) = c.get();
+            c.set((prepared + 1, tested));
+        });
+        let parts = match (!outline).then(|| clip_region(clip)).flatten() {
+            Some(region) => vec![region.as_ref().as_slice().to_vec()],
+            None => clip_plain_parts(clip),
+        };
+        Self { parts: parts.into_iter().map(|regions| PreparedClipPart { regions, boundary_segments: Default::default() }).collect() }
     }
+
+    pub(crate) fn contains(&self, p: Point) -> bool {
+        #[cfg(test)]
+        CLIP_WORK.with(|c| {
+            let (prepared, tested) = c.get();
+            c.set((prepared, tested + 1));
+        });
+        !self.parts.is_empty() && self.parts.iter().all(|part| part.contains(p))
+    }
+
+    /// Include effective fill boundaries for anchor visibility, without the picking tolerance.
+    /// Canceled contours and degenerate paths expose no anchors. Close open subpaths just as
+    /// fill containment does, and prepare the boundary geometry once for all candidates. Every
+    /// plain part must contain the point inclusively; an empty clip contains nothing.
+    pub(crate) fn contains_inclusive(&self, p: Point) -> bool {
+        if self.contains(p) {
+            return true;
+        }
+        !self.parts.is_empty() && self.parts.iter().all(|part| part.contains_inclusive(p))
+    }
+}
+
+impl PreparedClipPart {
+    fn contains(&self, p: Point) -> bool {
+        self.regions.iter().any(|(bp, rule)| fill_contains(bp, *rule, p))
+    }
+
+    fn contains_inclusive(&self, p: Point) -> bool {
+        if self.contains(p) {
+            return true;
+        }
+        let segments =
+            self.boundary_segments.get_or_init(|| self.regions.iter().map(|(bp, _)| close_open_subpaths(bp).segments().collect()).collect());
+        self.regions.iter().zip(segments).any(|((_, rule), segs)| point_on_effective_boundary(*rule, segs, p))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static CLIP_WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// Whether this object's internal geometry is displayed in outline, including layer Preview
+/// below the isolation scope, following the same rules as hit testing.
+pub fn object_outline(doc: &Document, id: NodeId, opt: HitOptions) -> bool {
+    opt.outline || !opt.ignore_layer_preview && doc.node(id).is_some_and(|n| below_preview_off(doc, n, opt.scope))
+}
+
+/// Clipping ancestors prepared once for a query over several document-coordinate points.
+/// The clipping path itself is exempt from its parent's mask. Layer Preview and isolation
+/// follow the same outline rules as hit testing. An unknown id has no clipping ancestors.
+pub struct AncestorClips(Vec<PreparedClip>);
+
+impl AncestorClips {
+    pub fn new(doc: &Document, id: NodeId, opt: HitOptions) -> Self {
+        let chain = doc.ancestry(id).unwrap_or_default();
+        let nodes: Vec<&Node> = chain.iter().filter_map(|id| doc.node(*id)).collect();
+        let below = opt.scope.and_then(|s| chain.iter().position(|id| *id == s)).map_or(0, |i| i + 1);
+        let clips = nodes
+            .windows(2)
+            .enumerate()
+            .filter_map(|(k, pair)| {
+                let parent = pair[0];
+                let outline = opt.outline || !opt.ignore_layer_preview && nodes.get(below..=k).is_some_and(|ns| ns.iter().any(|n| previews_off(n)));
+                let mask = parent.children()?.first()?;
+                (parent.clips() && mask.id != pair[1].id).then(|| PreparedClip::new(mask, outline))
+            })
+            .collect();
+        Self(clips)
+    }
+
+    pub fn contains(&self, p: Point) -> bool {
+        self.0.iter().all(|clip| clip.contains(p))
+    }
+
+    /// Whether an anchor is visible, including the effective boundaries of every mask.
+    pub fn contains_inclusive(&self, p: Point) -> bool {
+        self.0.iter().all(|clip| clip.contains_inclusive(p))
+    }
+}
+
+/// Whether the clipping ancestors of `id` permit a point in document coordinates.
+pub fn ancestor_clips_contain(doc: &Document, id: NodeId, p: Point, opt: HitOptions) -> bool {
+    AncestorClips::new(doc, id, opt).contains(p)
 }
 
 /// The region of a clip group's clipping path as the canvas clips by it, with the live geometry
 /// effects of the clipping path and of what it clips by applied, as one path and fill rule
 /// (`Some(None)` when nothing is left to clip by). `None` when nothing in the clipping path has a
-/// live geometry effect or member overlap to evaluate: its plain shapes ([`clip_regions`]) count
-/// then. Geometry is evaluated above this crate, so the engine registers it with [`set_clip_region`].
+/// live geometry effect or member overlap to evaluate: its plain parts ([`clip_plain_parts`]) must
+/// all contain the point then. Geometry is evaluated above this crate, so the engine registers it
+/// with [`set_clip_region`].
 pub type ClipRegion = fn(&Node) -> Option<Option<(BezPath, FillRule)>>;
 
 static CLIP_REGION: OnceLock<ClipRegion> = OnceLock::new();
