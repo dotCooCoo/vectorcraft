@@ -1365,6 +1365,28 @@ fn a_duotone_colorant_list_reused_as_a_color_space_is_rejected() {
     let map = format!("<< /Private {list_ref} 0 R >>");
     for (resource, indirect_map, native) in [
         ("<< >>".to_string(), false, true),
+        (format!("<< /Colorants << /Black {list_ref} 0 R >> >>"), false, false),
+        (format!("<< /Colorants {map_ref} 0 R >>"), true, false),
+        (
+            format!(
+                "[/DeviceN [/Other] /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >> << /Colorants << /Black {list_ref} 0 R >> >>]"
+            ),
+            false,
+            false,
+        ),
+        (
+            format!(
+                "[/DeviceN [/Other] /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >> << /Colorants {map_ref} 0 R >>]"
+            ),
+            true,
+            false,
+        ),
+        (
+            "<< /Colorants << /Other [/Separation /Other /DeviceCMYK << /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [1 0 0 0] /N 1 >>] >> >>"
+                .into(),
+            false,
+            true,
+        ),
         (format!("<< /ColorSpace << /Unused {list_ref} 0 R >> >>"), false, false),
         (format!("<< /ColorSpace << /Private {list_ref} 0 R >> >>"), false, false),
         (format!("<< /ColorSpace {map_ref} 0 R >>"), true, false),
@@ -1536,11 +1558,80 @@ fn imported_spot_names_remain_distinct_across_solids_and_rasters() {
 fn private_duotone_colorant_list_references_keep_plates() {
     let tint = type4("{ exch dup 3 -1 roll 0 4 1 roll }", 2);
     let space = format!("[/DeviceN {} 0 R /DeviceCMYK {} 0 R]", first_extra(1) + 2, first_extra(1) + 1);
-    for private in [format!("{} 0 R", first_extra(1) + 2), "999 0 R".into()] {
+    for private in [
+        format!("{} 0 R", first_extra(1) + 2),
+        "[/Separation /Black]".into(),
+        "<< /Nested [/Separation /Black] >>".into(),
+        "<< /ColorSpace [/Separation /Black] /TR /PrivateData >>".into(),
+        "[[/Separation /Black] << /TR2 /PrivateData >>]".into(),
+        "999 0 R".into(),
+        "[999 0 R]".into(),
+        "<< /Nested 999 0 R >>".into(),
+    ] {
         let info = format!("<< /PieceInfo << /App << /LastModified (D:20260101000000Z) /Private {private} >> >> >>");
         let r = separation_report(&space, 2, 8, "", "4080C020", &[&tint, "[/Separation /Black]", &info], "q 80 0 0 10 10 20 cm /Im1 Do Q");
-        let valid = !private.starts_with("999");
+        let valid = !private.contains("999");
         assert_eq!(image_blobs(&r.document)[0].0.is_separated(), valid, "{:?}", r.warnings);
         assert_eq!(r.warnings.iter().any(|w| w.contains("mixed DeviceN")), !valid);
+    }
+}
+
+/// Resource names do not exempt graphics-state transfers from the native-plate guard.
+#[test]
+fn private_named_graphics_states_with_transfers_use_alternate_pixels() {
+    let base = first_extra(1);
+    let space = format!("[/DeviceN [/Black /SpotRed] /DeviceCMYK {} 0 R]", base + 1);
+    let image = format!(
+        "<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace {space} /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 9 >>\nstream\nFF0000FF>\nendstream"
+    );
+    let tint = type4("{ dup 3 -1 roll 0 4 1 roll }", 2);
+    for transfer in ["TR", "TR2"] {
+        for nested in [false, true] {
+            let resources = format!(
+                "/ExtGState << /Private << /{transfer} << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >> >> >> /XObject << /Im1 {base} 0 R >>"
+            );
+            let content = "/Private gs q 80 0 0 10 10 20 cm /Im1 Do Q";
+            let form = format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << {resources} >> /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            );
+            let page = if nested {
+                PdfPage { resources: format!("/XObject << /Fm1 {} 0 R >>", base + 2), ..PdfPage::new(100.0, 100.0, "/Fm1 Do") }
+            } else {
+                PdfPage { resources, ..PdfPage::new(100.0, 100.0, content) }
+            };
+            let mut extra = vec![image.as_str(), tint.as_str()];
+            if nested {
+                extra.push(&form);
+            }
+            let r = import_with_report(&pdf_with(&[page], &extra, None), &ImportOptions::default()).unwrap();
+            let blobs = image_blobs(&r.document);
+            assert_eq!(blobs.len(), 1);
+            assert!(!blobs[0].0.is_separated(), "{transfer} nested={nested}: transfers must not keep untransformed plates");
+            assert!(r.warnings.iter().any(|w| w.contains("mixed DeviceN")), "{:?}", r.warnings);
+            assert!(r.document.swatches_iter().all(|s| !s.spot));
+            let rgb = image::load_from_memory(&blobs[0].0.bytes).unwrap().into_rgb8().into_raw();
+            assert!(rgb[..3].iter().all(|&v| v > 175), "{transfer} nested={nested}: inverted black is light: {rgb:?}");
+            assert!(rgb[3] < 100 && rgb[4] > 150 && rgb[5] > 150, "{transfer} nested={nested}: inverted red is cyan: {rgb:?}");
+        }
+    }
+}
+
+/// Private-looking keys outside the application-data path still expose color overrides.
+#[test]
+fn private_keys_outside_application_data_do_not_hide_color_overrides() {
+    let tint = type4("{ dup 3 -1 roll 0 4 1 roll }", 2);
+    let space = format!("[/DeviceN [/Black /SpotRed] /DeviceCMYK {} 0 R]", first_extra(1) + 1);
+    for entry in ["", "/TR /Identity", "/TR2 /Default", "/DefaultCMYK /DeviceCMYK", "/DefaultGray /DeviceGray", "/OutputIntents []"] {
+        for extra in [
+            format!("<< /Private << {entry} >> >>"),
+            format!("<< /Nested << /Private << {entry} >> >> >>"),
+            format!("<< /PieceInfo [<< /App << /Private << {entry} >> >> >>] >>"),
+            format!("<< /PieceInfo << /App << /Other << /Private << {entry} >> >> >> >> >>"),
+        ] {
+            let r = separation_report(&space, 2, 8, "", "4080C020", &[&tint, &extra], "q 80 0 0 10 10 20 cm /Im1 Do Q");
+            assert_eq!(image_blobs(&r.document)[0].0.is_separated(), entry.is_empty(), "{extra}: {:?}", r.warnings);
+            assert_eq!(r.warnings.iter().any(|w| w.contains("mixed DeviceN")), !entry.is_empty(), "{extra}: {:?}", r.warnings);
+        }
     }
 }

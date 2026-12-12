@@ -566,11 +566,17 @@ impl<'p> Colors<'p> {
         self.inks.len() - 1
     }
 
+    /// Leave room for a numbered suffix so a renamed raster ink still fits its plate.
     fn swatch_name(&self, source: &str) -> String {
         let mut name = source.to_string();
         let mut n = 2;
         while name == REGISTRATION || self.taken.contains(&name) || self.inks.iter().any(|ink| ink.name == name) {
-            name = format!("{source} {n}");
+            let suffix = format!(" {n}");
+            let mut end = source.len().min(MAX_NAME.saturating_sub(suffix.len()));
+            while !source.is_char_boundary(end) {
+                end -= 1;
+            }
+            name = format!("{}{suffix}", &source[..end]);
             n += 1;
         }
         name
@@ -595,14 +601,14 @@ fn raster_ink_sources(pdf: &Pdf) -> Option<RasterInkSources<'_>> {
         collecting: true,
     };
     for object in objects.values() {
-        scan.object(object, 0, false)?;
+        scan.object(object, 0, false, RasterDataContext::Normal)?;
     }
     // The first pass identifies indirect lists independently of object iteration order.
     scan.collecting = false;
     scan.sources.clear();
     for (id, object) in &objects {
         if !scan.colorant_lists.contains(id) {
-            scan.object(object, 0, false)?;
+            scan.object(object, 0, false, RasterDataContext::Normal)?;
         }
     }
     Some(scan.sources)
@@ -620,20 +626,30 @@ struct RasterSourceScan<'a, 'p> {
     collecting: bool,
 }
 
+/// The dictionary path that gives an application's /Private entry its data meaning.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RasterDataContext {
+    Normal,
+    PieceInfo,
+    Application,
+    Data,
+}
+
 impl<'p> RasterSourceScan<'_, 'p> {
-    fn object(&mut self, object: &Object<'p>, depth: u32, space_use: bool) -> Option<()> {
+    fn object(&mut self, object: &Object<'p>, depth: u32, space_use: bool, context: RasterDataContext) -> Option<()> {
         if depth > MAX_DEPTH {
             return None;
         }
         match object {
             Object::Array(array) => {
+                let context = if context == RasterDataContext::Data { context } else { RasterDataContext::Normal };
                 self.bytes_left = self.bytes_left.checked_sub(array.data().len())?;
                 let mut reader = Reader::new(array.data());
                 reader.skip_white_spaces_and_comments();
                 if reader.at_end() {
                     return Some(());
                 }
-                let first = self.value(&mut reader, depth)?;
+                let first = self.read_value(&mut reader, depth, true, false, context)?;
                 let kind = match self.resolve(&first)? {
                     Object::Name(name) => match name.as_ref() {
                         b"DeviceN" => Some(true),
@@ -642,13 +658,13 @@ impl<'p> RasterSourceScan<'_, 'p> {
                     },
                     _ => None,
                 };
-                if let Some(device_n) = kind {
+                if let Some(device_n) = kind.filter(|_| context != RasterDataContext::Data) {
                     // Discovery tolerates standalone name lists. The validation pass exempts
                     // only objects actually reached in a DeviceN colorant-list position.
-                    if self.collecting && self.only_names(array)? {
+                    if self.collecting && !space_use && self.only_names(array)? {
                         return Some(());
                     }
-                    let second = self.read_value(&mut reader, depth, false, false)?;
+                    let second = self.read_value(&mut reader, depth, false, false, RasterDataContext::Normal)?;
                     match (device_n, self.resolve(&second)?.clone()) {
                         (true, Object::Array(names)) => {
                             if let MaybeRef::Ref(id) = second {
@@ -676,7 +692,7 @@ impl<'p> RasterSourceScan<'_, 'p> {
                         (false, Object::Name(name)) => self.record(&name, array)?,
                         _ => return None,
                     }
-                    self.read_value(&mut reader, depth, true, true)?; // Alternate space.
+                    self.read_value(&mut reader, depth, true, true, RasterDataContext::Normal)?; // Alternate space.
                     self.value(&mut reader, depth)?; // Tint transform.
                     reader.skip_white_spaces_and_comments();
                     if device_n && !reader.at_end() {
@@ -696,12 +712,12 @@ impl<'p> RasterSourceScan<'_, 'p> {
                     if reader.at_end() {
                         break;
                     }
-                    self.read_value(&mut reader, depth, true, base_space)?;
+                    self.read_value(&mut reader, depth, true, base_space, context)?;
                     base_space = false;
                 }
             }
-            Object::Dict(dict) => self.dictionary(dict, depth, false)?,
-            Object::Stream(stream) if depth == 0 => self.dictionary(stream.dict(), depth, false)?,
+            Object::Dict(dict) => self.dictionary(dict, depth, false, context)?,
+            Object::Stream(stream) if depth == 0 => self.dictionary(stream.dict(), depth, false, context)?,
             Object::Stream(_) => return None,
             _ => {}
         }
@@ -726,7 +742,7 @@ impl<'p> RasterSourceScan<'_, 'p> {
         Some(reader.at_end())
     }
 
-    fn dictionary(&mut self, dict: &Dict<'p>, depth: u32, color_spaces: bool) -> Option<()> {
+    fn dictionary(&mut self, dict: &Dict<'p>, depth: u32, color_spaces: bool, context: RasterDataContext) -> Option<()> {
         if depth > MAX_DEPTH {
             return None;
         }
@@ -740,21 +756,39 @@ impl<'p> RasterSourceScan<'_, 'p> {
                 return Some(());
             }
             let key = reader.read_without_context::<Name<'_>>()?;
-            if matches!(key.as_ref(), b"OutputIntents" | b"DefaultCMYK" | b"DefaultGray" | b"TR" | b"TR2") || !keys.insert(key.clone()) {
+            if (context != RasterDataContext::Data && matches!(key.as_ref(), b"OutputIntents" | b"DefaultCMYK" | b"DefaultGray" | b"TR" | b"TR2"))
+                || !keys.insert(key.clone())
+            {
                 return None;
             }
-            // Only color-space positions interpret referenced name lists as spaces.
-            self.read_value(&mut reader, depth, true, color_spaces || key.as_ref() == b"ColorSpace")?;
+            // Only /PieceInfo application entries give /Private its data meaning. A
+            // resource named /Private must still expose transfers and color-space uses.
+            let next_context = match (context, color_spaces, key.as_ref()) {
+                (RasterDataContext::Data, _, _) => RasterDataContext::Data,
+                (RasterDataContext::PieceInfo, false, _) => RasterDataContext::Application,
+                (RasterDataContext::Application, false, b"Private") => RasterDataContext::Data,
+                (RasterDataContext::Normal, false, b"PieceInfo") => RasterDataContext::PieceInfo,
+                _ => RasterDataContext::Normal,
+            };
+            let space_use = next_context != RasterDataContext::Data && (color_spaces || matches!(key.as_ref(), b"ColorSpace" | b"Colorants"));
+            self.read_value(&mut reader, depth, true, space_use, next_context)?;
         }
     }
 
     fn value(&mut self, reader: &mut Reader<'p>, depth: u32) -> Option<MaybeRef<Object<'p>>> {
-        self.read_value(reader, depth, true, false)
+        self.read_value(reader, depth, true, false, RasterDataContext::Normal)
     }
 
     /// The caller checks colorant lists as names. Other direct objects are scanned recursively,
     /// and references are followed only in color-space positions.
-    fn read_value(&mut self, reader: &mut Reader<'p>, depth: u32, scan: bool, space_use: bool) -> Option<MaybeRef<Object<'p>>> {
+    fn read_value(
+        &mut self,
+        reader: &mut Reader<'p>,
+        depth: u32,
+        scan: bool,
+        space_use: bool,
+        context: RasterDataContext,
+    ) -> Option<MaybeRef<Object<'p>>> {
         self.items_left = self.items_left.checked_sub(1)?;
         reader.skip_white_spaces_and_comments();
         let is_null = reader.peek_tag(b"null").is_some();
@@ -766,16 +800,16 @@ impl<'p> RasterSourceScan<'_, 'p> {
         }
         match &value {
             MaybeRef::NotRef(Object::Null(_)) if !is_null => return None,
-            MaybeRef::NotRef(Object::Dict(dict)) if scan && space_use => self.dictionary(dict, depth + 1, true)?,
-            MaybeRef::NotRef(object) if scan => self.object(object, depth + 1, space_use)?,
+            MaybeRef::NotRef(Object::Dict(dict)) if scan && space_use => self.dictionary(dict, depth + 1, true, context)?,
+            MaybeRef::NotRef(object) if scan => self.object(object, depth + 1, space_use, context)?,
             MaybeRef::NotRef(_) => {}
             MaybeRef::Ref(id) if !self.objects.contains_key(&(*id).into()) => return None,
             MaybeRef::Ref(id) if scan && space_use => {
                 // Resource maps may be indirect too. Private references elsewhere remain data.
                 let object = self.objects.get(&(*id).into())?.clone();
                 match object {
-                    Object::Dict(dict) => self.dictionary(&dict, depth + 1, true)?,
-                    _ => self.object(&object, depth + 1, true)?,
+                    Object::Dict(dict) => self.dictionary(&dict, depth + 1, true, context)?,
+                    _ => self.object(&object, depth + 1, true, context)?,
                 }
             }
             MaybeRef::Ref(_) => {}
@@ -929,3 +963,37 @@ fn alt_color(alt: Alt, v: &[f32]) -> Option<Color> {
 
 /// The most colorants of a DeviceN space read.
 const MAX_COLORANTS: usize = 64;
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    /// Suffixing long ink names preserves UTF-8, the plate limit and both namespaces.
+    #[test]
+    fn imported_ink_suffixes_fit_plates_and_skip_shortened_collisions() {
+        let bytes = vectorcraft_testkit::pdf::pdf(&[vectorcraft_testkit::pdf::PdfPage::new(10.0, 10.0, "")], None);
+        let pdf = Pdf::new(bytes).unwrap();
+        for source in ["S".repeat(MAX_NAME), "é".repeat(MAX_NAME / 2), "界".repeat(MAX_NAME / 3), "Short".into()] {
+            let suffix = |n| {
+                let tail = format!(" {n}");
+                let mut base = source.clone();
+                while base.len() + tail.len() > MAX_NAME {
+                    base.pop();
+                }
+                format!("{base}{tail}")
+            };
+            let mut colors = Colors::new(&pdf, vec![source.clone(), suffix(2)]);
+            let first = colors.ink(&source, Color::gray(0.5));
+            let name = colors.inks[first].name.clone();
+            assert!(name.len() <= MAX_NAME);
+            assert_ne!(name, source);
+            assert_ne!(name, suffix(2));
+            assert_eq!(colors.ink(&source, Color::gray(0.1)), first, "a repeated source keeps its mapping");
+            let sibling = colors.ink(&name, Color::gray(0.2));
+            assert_ne!(colors.inks[sibling].name, name, "assigned names are reserved too");
+            assert!(colors.inks[sibling].name.len() <= MAX_NAME);
+            let plain = colors.ink("Unused", Color::gray(0.3));
+            assert_eq!(colors.inks[plain].name, "Unused");
+        }
+    }
+}

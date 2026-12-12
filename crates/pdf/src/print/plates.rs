@@ -893,6 +893,7 @@ mod mask_tests {
                 }
             });
             let owner = grouped.node_mut(owner.unwrap()).unwrap();
+            let owner_id = owner.id;
             let mask = owner.extras_if_any().unwrap().mask.as_deref_mut().unwrap();
             let mut group = Node::group(group_id, vec![mask.art.clone()]);
             group.extras_mut().mask = Some(Box::new(vectorcraft_doc::OpacityMask::new((*mask.art).clone(), true)));
@@ -923,13 +924,10 @@ mod mask_tests {
             let pixels = d.images.remove(&missing).unwrap();
             let set = PrintSettings::default();
             let plate = Separator::new(&d, &set, false).plate("SpotRed");
-            plate.walk(|n| {
-                if let Some(mask) = &n.extras().mask {
-                    let NodeKind::Image(im) = &mask.art.kind else { panic!("image mask") };
-                    assert_eq!(im.key, missing);
-                    assert!(!plate.images.contains_key(&im.key), "missing mask pixels are not fabricated");
-                }
-            });
+            let mask = plate.node(owner_id).expect("masked owner").extras().mask.as_ref().expect("missing-source mask retained");
+            let NodeKind::Image(im) = &mask.art.kind else { panic!("image mask") };
+            assert_eq!(im.key, missing);
+            assert!(!plate.images.contains_key(&im.key), "missing mask pixels are not fabricated");
             // A color mask can supply the shown pixels even when the original blob is missing.
             d.images.insert("masked-pixels".into(), pixels);
             let mut owner = None;
@@ -943,13 +941,9 @@ mod mask_tests {
             Arc::make_mut(&mut mask.art).extras_mut().color_mask =
                 Some(Box::new(serde_json::from_value(serde_json::json!({"key": "masked-pixels", "from": missing})).unwrap()));
             let plate = Separator::new(&d, &set, false).plate("SpotRed");
-            plate.walk(|n| {
-                if let Some(mask) = &n.extras().mask {
-                    let NodeKind::Image(im) = &mask.art.kind else { panic!("image mask") };
-                    assert_eq!(image::load_from_memory(&plate.images[&im.key].bytes).unwrap().into_luma8().into_raw(), [0, 128]);
-                }
-            });
+            let mask = plate.node(owner_id).expect("masked owner").extras().mask.as_ref().expect("replacement-source mask retained");
+            let NodeKind::Image(im) = &mask.art.kind else { panic!("image mask") };
+            assert_eq!(image::load_from_memory(&plate.images[&im.key].bytes).unwrap().into_luma8().into_raw(), [0, 128]);
         }
     }
 }
-
