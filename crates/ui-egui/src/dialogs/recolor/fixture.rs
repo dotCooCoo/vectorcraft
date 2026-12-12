@@ -82,14 +82,9 @@ fn open_over_app() -> (VectorcraftApp, impl FnMut(&mut VectorcraftApp, Vec<Event
     (app, draw)
 }
 
-/// The rects in the modal scrim's color that the frame `out` painted over the window behind the dialogs of `app`: those
-/// that cover a point of the canvas no dialog covers, or the window's top corner.
+/// The translucent rects that the frame `out` painted over the window behind the dialogs of `app`: those that cover a
+/// point of the canvas no dialog covers, or the window's top corner.
 fn scrims_behind_dialogs(app: &VectorcraftApp, out: &egui::FullOutput) -> usize {
-    use craft::ui::runtime::env::Env;
-    use craft::ui::style::rgba_color;
-    let mut scrim = egui::Color32::TRANSPARENT;
-    let mut theme = crate::testing::ui_context().run_ui(Default::default(), |ui| scrim = rgba_color(Env::of(ui).tokens.tokens().color.surface.scrim));
-    theme.textures_delta.clear();
     let at = app.canvas_view().expect("a canvas").rect.left_top() + egui::vec2(20.0, 20.0);
     let nodes = out.platform_output.accesskit_update.as_ref().map(|u| u.nodes.clone()).unwrap_or_default();
     for bounds in nodes.iter().filter(|(_, n)| n.role() == egui::accesskit::Role::Dialog).filter_map(|(_, n)| n.bounds()) {
@@ -101,7 +96,7 @@ fn scrims_behind_dialogs(app: &VectorcraftApp, out: &egui::FullOutput) -> usize 
     shapes
         .iter()
         .filter_map(|shape| if let egui::Shape::Rect(rect) = shape { Some(rect) } else { None })
-        .filter(|rect| rect.fill == scrim && (rect.rect.contains(at) || rect.rect.contains(corner)))
+        .filter(|rect| (1..u8::MAX).contains(&rect.fill.a()) && (rect.rect.contains(at) || rect.rect.contains(corner)))
         .count()
 }
 

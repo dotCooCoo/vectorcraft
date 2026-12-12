@@ -1,0 +1,1 @@
+An open dialog no longer dims the window behind it or grays out the controls there. The dialog still blocks clicks and keys in that window. Before, only the canvas stayed clear, and only for dialogs that preview on it.
