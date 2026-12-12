@@ -47,7 +47,8 @@
 //!   own output intent: neither is written there. PDF/X files always have one: blank, the CMYK
 //!   profile in effect. A profile that also tags colours is embedded once, shared by both.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use craft::pdf::write::backend as krilla;
 use krilla::image::ImageColorspace;
@@ -61,6 +62,8 @@ use crate::{ColorConversion, CompressionSettings, PdfError, PdfSettings, Profile
 
 /// Most characters of an output intent's text entries written.
 const MAX_TEXT: usize = 255;
+/// Each table holds more than a megabyte; exports with many profiles must release old tables.
+const EMBEDDED_CMYK_CACHE: usize = 8;
 
 /// The destination colours are converted to.
 struct Dest {
@@ -111,11 +114,23 @@ pub(crate) struct ColorOut {
     tagged_pixels: OnceLock<Option<Pixels>>,
     /// The CMYK image transform, built when the first CMYK image needs it.
     cmyk_pixels: OnceLock<Option<CmykPixels>>,
+    /// Per-export embedded sources and tables, including failed transforms.
+    embedded_cmyk: Mutex<VecDeque<EmbeddedCmykEntry>>,
     intent: Intent,
     /// The output intent and Trapped entries to write.
     catalog: Option<Catalog>,
     /// The standard the file conforms to.
     pub standard: Standard,
+}
+
+struct EmbeddedCmykEntry {
+    icc: Vec<u8>,
+    converted: Option<EmbeddedCmyk>,
+}
+
+struct EmbeddedCmyk {
+    _source: Cms,
+    pixels: Arc<CmykPixels>,
 }
 
 /// An output intent dictionary's entries.
@@ -162,6 +177,7 @@ impl Default for ColorOut {
             pixels: OnceLock::new(),
             tagged_pixels: OnceLock::new(),
             cmyk_pixels: OnceLock::new(),
+            embedded_cmyk: Mutex::new(VecDeque::new()),
             intent,
             catalog: None,
             standard: Standard::None,
@@ -289,6 +305,9 @@ impl ColorOut {
         let st = source.settings();
         if let Some(dest) = destination(set, doc.color_mode, &source)? {
             if dest.model == Model::Cmyk {
+                if !dest.cms.can_separate(out.intent) {
+                    return Err(PdfError::BadSetting(format!("output.destination: no CMYK transform for the {} intent", out.intent.id())));
+                }
                 out.cmyk_profile.clone_from(&dest.cms.settings().cmyk);
             }
             out.dest = Some(dest);
@@ -495,11 +514,10 @@ impl ColorOut {
             if dest.cms.cmyk_icc_bytes().is_ok_and(|bytes| *bytes == icc) {
                 return recode_cmyk(blob, size, compression, interpolate, None, alpha, CmykTag::Removed);
             }
-            let Ok(source) = self.source.with_cmyk_icc(&icc) else {
+            let pixels = self.embedded_cmyk_pixels(&icc, dest);
+            let Some(pixels) = pixels else {
                 return Recoded { image: None, warning: None, note: None, unconverted: true };
             };
-            let lut = CmykLut::build(|[c, m, y, k]| dest.cmyk_ink(&source, &Color::Cmyk { c, m, y, k }, self.intent));
-            let pixels = CmykPixels { lut, cmyk: true };
             return recode_cmyk(blob, size, compression, interpolate, Some(&pixels), alpha, CmykTag::Removed);
         }
         let icc = self.cmyk_image_icc(blob);
@@ -520,6 +538,27 @@ impl ColorOut {
             Some(intent) if self.untag_cmyk_images || icc == **intent => None,
             _ => Some(icc),
         }
+    }
+
+    fn embedded_cmyk_pixels(&self, icc: &[u8], dest: &Dest) -> Option<Arc<CmykPixels>> {
+        let mut cache = self.embedded_cmyk.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = cache.iter().find(|entry| entry.icc == icc) {
+            return entry.converted.as_ref().map(|entry| entry.pixels.clone());
+        }
+        let converted = (|| {
+            let source = self.source.with_cmyk_icc(icc).ok()?;
+            if !dest.cms.can_separate(self.intent) {
+                return None;
+            }
+            let lut = CmykLut::build(|[c, m, y, k]| dest.cmyk_ink(&source, &Color::Cmyk { c, m, y, k }, self.intent));
+            Some(EmbeddedCmyk { _source: source, pixels: Arc::new(CmykPixels { lut, cmyk: true }) })
+        })();
+        let pixels = converted.as_ref().map(|entry| entry.pixels.clone());
+        if cache.len() >= EMBEDDED_CMYK_CACHE {
+            let _ = cache.pop_front();
+        }
+        cache.push_back(EmbeddedCmykEntry { icc: icc.to_vec(), converted });
+        pixels
     }
 
     /// How CMYK image `blob` is tagged ([`crate::images::recode_cmyk`]): with the profile
@@ -840,5 +879,69 @@ impl CmykPixels {
             out.extend_from_slice(v.get(..n).unwrap_or_default());
         }
         (out, if self.cmyk { ImageColorspace::Cmyk } else { ImageColorspace::Rgb })
+    }
+}
+
+#[cfg(test)]
+mod embedded_tests {
+    use super::*;
+
+    #[test]
+    fn embedded_cmyk_tables_reuse_identical_profiles_and_keep_other_profiles_separate() {
+        let out = ColorOut::default();
+        let dest = Dest {
+            cms: Cms::new(&cms::ColorSettings { cmyk: cms::DEVICE_CMYK.into(), ..Default::default() }).unwrap(),
+            model: Model::Cmyk,
+            named: false,
+            keep: false,
+            srgb: false,
+            destination: true,
+        };
+        let first = cms::icc_bytes(cms::GENERIC_CMYK).unwrap();
+        let second = cms::icc_bytes(cms::FOGRA51_CMYK).unwrap();
+        let table = out.embedded_cmyk_pixels(&first, &dest).unwrap();
+        let separate_copy = first.to_vec();
+        let again = out.embedded_cmyk_pixels(&separate_copy, &dest).unwrap();
+        assert!(Arc::ptr_eq(&table, &again), "different images sharing ICC bytes reuse one table");
+        let other = out.embedded_cmyk_pixels(&second, &dest).unwrap();
+        let ink = [0.2, 0.5, 0.7, 0.1];
+        assert_ne!(table.lut.apply(ink), other.lut.apply(ink), "distinct sources keep their conversions");
+        assert!(out.embedded_cmyk_pixels(b"invalid", &dest).is_none());
+        assert!(out.embedded_cmyk_pixels(b"invalid", &dest).is_none());
+        assert!(Arc::ptr_eq(&table, &out.embedded_cmyk_pixels(&first, &dest).unwrap()), "a failure does not displace successful tables");
+    }
+
+    #[test]
+    fn embedded_cmyk_tables_release_older_sources_at_the_cache_limit() {
+        let out = ColorOut::default();
+        let dest = Dest {
+            cms: Cms::new(&cms::ColorSettings { cmyk: cms::DEVICE_CMYK.into(), ..Default::default() }).unwrap(),
+            model: Model::Cmyk,
+            named: false,
+            keep: false,
+            srgb: false,
+            destination: true,
+        };
+        let original = cms::icc_bytes(cms::GENERIC_CMYK).unwrap();
+        let first = out.embedded_cmyk_pixels(&original, &dest).unwrap();
+        let mut recent = None;
+        for index in 0..EMBEDDED_CMYK_CACHE {
+            let mut bytes = original.to_vec();
+            // Synthetic manufacturer signatures distinguish otherwise identical ICC files.
+            bytes[48..52].copy_from_slice(format!("V{index:03X}").as_bytes());
+            let table = out.embedded_cmyk_pixels(&bytes, &dest).unwrap();
+            recent = Some((bytes, table));
+        }
+        let (bytes, table) = recent.unwrap();
+        assert!(Arc::ptr_eq(&table, &out.embedded_cmyk_pixels(&bytes, &dest).unwrap()), "recent entries still share their tables");
+        let rebuilt = out.embedded_cmyk_pixels(&original, &dest).unwrap();
+        assert!(!Arc::ptr_eq(&first, &rebuilt), "old entries release their source and table when the cache fills");
+        for index in 0..EMBEDDED_CMYK_CACHE {
+            assert!(out.embedded_cmyk_pixels(format!("invalid {index}").as_bytes(), &dest).is_none());
+        }
+        let recovered = out.embedded_cmyk_pixels(&original, &dest).unwrap();
+        assert!(!Arc::ptr_eq(&rebuilt, &recovered), "failed sources also obey the cache limit");
+        let ink = [0.2, 0.5, 0.7, 0.1];
+        assert_eq!(first.lut.apply(ink), recovered.lut.apply(ink), "eviction does not change conversion results");
     }
 }

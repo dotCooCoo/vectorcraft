@@ -20,7 +20,7 @@
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::io::{ErrorKind, Read};
-use std::ops::ControlFlow::{self, Break, Continue};
+use std::ops::ControlFlow::{self, Continue};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -124,6 +124,8 @@ struct State {
     failed: HashMap<String, CmsError>,
     /// Names whose load failed and can trigger another reading, even if they are no longer listed.
     retry_names: HashSet<String>,
+    /// The current interactive proof device, cleared when proofing is disabled.
+    proof_target: Option<(String, ProfileKind)>,
     /// Reparse failed devices even if a later scan found invalid bytes with unchanged metadata.
     retry_paths: HashMap<String, HashSet<PathBuf>>,
     /// How many times the folders have been read since [`use_folders`].
@@ -154,6 +156,27 @@ impl State {
             return now;
         }
         Instant::now()
+    }
+
+    fn retry_proof(&mut self, name: &str) {
+        if self.folders.is_empty() || !self.proof_target.as_ref().is_some_and(|(target, _)| target == name) {
+            return;
+        }
+        // Invalid cached files can conceal an unlisted name even when a repair preserves their
+        // metadata. Retry those files and a listed wrong-model device, not every valid profile.
+        let mut paths: Vec<_> = self.seen.iter().filter(|(_, seen)| seen.profile.is_none()).map(|(path, _)| path.clone()).collect();
+        if let Some(entry) = self.listed.iter().find(|entry| entry.name == name) {
+            paths.push(entry.path.clone());
+            paths.extend(self.alias_sources.get(&entry.path).cloned());
+        }
+        let mut changed = self.retry_names.insert(name.to_string());
+        let retry = self.retry_paths.entry(name.to_string()).or_default();
+        for path in paths {
+            changed |= retry.insert(path);
+        }
+        if changed {
+            self.epoch = self.epoch.wrapping_add(1);
+        }
     }
 
     fn listing_is_stale(&self) -> bool {
@@ -315,7 +338,22 @@ pub fn refresh_failed() {
     for name in names {
         // Recovery may belong to a rejected request or a different color model. A consumer
         // must accept the candidate before its bytes become pinned.
-        let _ = candidate(&name);
+        let expected = state().proof_target.as_ref().filter(|(target, _)| *target == name).map(|(_, kind)| *kind);
+        let _ = candidate_kind(&name, expected);
+    }
+}
+
+/// Update the interactive proof device and release retries belonging to its previous target.
+pub fn track_proof_target(target: Option<(&str, ProfileKind)>) {
+    let mut st = state();
+    if st.proof_target.as_ref().map(|(name, kind)| (name.as_str(), *kind)) != target {
+        if let Some((previous, _)) = st.proof_target.take() {
+            st.retry_names.remove(&previous);
+            st.retry_paths.remove(&previous);
+            st.failed.remove(&previous);
+        }
+        st.proof_target = target.map(|(name, kind)| (name.to_owned(), kind));
+        st.epoch = st.epoch.wrapping_add(1);
     }
 }
 
@@ -342,26 +380,25 @@ fn read_using(st: &mut State, limits: Limits, open_listed: bool, read_file: impl
     let mut entries = DirectoryBudget { remaining: limits.entries, warned: false };
     let mut seen = HashMap::new();
     let retry_paths: HashSet<_> = st.retry_paths.values().flatten().collect();
-    // Keep identity handles alive for the scan so their file indices cannot be reused.
+    // Group paths by file identity so aliases share their admission slot.
     // A missing value records a file already counted, whose first path could not be read.
     // A successful read, including a parse with no usable profile, applies to all aliases.
     let mut aliases = HashMap::<FileIdentity, Option<ScannedFile>>::new();
     let mut unreadable_paths = HashSet::new();
     let mut files_left = limits.files;
-    let mut charge = || {
-        files_left = files_left.saturating_sub(1);
-        if files_left == 0 {
-            return Break(());
-        }
-        Continue(())
-    };
     let mut visit = |(path, len, modified, identity): FileEntry, warnings: &mut Vec<ScanWarning>| {
         if unreadable_paths.contains(&path) {
             return Continue(());
         }
         let (slot, progress) = match aliases.entry(identity.clone()) {
             Entry::Occupied(slot) => (slot.into_mut(), Continue(())),
-            Entry::Vacant(slot) => (slot.insert(None), charge()),
+            Entry::Vacant(slot) => {
+                if files_left == 0 {
+                    return Continue(());
+                }
+                files_left -= 1;
+                (slot.insert(None), Continue(()))
+            }
         };
         if let Some(ScannedFile { profile, paths }) = slot {
             let Some((profile, described)) = profile else { return Continue(()) };
@@ -377,8 +414,11 @@ fn read_using(st: &mut State, limits: Limits, open_listed: bool, read_file: impl
                 }
                 Entry::Occupied(_) => {}
                 Entry::Vacant(slot) => {
-                    slot.insert(path);
-                    return charge();
+                    if files_left != 0 {
+                        files_left -= 1;
+                        slot.insert(path);
+                    }
+                    return Continue(());
                 }
             }
             return Continue(());
@@ -422,6 +462,9 @@ fn read_using(st: &mut State, limits: Limits, open_listed: bool, read_file: impl
             warnings.push(ScanWarning::FileLimit);
             break;
         }
+    }
+    if files_left == 0 {
+        warnings.push(ScanWarning::FileLimit);
     }
     st.warnings = warnings;
     st.readings += 1;
@@ -535,7 +578,7 @@ impl DirectoryBudget {
 }
 
 /// Visit profile candidates within the shared directory entry budget, following links to files.
-/// The visitor stops traversal when it reaches its file budget.
+/// The entry budget also bounds traversal after profile admission stops.
 fn walk(
     dir: &Path,
     depth: usize,
@@ -765,8 +808,12 @@ fn candidate_using(name: &str, expected: Option<ProfileKind>, refresh: bool) -> 
             if let Some(e) = st.failed.get(name) {
                 return Some(Err(e.clone()));
             }
-            let entry = st.listed.iter().find(|p| p.name == name)?.clone();
+            let Some(entry) = st.listed.iter().find(|p| p.name == name).cloned() else {
+                st.retry_proof(name);
+                return None;
+            };
             if let Some(kind) = expected.filter(|kind| *kind != entry.kind) {
+                st.retry_proof(name);
                 return Some(Err(wrong_kind(name, kind)));
             }
             if st.retry_names.insert(name.to_string()) {
@@ -1475,6 +1522,7 @@ mod tests {
         let st = state();
         assert!(st.loaded.is_empty() && st.failed.is_empty() && st.retry_names.is_empty());
     }
+
     #[test]
     fn active_assignments_retry_only_after_the_failed_listing_expires() {
         if !in_own_process("active_assignments_retry_only_after_the_failed_listing_expires") {
@@ -1588,10 +1636,10 @@ mod tests {
         let _f = Folders::new("carried-proof-release");
         let name = "Expired Proof Device RGB";
         let bytes = described(cms::DISPLAY_P3, name);
-        let (_, owner) = cms::register_document_icc(&bytes, name).unwrap();
+        let (info, owner) = cms::register_document_icc(&bytes, name).unwrap();
         let snapshot = owner.clone();
         let context = cms::Cms::default();
-        let proof = cms::ProofSetup { target: cms::ProofTarget::Rgb(name.into()), preserve_numbers: true, ..Default::default() };
+        let proof = cms::ProofSetup { target: cms::ProofTarget::Rgb(info.name.clone()), preserve_numbers: true, ..Default::default() };
         let before = context.proof_lut(&proof);
         drop(owner);
         assert!(Arc::ptr_eq(&before, &context.proof_lut(&proof)), "a live snapshot keeps the same device");
@@ -1599,7 +1647,7 @@ mod tests {
         assert!(cms::register_document_icc(&gray, "Invalid Carried RGB").is_err());
         assert!(Arc::ptr_eq(&before, &context.proof_lut(&proof)), "a rejected profile does not invalidate the device");
         drop(snapshot);
-        assert!(cms::profile(name).is_none(), "numeric tables do not keep profile bytes alive");
+        assert!(cms::profile(&info.name).is_none(), "numeric tables do not keep profile bytes alive");
         let after = context.proof_lut(&proof);
         assert!(!Arc::ptr_eq(&before, &after), "the expired device invalidates cached proof tables");
         assert_ne!(before.apply([0.3, 0.5, 0.7]), after.apply([0.3, 0.5, 0.7]));
@@ -1627,6 +1675,7 @@ mod tests {
         drop(owner);
         assert!(cms::profile(&info.name).is_none());
     }
+
     #[test]
     fn carried_comparisons_do_not_pin_different_installed_bytes() {
         if !in_own_process("carried_comparisons_do_not_pin_different_installed_bytes") {
@@ -1850,8 +1899,8 @@ mod tests {
     }
 
     #[test]
-    fn file_budget_skips_later_roots() {
-        if !in_own_process("file_budget_skips_later_roots") {
+    fn file_budget_rejects_new_identities_in_later_roots() {
+        if !in_own_process("file_budget_rejects_new_identities_in_later_roots") {
             return;
         }
         let f = Folders::new("file-budget-roots");
@@ -1868,8 +1917,9 @@ mod tests {
 
         read(&mut st, Limits { files: 1, ..LIMITS });
         assert_eq!(names(&st.listed), [("Within File Budget", ProfileKind::Rgb)]);
-        assert_eq!(st.warnings.len(), 1, "the file limit must stop the walk before it opens the later root: {:?}", st.warnings);
-        assert!(warning_messages(&st.warnings)[0].contains("profile file limit"));
+        assert!(st.warnings.iter().any(|w| matches!(w, ScanWarning::FileLimit)));
+        assert!(st.warnings.iter().any(|w| matches!(w, ScanWarning::Io(_))), "the entry-bounded walk continues through later roots");
+        assert!(warning_messages(&st.warnings).iter().any(|w| w.contains("profile file limit")));
 
         read(&mut st, LIMITS);
         assert_eq!(st.listed.len(), 2);
@@ -1920,6 +1970,9 @@ mod tests {
 
     #[test]
     fn entry_budget_warning_translates_before_inserting_the_directory() {
+        if !in_own_process("entry_budget_warning_translates_before_inserting_the_directory") {
+            return;
+        }
         let f = Folders::new("entry-budget-translation");
         let key = "{path}: installed color profile listing is incomplete: directory entry limit reached";
         for name in ["first", "second {path}"] {
@@ -1940,6 +1993,9 @@ mod tests {
 
     #[test]
     fn entry_budget_skips_subdirectories_and_later_roots_but_keeps_collected_profiles() {
+        if !in_own_process("entry_budget_skips_subdirectories_and_later_roots_but_keeps_collected_profiles") {
+            return;
+        }
         let f = Folders::new("entry-budget-traversal");
         let root = f.dir.join("a");
         for name in ["a-nested", "c-nested"] {
@@ -1963,6 +2019,9 @@ mod tests {
     #[cfg(any(unix, windows))]
     #[test]
     fn an_unreadable_icc_path_does_not_hide_a_readable_alias() {
+        if !in_own_process("an_unreadable_icc_path_does_not_hide_a_readable_alias") {
+            return;
+        }
         for first_disappears in [true, false] {
             let f = Folders::new("readable-alias");
             let first = f.dir.join("a.icc");
@@ -1981,10 +2040,11 @@ mod tests {
                 }
             };
 
-            read_using(&mut st, Limits { files: 2, ..LIMITS }, false, reader);
+            read_using(&mut st, Limits { files: 1, ..LIMITS }, false, reader);
             assert_eq!(names(&st.listed), [("Readable ICC Alias", ProfileKind::Rgb)]);
             assert_eq!(st.listed[0].path, alias, "overlapping roots must not select the unreadable path");
-            assert_eq!(st.warnings.len(), 1, "reading aliases of one file spends only one candidate");
+            assert_eq!(st.warnings.iter().filter(|w| matches!(w, ScanWarning::Io(_))).count(), 1);
+            assert!(st.warnings.iter().any(|w| matches!(w, ScanWarning::FileLimit)));
         }
     }
 
@@ -2178,6 +2238,7 @@ mod tests {
         cms::use_document_profiles(Some(cms::DISPLAY_P3), Some(cms::DEVICE_CMYK));
         assert!(cms::ACTIVE_FLAGS.load(std::sync::atomic::Ordering::Acquire) as u8 & cms::ACTIVE_PENDING == 0);
     }
+
     #[test]
     fn wrong_model_document_assignments_do_not_pin_the_rejected_file() {
         if !in_own_process("wrong_model_document_assignments_do_not_pin_the_rejected_file") {
@@ -2200,5 +2261,106 @@ mod tests {
         assert_eq!(cms::for_document(Some(name), None).settings().rgb, name);
         std::fs::remove_file(&path).unwrap();
         assert!(cms::validate_profile(name, ProfileKind::Rgb).is_ok(), "a matching source is pinned");
+    }
+
+    #[test]
+    fn missing_proof_devices_rescan_and_stop_retrying_when_abandoned() {
+        if !in_own_process("missing_proof_devices_rescan_and_stop_retrying_when_abandoned") {
+            return;
+        }
+        let f = Folders::new("missing-proof");
+        let name = "Later Proof RGB";
+        std::fs::write(f.dir.join("other.icc"), described(cms::DISPLAY_P3, "Other Installed RGB")).unwrap();
+        use_folders(vec![f.dir.clone()]);
+        rescan();
+        assert!(candidate(name).is_none());
+        assert!(retry_after().is_none(), "ordinary catalog queries do not schedule proof retries");
+        track_proof_target(Some((name, ProfileKind::Rgb)));
+        assert!(candidate(name).is_none());
+        assert!(retry_after().is_some(), "an active missing device wakes an idle canvas");
+        let path = f.dir.join("later.icc");
+        let rgb = described(cms::DISPLAY_P3, name);
+        std::fs::write(&path, vec![0; rgb.len()]).unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        set_listing_age(FRESH);
+        refresh_failed();
+        assert!(retry_after().is_some(), "an invalid device keeps recovery pending");
+        let parsed = state().parsed;
+        std::fs::write(&path, &rgb).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
+        set_listing_age(FRESH);
+        refresh_failed();
+        assert!(
+            candidate_kind(name, Some(ProfileKind::Rgb)).is_some_and(|profile| profile.is_ok()),
+            "missing-name retries reparse unchanged invalid metadata"
+        );
+        assert_eq!(state().parsed, parsed + 1, "unchanged valid profiles keep their cached parses");
+        std::fs::write(&path, described(cms::GENERIC_CMYK, name)).unwrap();
+        rescan();
+        assert!(candidate_kind(name, Some(ProfileKind::Rgb)).unwrap().is_err());
+        set_listing_age(FRESH);
+        refresh_failed();
+        assert!(retry_after().is_some(), "a wrong-model replacement is still unresolved");
+        std::fs::write(&path, described(cms::DISPLAY_P3, name)).unwrap();
+        set_listing_age(FRESH);
+        refresh_failed();
+        assert!(candidate(name).unwrap().is_ok(), "recovery rescans an absent catalog name");
+        assert!(retry_after().is_none());
+        std::fs::remove_file(path).unwrap();
+        rescan();
+        assert!(candidate(name).is_none());
+        track_proof_target(Some(("Other Proof RGB", ProfileKind::Rgb)));
+        assert!(retry_after().is_none(), "changing the target releases its missing-name retry");
+        assert!(candidate("Other Proof RGB").is_none());
+        assert!(retry_after().is_some());
+        track_proof_target(None);
+        assert!(retry_after().is_none(), "disabling proofing releases its retry");
+        use_folders(Vec::new());
+        track_proof_target(Some((name, ProfileKind::Rgb)));
+        assert!(candidate(name).is_none());
+        assert!(retry_after().is_none(), "confined discovery schedules no retries");
+    }
+
+    #[test]
+    fn carried_profiles_do_not_hide_profiles_installed_later() {
+        if !in_own_process("carried_profiles_do_not_hide_profiles_installed_later") {
+            return;
+        }
+        let f = Folders::new("later-installed");
+        let name = "Later Installed RGB";
+        use_folders(vec![f.dir.clone()]);
+        let bytes = described(cms::DISPLAY_P3, name);
+        let (info, owner) = cms::register_document_icc(&bytes, name).unwrap();
+        assert_ne!(info.name, name, "carried bytes always have a document identity");
+        let replacement = described(cms::WIDE_GAMUT_RGB, name);
+        std::fs::write(f.dir.join("later.icc"), &replacement).unwrap();
+        rescan();
+        let profiles = cms::profiles();
+        assert!(profiles.iter().any(|p| p.name == name && p.system));
+        assert!(cms::profile(&info.name).is_some_and(|p| !p.system));
+        assert_eq!(cms::icc_bytes(&info.name).unwrap().as_ref(), bytes);
+        assert_eq!(cms::icc_bytes(name).unwrap().as_ref(), replacement);
+        let (same, no_owner) = cms::register_document_icc(&replacement, name).unwrap();
+        assert!(same.system && no_owner.is_none(), "identical installed bytes still reuse the installed profile");
+        drop(owner);
+        assert!(cms::profile(&info.name).is_none());
+        assert!(cms::register_document_icc(b"invalid", name).is_err());
+    }
+
+    #[test]
+    fn local_scan_fixtures_preserve_the_calling_catalog() {
+        if !in_own_process("local_scan_fixtures_preserve_the_calling_catalog") {
+            return;
+        }
+        let scans: [(&str, fn()); 3] = [
+            ("translated entry warnings", entry_budget_warning_translates_before_inserting_the_directory),
+            ("entry-limited traversal", entry_budget_skips_subdirectories_and_later_roots_but_keeps_collected_profiles),
+            ("readable aliases", an_unreadable_icc_path_does_not_hide_a_readable_alias),
+        ];
+        for (name, scan) in scans {
+            let generation = cms::profiles_generation();
+            scan();
+            assert_eq!(cms::profiles_generation(), generation, "{name}: fixture cleanup must stay in its child process");
+        }
     }
 }

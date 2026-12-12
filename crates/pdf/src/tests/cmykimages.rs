@@ -1712,3 +1712,31 @@ fn press_quality_writes_cmyk_in_an_rgb_document_too() {
         }
     }
 }
+
+#[test]
+fn missing_destination_intent_rejects_cmyk_conversion() {
+    let mut destination = cms::icc_bytes(GENERIC_CMYK).unwrap().to_vec();
+    let tags = u32::from_be_bytes(destination[128..132].try_into().unwrap()) as usize;
+    let tag = (0..tags).map(|i| 132 + 12 * i).find(|&at| &destination[at..at + 4] == b"B2A2").unwrap();
+    destination[tag..tag + 4].copy_from_slice(b"test");
+    let scoped = Arc::new(cms::Cms::new(&Default::default()).unwrap().with_cmyk_icc(&destination).unwrap());
+    assert!(scoped.can_separate(cms::Intent::RelativeColorimetric));
+    assert!(!scoped.can_separate(cms::Intent::Saturation));
+    let blob = cmyk_tiff_with([10, 100, 200, 30], 2, 2, &cms::icc_bytes(DEVICE_CMYK).unwrap());
+    let mut d = image_doc(blob, 2, 2);
+    d.color_mode = ColorMode::Cmyk;
+    for (intent, fails) in [(cms::Intent::RelativeColorimetric, false), (cms::Intent::Saturation, true)] {
+        let settings = opts(json!({"output": {"conversion": "destination", "profiles": "none"}}));
+        let mut scope = scoped.settings().clone();
+        scope.intent = intent;
+        // Retain the parsed destination while selecting the export intent.
+        let scope = Arc::new(cms::Cms::new(&scope).unwrap().with_cmyk_icc(&destination).unwrap());
+        let result = cms::with_active(scope, || export_with_report(&d, &settings));
+        if fails {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("no CMYK transform") && error.contains("saturation"), "{error}");
+        } else {
+            assert!(result.unwrap().warnings.is_empty());
+        }
+    }
+}

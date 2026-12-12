@@ -1,0 +1,1 @@
+Installed color profile scans recover readable aliases at the file limit. Missing proof devices retry while active, proof setup files validate without pinning device bytes, carried profiles keep separate names from later installations, and PDF exports share embedded CMYK conversion tables and reject unsupported destination intents (#11316).

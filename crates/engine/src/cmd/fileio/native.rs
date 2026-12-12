@@ -263,7 +263,7 @@ fn embedded_profiles(doc: &Document) -> BTreeMap<String, Vec<u8>> {
 /// Most profiles read from one file.
 const MAX_PROFILES: usize = 8;
 
-/// Make the profiles a file carries available (those not installed here), named as in the file →
+/// Make the profiles a file carries available and remap its tags to their resolved identities →
 /// a warning per profile that can't be used.
 pub(super) fn install_profiles(doc: &mut Document, profiles: BTreeMap<String, Vec<u8>>) -> Vec<String> {
     // A document is tagged with an RGB and a CMYK profile at most: more is junk.

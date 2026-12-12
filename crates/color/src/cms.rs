@@ -385,7 +385,7 @@ fn loaded_or_carried(name: &str) -> Option<Arc<IccProfile>> {
 }
 
 /// Whether a carried profile should defer to a builtin or a profile explicitly registered by
-/// the user. Embedded bytes that differ from an OS profile need their own identity.
+/// the user. Other carried bytes use document identities unless they match an installed profile.
 fn registered_or_builtin(name: &str) -> bool {
     let name = canonical_name(name);
     BUILTIN_RGB.contains(&name) || BUILTIN_CMYK.contains(&name) || USER.read().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p.name == name)
@@ -414,6 +414,15 @@ pub fn validate_profile(name: &str, kind: ProfileKind) -> Result<(), CmsError> {
 
 /// Validate every requested space before pinning any installed bytes.
 pub fn validate_profiles(profiles: &[(&str, ProfileKind)]) -> Result<(), CmsError> {
+    validate_profiles_using(profiles, true)
+}
+
+/// Check a device without pinning its file, for settings that only serialize its name.
+pub fn check_profile(name: &str, kind: ProfileKind) -> Result<(), CmsError> {
+    validate_profiles_using(&[(name, kind)], false)
+}
+
+fn validate_profiles_using(profiles: &[(&str, ProfileKind)], pin: bool) -> Result<(), CmsError> {
     let mut installed_profiles = Vec::new();
     for &(name, kind) in profiles {
         let name = canonical_name(name);
@@ -446,7 +455,7 @@ pub fn validate_profiles(profiles: &[(&str, ProfileKind)]) -> Result<(), CmsErro
                 })?;
             candidates.push(candidate);
         }
-        if installed::try_commit(&candidates) {
+        if !pin || installed::try_commit(&candidates) {
             return Ok(());
         }
     }
@@ -502,8 +511,8 @@ pub fn profile(name: &str) -> Option<ProfileInfo> {
         .or_else(|| installed::pinned_kind(name).map(|kind| ProfileInfo { name: name.into(), kind, builtin: false, system: true }))
 }
 
-/// Every picker profile: built-in first, then explicitly loaded and noncolliding carried
-/// profiles, then installed profiles ([`installed::list`]) except names already offered.
+/// Every picker profile: built-in first, then explicitly loaded profiles,
+/// then installed profiles ([`installed::list`]) except names already offered.
 pub fn profiles() -> Vec<ProfileInfo> {
     let mut v: Vec<ProfileInfo> = BUILTIN_RGB
         .iter()
@@ -512,12 +521,6 @@ pub fn profiles() -> Vec<ProfileInfo> {
         .collect();
     for p in USER.read().unwrap_or_else(|e| e.into_inner()).iter() {
         v.push(ProfileInfo { name: p.name.clone(), kind: p.kind, builtin: false, system: false });
-    }
-    // Noncolliding carried names remain available while their documents own them.
-    for p in DOCUMENT_ALIASES.read().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade) {
-        if document_profile_name(&p.name).is_none() && !v.iter().any(|info| info.name == p.name) {
-            v.push(ProfileInfo { name: p.name.clone(), kind: p.kind, builtin: false, system: false });
-        }
     }
     let loaded = v.len();
     for p in installed::list().iter() {
@@ -572,8 +575,8 @@ fn register_parsed_icc(p: IccProfile, working: Option<&ColorSettings>) -> Result
 }
 
 /// Register a native document's carried bytes without shadowing an installed profile.
-/// Built-ins and explicitly registered names retain precedence. On an OS-name collision only
-/// the document's tag changes, to a deterministic identity that native saves embed again.
+/// Built-ins and explicitly registered names retain precedence. Carried bytes use a deterministic
+/// document identity so later OS installations cannot collide with their names.
 /// Keep the returned owner with the document and any snapshots or transfers that need its profile.
 pub fn register_document_icc(bytes: &[u8], name: &str) -> Result<(ProfileInfo, Option<DocumentProfile>), CmsError> {
     if registered_or_builtin(name) {
@@ -596,7 +599,7 @@ pub fn register_document_icc(bytes: &[u8], name: &str) -> Result<(ProfileInfo, O
     if p.kind == ProfileKind::Gray || !p.usable() {
         return Err(CmsError::Unsupported(format!("{name}: no usable RGB or CMYK transform to/from sRGB")));
     }
-    let (mut aliases, collision) = loop {
+    let mut aliases = loop {
         let system = installed::candidate(name).and_then(Result::ok);
         let mut aliases = DOCUMENT_ALIASES.write().unwrap_or_else(|e| e.into_inner());
         aliases.retain(|p| p.strong_count() > 0);
@@ -618,9 +621,9 @@ pub fn register_document_icc(bytes: &[u8], name: &str) -> Result<(ProfileInfo, O
             // Recheck the installed bytes after a catalog change before creating a document identity.
             continue;
         }
-        break (aliases, system_name || existing.is_some());
+        break aliases;
     };
-    p.name = if saved.is_some() || !collision { name.into() } else { format!("{name} (document ICC {digest})") };
+    p.name = if saved.is_some() { name.into() } else { format!("{name} (document ICC {digest})") };
     if let Some(existing) = aliases.iter().filter_map(Weak::upgrade).find(|existing| existing.name == p.name) {
         if existing.bytes()? != bytes {
             return Err(CmsError::BadProfile("the embedded profile key already names different bytes".into()));
@@ -978,6 +981,14 @@ impl Cms {
             .and_then(|(s, d)| s.to_rgb_of(&d, &cmyk, intent, self.settings.bpc))
             .unwrap_or_else(|| self.srgb_to_rgb(self.cmyk_to_srgb(cmyk, intent == Intent::AbsoluteColorimetric)))
     }
+    /// Whether separation can use this destination's selected intent without a numeric fallback.
+    pub fn can_separate(&self, intent: Intent) -> bool {
+        match &self.cmyk {
+            CmykSpace::Icc(profile) => profile.from_srgb([0.5; 3], intent).is_some(),
+            _ => true,
+        }
+    }
+
     /// Display sRGB → working CMYK with `intent`.
     pub fn srgb_to_cmyk(&self, srgb: [f32; 3], intent: Intent) -> [f32; 4] {
         Self::srgb_to_cmyk_in(&self.cmyk, srgb, intent, self.settings.bpc)

@@ -1622,7 +1622,7 @@ fn view_json(v: &proof::ProofView) -> Value {
 fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "view.proofSetup";
     let mut v = proof::view();
-    setup_params(p, &mut v.setup, C)?;
+    setup_params(p, &mut v.setup, C, true)?;
     if let Some(on) = on_param(p, "proof", C)? {
         v.proof_colors = on;
     }
@@ -1633,7 +1633,7 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
 /// Take the proof setup settings `p` gives (`target`, `intent`, `simulatePaper`, `preserveNumbers`
 /// and `simulateBlack`, as `view.proofSetup` reads them) into `setup`. A `cmyk:` or `rgb:` target
 /// must name a CMYK or RGB profile that is loaded.
-fn setup_params(p: &Value, setup: &mut cms::ProofSetup, cmd: &str) -> Result<()> {
+fn setup_params(p: &Value, setup: &mut cms::ProofSetup, cmd: &str, pin: bool) -> Result<()> {
     let intent = intent_param(p, cmd)?;
     let simulate_paper = switch_or(p, "simulatePaper", setup.simulate_paper, cmd)?;
     let preserve_numbers = switch_or(p, "preserveNumbers", setup.preserve_numbers, cmd)?;
@@ -1651,9 +1651,10 @@ fn setup_params(p: &Value, setup: &mut cms::ProofSetup, cmd: &str) -> Result<()>
         {
             return Err(bad(cmd, format!("unknown RGB profile `{name}`")));
         }
+        let validate = if pin { cms::validate_profile } else { cms::check_profile };
         match &t {
-            ProofTarget::Cmyk(name) => cms::validate_profile(name, cms::ProfileKind::Cmyk),
-            ProofTarget::Rgb(name) => cms::validate_profile(name, cms::ProfileKind::Rgb),
+            ProofTarget::Cmyk(name) => validate(name, cms::ProfileKind::Cmyk),
+            ProofTarget::Rgb(name) => validate(name, cms::ProfileKind::Rgb),
             _ => Ok(()),
         }
         .map_err(|e| bad(cmd, e.to_string()))?;

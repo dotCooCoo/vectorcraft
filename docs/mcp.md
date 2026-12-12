@@ -1598,7 +1598,8 @@ The desktop app and vectorcraft-cli also list the RGB and CMYK ICC profiles inst
 folders read are `System32\spool\drivers\color` on Windows, the system, computer and user ColorSync `Profiles` folders
 on macOS, and `/usr/share/color/icc`, `/usr/local/share/color/icc`, `~/.local/share/icc` and `~/.color/icc` on Linux,
 with subfolders down to 3 levels, at most 100,000 directory entries, 1,000 profile candidates and at most
-32 MB per file. The scan walks the folders in path order and stops when it reaches the profile candidate limit.
+32 MB per file. The scan walks the folders in path order. At the profile candidate limit it stops admitting new files or stems
+but continues within the directory entry budget to recover admitted files through readable aliases.
 The scan stops opening subfolders and later roots when it spends its directory entry budget. It still checks
 profile files already collected within that budget. The warning says whether the scan encountered a skipped entry
 or left directories unread. Reaching the profile candidate limit warns of possible omissions. A successful read
@@ -1620,7 +1621,8 @@ the folders at most every 5 seconds unless `rescan: true` requests an immediate 
 name refreshes the listing once it is 5 seconds old. If a setting cannot load a listed profile, the next reading
 tries the file again and leaves the profile out if it still cannot read it. A later use of the name starts another
 reading once the listing is 5 seconds old, even if the last reading left the profile out. These retries continue
-until the profile loads or the app restarts. For an alias, the scan retries the file path whose parse it cached,
+until the profile loads or the app restarts. A missing active proof device also schedules retries;
+changing its target or disabling proofing cancels that device's pending retry. For an alias, the scan retries the file path whose parse it cached,
 even if the file's size and modification time are unchanged. After a successful retry or rescan, the active document uses a recovered
 assigned profile on the next color conversion when the configured RGB and CMYK working profiles can both load in their expected color spaces.
 The normal scan also re-reads an alias whose target changed, even when its size and modification time match the previous scan.
@@ -1632,7 +1634,10 @@ use invalidates the staged selection. Saved Color Settings that name an installe
 desktop app shows a message naming the profile, also when a profile of the other kind has that name. Document-carried
 profiles in Assign Profile, Document Setup and profile-mismatch messages show their description followed by
 “(document profile)” beside the name. Carried bytes stay available while their document, snapshots, clipboard data
-or conversion contexts need them; the registry does not keep them alive on its own.
+or conversion contexts need them; the registry does not keep them alive on its own. Carried profiles use
+document identities even before a same-name profile is installed, so later installations remain selectable.
+These identities stay out of global profile lists. Built-in and explicitly loaded names retain precedence;
+carried bytes identical to an installed profile reuse its installed name.
 OS profile discovery is disabled in the web build and when the desktop control channel or headless server
 has automation roots, including when agent control is enabled in an already open window.
 Previously loaded profiles can still be used from memory for drawing and export after discovery stops.
@@ -1642,7 +1647,7 @@ to use installed profiles again. Built-in, explicitly loaded and document-carrie
 the person at the keyboard still opens and saves files as usual.
 View › Proof Setup › Customize… (`ui.proofSetupDialog`, dialog `proofSetup`) sets the custom proof through
 `view.proofSetup`: `target` `"cmyk:<profile>"` or `"rgb:<profile>"` names any CMYK or RGB profile as the device to
-simulate (a profile that is not loaded is an error), `preserveNumbers` sends the colors' numbers in the document's
+simulate (a profile that cannot be resolved is an error), `preserveNumbers` sends the colors' numbers in the document's
 space to the device unchanged instead of converting them with `intent` (each color as it is painted, and a placed
 CMYK image's own inks; an RGB image's pixels go through their numbers in the document's space, and transparency mixes
 the proofed colors on the device's paper), and
@@ -1653,7 +1658,8 @@ The dialog's Save… and Load… buttons save and load a custom proof setup
 ([Save or load a custom proof setup](https://help.adobe.com/archive/en_US/illustrator/cs4/illustrator_cs4_help.pdf#page=148)).
 The buttons and the saved setups in View › Proof Setup are desktop only; the web build has neither. Load…'s picker
 starts in the Proof Setups folder once a save has made it.
-To save a setup using a device available only through an open document, first load its ICC as a standalone profile.
+To save a setup using a device available only through an open document, load its ICC under a standalone name,
+select that name as the proof target, and then save.
 `view.proofSetup.save {path}` writes the current proof setup, or the settings it is given as `view.proofSetup` takes
 them, to a proof setup file without changing the proof view; the device must be `workingCmyk`, `cmyk:<profile>` or
 `rgb:<profile>`. `view.proofSetup.load {path}` reads one back, makes it the proof setup and turns Proof Colors on;
@@ -10798,7 +10804,8 @@ that `preserveNumbers` converts in an RGB destination but whose pixels can't be 
 warning, as with `destination` and an sRGB destination.
 A named destination resolves from the catalog shown by `edit.colorSettings`. A blank destination uses the
 document's profile for its colour mode, except in PDF/X-1a, and Document CMYK uses its CMYK profile.
-Convert to Destination keeps same-model values when the resolved ICC profile is identical. `profiles` (`all`, `destination`, or `taggedSource` for a document assigned profiles with
+Convert to Destination keeps same-model values when the resolved ICC profile is identical.
+A CMYK destination without a transform for the selected intent is an error. `profiles` (`all`, `destination`, or `taggedSource` for a document assigned profiles with
 `edit.assignProfile`) writes colours in ICC-based spaces with their profiles embedded: CMYK with the destination's or
 the document's CMYK profile, RGB as sRGB, grey with the sRGB tone curve (PDF/A, PDF/X-3 and PDF/X-4 files are
 always tagged, whatever `profiles` says). In PDF/X-3 and PDF/X-4 files, CMYK colors whose profile is the profile of a

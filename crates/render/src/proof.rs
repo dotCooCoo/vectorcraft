@@ -831,6 +831,13 @@ pub fn view() -> ProofView {
 }
 
 pub fn set_view(v: ProofView) {
+    let proof = proof_from_view(v.clone());
+    let target = proof.as_ref().and_then(|p| match &p.target {
+        ProofTarget::Rgb(name) => Some((name.as_str(), cms::ProfileKind::Rgb)),
+        ProofTarget::Cmyk(name) => Some((name.as_str(), cms::ProfileKind::Cmyk)),
+        _ => None,
+    });
+    cms::installed::track_proof_target(target);
     *VIEW.write().unwrap_or_else(|e| e.into_inner()) = Some(v);
 }
 
