@@ -313,8 +313,9 @@ impl<'a> Separator<'a> {
             self.node(plate, Arc::make_mut(n));
             keep_colorized_pixels(n, &d.images, &mut colorized, &masks.taken);
         }
-        // A colorized image's pixels say where its color prints, on every plate: they are kept
-        // under their own key, and only the color is separated.
+        // A colorized image's pixels say where its color prints, on every plate, and a mask's say
+        // where its object shows: they are kept under their own key, and only the color is
+        // separated.
         let mut kept = BTreeMap::new();
         for (source, key) in colorized {
             if let Some(blob) = d.images.get(&source) {
@@ -363,6 +364,7 @@ impl<'a> Separator<'a> {
 /// ([`Document::shown_image`]). An image whose pixels it shows in `images` don't take its colorize
 /// paint ([`ImageBlob::takes_colorize`]) loses the paint instead, and is separated as the image it
 /// shows.
+/// Those in an opacity mask's art ([`keep_mask_pixels`]) are kept too.
 fn keep_colorized_pixels(n: &mut Arc<Node>, images: &BTreeMap<String, ImageBlob>, keys: &mut BTreeMap<String, String>, taken: &BTreeSet<String>) {
     if !is_colorized_image(n) && n.children().is_none_or(|ch| ch.is_empty()) {
         return;
@@ -950,3 +952,4 @@ mod mask_tests {
         }
     }
 }
+
