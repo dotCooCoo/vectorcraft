@@ -14,6 +14,7 @@ use super::{
     Affine, CommandSpec, Result, Session, always, appearance_owner, bad, bool_or, check_numbers, check_switches, cmd, color_value, has_doc,
     leaf_targets, ok, owns_members_appearance, paint_targets, str_param, switch_or,
 };
+use crate::inspect::text_strokes;
 use crate::{DocState, EngineError};
 
 /// The Live Paint Bucket's tool id. While it is active, a fill or stroke color chosen for no
@@ -636,7 +637,7 @@ impl SelectionPaints {
             painted(appearance_owner(doc, n), true, true, &mut nodes);
             for n in nodes {
                 let widths: Vec<f64> = match &n.kind {
-                    NodeKind::Text(t) => t.runs.iter().map(|r| r.style.stroke_layer().width).collect(),
+                    NodeKind::Text(t) => text_strokes(t).map(|s| s.width).collect(),
                     _ => n.appearance.stroke().map(|s| s.width).into_iter().collect(),
                 };
                 #[cfg(test)]

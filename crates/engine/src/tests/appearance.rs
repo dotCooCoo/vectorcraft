@@ -96,6 +96,32 @@ fn stroke_mixed_follows_the_active_stroke_row() {
 }
 
 #[test]
+fn scaled_character_strokes_match_document_stroke_weights() {
+    let mut s = session();
+    let t = NodeId(run(&mut s, "text.create", json!({"x": 200, "y": 100, "text": "Type"}))["id"].as_u64().unwrap());
+    run(&mut s, "select.set", json!({"ids": [t.0]}));
+    run(&mut s, "stroke.set", json!({"weight": 2}));
+    run(&mut s, "object.scale", json!({"sx": 200, "sy": 200, "strokes": true}));
+    let weight = crate::inspect::node_stroke(&node(&s, t)).unwrap().width;
+    assert!(weight > 2.0, "the transform scales the character stroke in document space");
+    let a = rect(&mut s, 50.0);
+    run(&mut s, "stroke.set", json!({"weight": weight}));
+    run(&mut s, "select.none", json!({}));
+    s.paint.stroke_width = 0.5;
+    run(&mut s, "select.add", json!({"ids": [a.0]}));
+    assert_eq!(s.paint.stroke_width, weight);
+    s.paint.stroke_width = 0.5;
+    run(&mut s, "select.add", json!({"ids": [t.0]}));
+    assert_eq!(s.paint.stroke_width, weight, "matching selected weights load the weight for new art");
+    assert!(!s.active().unwrap().stroke_mixed().weight);
+    assert!(!s.stroke_mixed().weight, "the top stroke matches the scaled character stroke");
+    run(&mut s, "appearance.setActiveItem", json!({"index": 1}));
+    assert!(!s.stroke_mixed().weight, "the active stroke row matches the scaled character stroke");
+    run(&mut s, "appearance.setActiveItem", json!({"index": null}));
+    assert!(!s.stroke_mixed().weight);
+}
+
+#[test]
 fn edit_gradient_on_the_lower_fill() {
     let mut s = session();
     let id = rect(&mut s, 100.0);

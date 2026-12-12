@@ -14,7 +14,7 @@ use super::appearance::{ItemTarget, edit_items, item_target, targets_contents};
 use super::paint::{live_paint_parts_skipped, painted};
 use super::{CommandSpec, Result, Session, always, appearance_owner, bad, bool_or, cmd, has_doc, index_opt, ok, str_param};
 use crate::DocState;
-use crate::inspect::{ALIGNS, CAPS, JOINS, StrokeMixed, node_stroke, scale_layer};
+use crate::inspect::{ALIGNS, CAPS, JOINS, StrokeMixed, node_stroke, scale_layer, text_strokes};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -592,7 +592,7 @@ impl Session {
             if row.is_none()
                 && let NodeKind::Text(t) = &n.kind
             {
-                strokes.extend(t.runs.iter().map(|r| r.style.stroke_layer()));
+                strokes.extend(text_strokes(t));
             } else {
                 strokes.extend(n.appearance.stroke_at(row).cloned());
             }
@@ -675,7 +675,7 @@ impl DocState {
             match &n.kind {
                 NodeKind::Text(t) => {
                     // The characters' stroke aligns to the glyph outlines, which are closed.
-                    strokes.extend(t.runs.iter().map(|r| r.style.stroke_layer()));
+                    strokes.extend(text_strokes(t));
                 }
                 _ => {
                     can_align &= encloses(n);
