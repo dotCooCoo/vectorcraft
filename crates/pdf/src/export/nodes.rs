@@ -399,6 +399,15 @@ impl Exporter<'_> {
             Some(None) if !n.is_container() => return,
             _ => {}
         }
+        // Expansion carries each lossy piece's original inks through enclosing geometry.
+        // Report only after the normal visibility, layer and page-culling checks above.
+        if n.extras().mesh_ink_sources.as_ref().is_some_and(|sources| {
+            sources.iter().any(|(_, name)| {
+                name.as_deref().is_some_and(|name| name == vectorcraft_color::swatch::REGISTRATION || self.doc.swatch(name).is_some_and(|w| w.spot))
+            })
+        }) {
+            self.warn("expanded gradient meshes that mix a spot color with other colors are exported without the spot ink there");
+        }
         self.warn_raster(&n.appearance.effects, || format!("{} objects", n.kind_label().to_lowercase()));
         let container = n.is_container() && !matches!(n.kind, NodeKind::Compound { .. });
         // Whether this container's children knock each other out (a knockout group is written as a group).
@@ -532,8 +541,9 @@ impl Exporter<'_> {
             | NodeKind::PlacedDocument(_)
             | NodeKind::Intertwine { .. }
             | NodeKind::Image(_) => {
-                self.warn_mesh_ink_loss(n, force);
-                let g = expanded.unwrap_or_else(|| vectorcraft_effects::expand_live_deep(Some(self.doc), n));
+                let g = expanded.unwrap_or_else(|| {
+                    vectorcraft_doc::symbol_overrides::with_source_inks(|| vectorcraft_effects::expand_live_deep(Some(self.doc), n))
+                });
                 // The pieces draw the image as it is shown, under its color mask's key.
                 let piece = match (&n.kind, &alpha) {
                     (NodeKind::Image(im), Some(img)) => Some((self.doc.shown_image(n, im).key.clone(), img.clone())),
@@ -553,50 +563,6 @@ impl Exporter<'_> {
         self.knockout = enclosing;
         for _ in 0..pushes {
             s.pop();
-        }
-    }
-
-    /// Inspect meshes in exported subtrees before deep expansion removes their point links.
-    /// Forced export includes a hidden root. Blend steps use their interpolated visibility.
-    fn warn_mesh_ink_loss(&mut self, n: &Node, force: bool) {
-        if !force && !n.visible {
-            return;
-        }
-        if let NodeKind::Layer { template, printable, .. } = n.kind
-            && (template || !(printable || self.non_printing))
-        {
-            return;
-        }
-        if let NodeKind::Blend { children, spec } = &n.kind {
-            // Interpolation can make hidden keys and their members visible. Inspect those
-            // steps while they still hold meshes, before deep expansion tessellates them.
-            for child in vectorcraft_doc::blend::blend_expand(children, spec) {
-                self.warn_mesh_ink_loss(&child, false);
-            }
-        } else {
-            for child in n.children().into_iter().flatten() {
-                self.warn_mesh_ink_loss(child, false);
-            }
-        }
-        if let NodeKind::Mesh(m) = &n.kind
-            && m.is_valid()
-        {
-            let prints_spot = |i: usize| {
-                let p = &m.points[i];
-                p.tint > 0.0
-                    && p.swatch
-                        .as_deref()
-                        .is_some_and(|name| name == vectorcraft_color::swatch::REGISTRATION || self.doc.swatch(name).is_some_and(|w| w.spot))
-            };
-            let loses_spot = (0..m.rows as usize).any(|r| {
-                (0..m.cols as usize).any(|c| {
-                    [m.idx(r, c), m.idx(r, c + 1), m.idx(r + 1, c), m.idx(r + 1, c + 1)].into_iter().any(prints_spot)
-                        && matches!(m.paint_at(r, c, 0.5, 0.5).0, Paint::Solid { swatch: None, .. })
-                })
-            });
-            if loses_spot {
-                self.warn("expanded gradient meshes that mix a spot color with other colors are exported without the spot ink there");
-            }
         }
     }
 

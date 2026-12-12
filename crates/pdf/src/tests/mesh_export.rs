@@ -452,3 +452,68 @@ fn nested_mesh_expansion_warns_only_when_it_loses_ink() {
         assert_eq!(kinds(&import(&report.bytes).unwrap()).1 > 0, draws && (root_visible || symbol), "exported paths match visibility");
     }
 }
+
+/// Off-page lossy pieces do not hide the spot ink retained by the exported pieces.
+#[test]
+fn mesh_ink_loss_warnings_follow_exported_pieces() {
+    use craft_geom::Affine;
+    use std::sync::Arc;
+    use vectorcraft_doc::live::{EnvelopeKind, EnvelopeOptions};
+
+    for nested in [0, 1, 2] {
+        for (offset, mixed, warns) in [(0.0, true, false), (-19.5, true, true), (-40.0, true, true), (-40.0, false, false), (500.0, true, false)] {
+            let mut d = Document::new(200.0, 200.0);
+            let gold = Color::cmyk(0.0, 0.2, 0.8, 0.1);
+            d.swatches.push(Swatch { name: "Gold".into(), paint: Paint::solid(gold), global: true, spot: true });
+            let source_offset = if nested == 2 { 500.0 } else { offset };
+            let mut mesh = GradientMesh::for_path(
+                &shapes::rectangle(Rect::new(20.0 + source_offset, 20.0, 420.0 + source_offset, 180.0)),
+                1,
+                2,
+                gold,
+                MeshAppearance::Flat,
+                0.0,
+            )
+            .unwrap();
+            for r in 0..=1 {
+                for c in 0..=2 {
+                    let i = mesh.idx(r, c);
+                    mesh.points[i].opacity = 0.5;
+                    let paint = if mixed && c == 2 { Paint::solid(Color::cmyk(1.0, 0.0, 0.0, 0.0)) } else { d.tint_paint("Gold", 1.0).unwrap() };
+                    mesh.points[i].set_paint(&paint);
+                }
+            }
+            let id = d.alloc_id();
+            let mut node = Node::new(id, NodeKind::Mesh(mesh));
+            if nested != 0 {
+                node = Node::new(
+                    d.alloc_id(),
+                    NodeKind::Envelope {
+                        content: vec![Arc::new(node)],
+                        kind: Box::new(if nested == 1 {
+                            EnvelopeKind::Warp { style: "arc".into(), bend: 0.0, h: 0.0, v: 0.0, horizontal: true, version: 0 }
+                        } else {
+                            EnvelopeKind::TopObject { path: shapes::rectangle(Rect::new(20.0 + offset, 20.0, 420.0 + offset, 180.0)), corners: None }
+                        }),
+                        fidelity: 50.0,
+                        editing: false,
+                        options: EnvelopeOptions::default(),
+                        frame: Box::new(Affine::IDENTITY),
+                    },
+                );
+            }
+            d.insert(Some(d.layers[0].id), 0, node).unwrap();
+            let report = export_with_report(&d, &PdfOptions::uncompressed()).unwrap();
+            assert_eq!(
+                report.warnings.iter().any(|w| w.contains("exported without the spot ink there")),
+                warns,
+                "nested {nested}, offset {offset}, mixed {mixed}: {:?}",
+                report.warnings
+            );
+            if offset == 0.0 {
+                let text = String::from_utf8_lossy(&report.bytes);
+                assert!(text.contains("/Gold"), "the included pieces retain their spot plate");
+            }
+        }
+    }
+}

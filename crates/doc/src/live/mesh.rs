@@ -71,6 +71,8 @@ pub struct MeshQuad {
 /// holds them) and opacity.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshPiece {
+    /// Source patch (row, column), before tessellation or joining.
+    pub patch: (usize, usize),
     pub pts: Vec<Point>,
     pub paint: Paint,
     pub opacity: f32,
@@ -1480,7 +1482,7 @@ impl GradientMesh {
                 out.extend(patch.iter().enumerate().map(|(k, q)| {
                     let (i, j) = ((k % n) as f64 + 0.5, (k / n) as f64 + 0.5);
                     let (paint, opacity) = self.paint_at(r, c, i / n as f64, j / n as f64);
-                    MeshPiece { pts: q.pts.to_vec(), paint, opacity }
+                    MeshPiece { patch: (r, c), pts: q.pts.to_vec(), paint, opacity }
                 }));
                 continue;
             }
@@ -1510,7 +1512,7 @@ impl GradientMesh {
                     let Some(pts) = ring.map(|(i, j)| at(i, j)).collect::<Option<Vec<Point>>>() else { continue };
                     let half = side as f64 / 2.0;
                     let (paint, opacity) = self.paint_at(r, c, (i0 as f64 + half) / n as f64, (j0 as f64 + half) / n as f64);
-                    out.push(MeshPiece { pts, paint, opacity });
+                    out.push(MeshPiece { patch: (r, c), pts, paint, opacity });
                 }
             }
         }

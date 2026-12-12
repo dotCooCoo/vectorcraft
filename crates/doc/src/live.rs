@@ -1370,6 +1370,42 @@ mod tests {
         assert!(m.pieces(8).is_empty(), "invalid meshes produce no pieces");
     }
 
+    /// Ink-loss provenance belongs to each patch, follows geometry, and is never saved.
+    #[test]
+    fn mesh_piece_ink_sources_follow_their_patch_only_during_export() {
+        let ink = Color::cmyk(0.0, 0.5, 1.0, 0.0);
+        let square = shapes::rectangle(Rect::new(0.0, 0.0, 300.0, 100.0));
+        let mut m = GradientMesh::for_path(&square, 1, 3, Color::cmyk(1.0, 0.0, 0.0, 0.0), MeshAppearance::Flat, 0.0).unwrap();
+        for r in 0..=1 {
+            let i = m.idx(r, 3);
+            m.points[i].set_paint(&Paint::Solid { color: ink, swatch: Some("Ink".into()), tint: 1.0 });
+        }
+        let plain = mesh_quad_nodes(&m, 8);
+        assert!(!plain.is_empty());
+        assert!(plain.iter().all(|n| n.extras().mesh_ink_sources.is_none()));
+        let tracked = crate::symbol_overrides::with_source_inks(|| mesh_quad_nodes(&m, 8));
+        let uses_ink = |n: &Node| n.extras().mesh_ink_sources.as_ref().is_some_and(|s| s.iter().any(|(_, name)| name.as_deref() == Some("Ink")));
+        assert!(tracked.iter().any(uses_ink));
+        let process: Vec<_> = tracked.iter().filter(|n| n.geometric_bounds().unwrap().x1 <= 200.0).collect();
+        assert!(!process.is_empty());
+        assert!(process.iter().all(|n| n.extras().mesh_ink_sources.is_none()), "unlinked patches have no other patch's ink");
+        let mut piece = tracked.iter().find(|n| uses_ink(n)).unwrap().clone();
+        piece.transform(Affine::translate((50.0, 0.0)), false);
+        assert!(uses_ink(&piece), "geometry keeps the diagnostic source");
+        let saved = serde_json::to_value(&piece).unwrap();
+        assert!(saved.get("mesh_ink_sources").is_none(), "diagnostic sources are not written");
+        let back: Node = serde_json::from_value(saved).unwrap();
+        assert!(!uses_ink(&back), "saved art has no export diagnostics");
+        for p in &mut m.points {
+            p.tint = 0.0;
+        }
+        let zero = crate::symbol_overrides::with_source_inks(|| mesh_quad_nodes(&m, 8));
+        assert!(!zero.is_empty());
+        assert!(zero.iter().all(|n| n.extras().mesh_ink_sources.is_none()), "zero tint loses no ink");
+        m.points.pop();
+        assert!(crate::symbol_overrides::with_source_inks(|| mesh_quad_nodes(&m, 8)).is_empty(), "malformed meshes have no sources");
+    }
+
     /// Alt-clicking a point of a mesh from a file with fewer points than its rows and columns need
     /// deletes nothing (it indexed past the points, a panic).
     #[test]
