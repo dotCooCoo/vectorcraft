@@ -1039,10 +1039,9 @@ fn mark_sides(options: &PathOptionsSettings, look: &MarkLook) -> [f32; 2] {
     [anchor, handle_end_side(options.handles, anchor, look.anchor, look.large)]
 }
 
-/// The halo's diameter or side: the mark's outer painted edge plus the ring on each side.
-/// A circle's stroke is centered; a square's stroke stays inside its bounds.
+/// The halo extends from the mark's outer edge: square strokes are inside, circle strokes outside.
 fn halo_side(side: f32, circle: bool, look: &MarkLook) -> f32 {
-    side + if circle { look.thin } else { 0.0 } + 2.0 * look.halo_width
+    side + if circle { 2.0 * look.thin } else { 0.0 } + 2.0 * look.halo_width
 }
 
 /// The side of a direction handle's end beside anchors `anchor` wide, so that Selection & Anchor Display › Size sizes

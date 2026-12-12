@@ -1020,14 +1020,16 @@ fn squares_and_dots_in(app: &VectorcraftApp, look: &MarkLook, rect: Rect) -> (Ve
         })
         .collect();
     for edge in &square_edges {
-        assert!(shapes.iter().any(
-            |s| matches!(s, Shape::Rect(r) if r.fill == look.halo && r.stroke == Stroke::NONE && r.rect != *edge && r.rect.contains_rect(*edge))
-        ));
+        assert!(
+            shapes
+                .iter()
+                .any(|s| matches!(s, Shape::Rect(r) if r.fill == look.halo && r.stroke == Stroke::NONE && r.rect == edge.expand(look.halo_width)))
+        );
     }
     for (center, radius) in &dot_edges {
         assert!(
             shapes.iter().any(
-                |s| matches!(s, Shape::Circle(c) if c.fill == look.halo && c.stroke == Stroke::NONE && c.center == *center && c.radius > *radius)
+                |s| matches!(s, Shape::Circle(c) if c.fill == look.halo && c.stroke == Stroke::NONE && c.center == *center && (c.radius - radius - look.thin - look.halo_width).abs() < 1e-5)
             )
         );
     }
@@ -1340,7 +1342,7 @@ fn canvas_shapes(app: &mut VectorcraftApp, ctx: &egui::Context, overlay: bool) -
 /// mesh, as `Draw::kept_mesh` tessellates it: the context's options, no font atlas discs and no clip. A run ends where
 /// its mesh reaches the vertex count of the overlay's mesh at the same place; anything else is left as it was. Also
 /// returns how many runs of more than one shape became a mesh.
-fn kept_like(overlay: &[egui::Shape], marks: Vec<egui::Shape>, ctx: &egui::Context, square_halos: &[(Rect, Rect)]) -> (Vec<egui::Shape>, usize) {
+fn kept_like(overlay: &[egui::Shape], marks: Vec<egui::Shape>, ctx: &egui::Context) -> (Vec<egui::Shape>, usize) {
     let options = ctx.tessellation_options(|options| *options);
     let mut marks = marks.into_iter().peekable();
     let mut out = Vec::new();
@@ -1360,26 +1362,8 @@ fn kept_like(overlay: &[egui::Shape], marks: Vec<egui::Shape>, ctx: &egui::Conte
         let mut mesh = egui::Mesh::default();
         let mut run = Vec::new();
         while mesh.vertices.len() < kept.vertices.len()
-            && let Some(mut next) = marks.next()
+            && let Some(next) = marks.next()
         {
-            // The pinned overlay still adds the square's inside stroke to its halo size. First check our ring's
-            // requested width (the default look uses the thin stroke for it), then compare the rest of the mesh
-            // with that known difference accounted for. Circle halos already agree.
-            if let Shape::Rect(halo) = &mut next
-                && halo.stroke == Stroke::NONE
-                && let Some(Shape::Rect(mark)) = marks.peek()
-                && mark.stroke.width > 0.0
-                && halo.rect.contains_rect(mark.rect)
-            {
-                let expected = mark.rect.expand(mark.stroke.width);
-                assert!(
-                    (halo.rect.min - expected.min).length() < 1e-4 && (halo.rect.max - expected.max).length() < 1e-4,
-                    "the square halo has the requested width before comparison with the older overlay"
-                );
-                // Rebuild from the original center, rather than expanding an already rounded rectangle: at a
-                // pixel boundary that extra f32 rounding can move one edge by a pixel after tessellation.
-                halo.rect = square_halos.iter().find(|(corrected, _)| *corrected == halo.rect).expect("the halo uses its anchor's bounds").1;
-            }
             run.push(next.clone());
             tessellator.tessellate_shape(next, &mut mesh);
         }
@@ -1403,10 +1387,9 @@ fn canvas_app() -> (VectorcraftApp, NodeId) {
     (app, curve)
 }
 
-// The anchor marks paint the shapes `BezierOverlay` paints for the same marks: under the Selection tool, Direct
-// Selection with a partial selection, a selected segment and the Curvature tool, with handles shown for one anchor or
-// for every selected anchor, and the Path Options color and thickness on paths without a color. The overlay's
-// oversized square halos are accounted for only after checking the corrected ring width in `kept_like`.
+// Apart from halos measured from each mark's outer edge, anchor marks paint the shapes `BezierOverlay` paints:
+// under Selection, Direct Selection with a partial selection, a selected segment and Curvature, with handles shown
+// for one or every selected anchor, and the Path Options color and thickness on paths without a color.
 #[test]
 fn the_anchor_marks_paint_what_the_bezier_overlay_paints() {
     let (mut app, curve) = scene();
@@ -1416,27 +1399,48 @@ fn the_anchor_marks_paint_what_the_bezier_overlay_paints() {
         if let Some(marks) = app.canvas.selection_marks.as_mut() {
             change(&mut marks.anchors);
         }
-        let square_halos = {
-            let marks = app.canvas.selection_marks.as_ref().unwrap();
-            let key = marks.mesh.borrow().as_ref().unwrap().key;
-            let mut halos = Vec::new();
-            for set in mark_sets(&marks.anchors) {
-                if set.shown == AnchorsShown::Curvature {
-                    continue;
-                }
-                let [side, _] = mark_sides(set.options, &key.look);
-                let corrected = side + 2.0 * key.look.halo_width;
-                let older = side + key.look.thin + 2.0 * key.look.halo_width;
-                for knot in set.paths.iter().flat_map(|path| &path.subpaths).flat_map(|sub| &sub.knots) {
-                    let at = key.view.to_screen(knot.anchor);
-                    halos.push((Rect::from_center_size(at, egui::Vec2::splat(corrected)), Rect::from_center_size(at, egui::Vec2::splat(older))));
-                }
-            }
-            halos
-        };
         let overlay = canvas_shapes(app, &ctx, true);
+        // The pinned overlay sizes halos as if strokes were centered. Check the corrected outer-edge extents,
+        // then express only those halos in its old dimensions for the exact comparison of the remaining geometry.
+        let mut raw = canvas_shapes(app, &ctx, false);
+        let marks = app.canvas.selection_marks.as_ref().unwrap();
+        let key = marks.mesh.borrow().as_ref().unwrap().key;
+        let look = key.look;
+        // A Rect's computed center can round differently for different sides. Rebuild each reference halo from
+        // the original screen point, before rectangle construction and pixel rounding, as the overlay does.
+        let mut square_halos = Vec::new();
+        for set in mark_sets(&marks.anchors) {
+            let side = mark_sides(set.options, &look)[0];
+            for knot in set.paths.iter().flat_map(|path| &path.subpaths).flat_map(|sub| &sub.knots) {
+                let at = key.view.to_screen(knot.anchor);
+                let square = |side| Rect::from_center_size(at, egui::Vec2::splat(side));
+                square_halos.push((square(side), square(side + 2.0 * look.halo_width), square(side + look.thin + 2.0 * look.halo_width)));
+            }
+        }
+        let mut halos = 0;
+        for i in 0..raw.len().saturating_sub(1) {
+            let (before, after) = raw.split_at_mut(i + 1);
+            match (&mut before[i], &after[0]) {
+                (Shape::Rect(halo), Shape::Rect(mark)) if halo.fill == look.halo && halo.stroke == Stroke::NONE && mark.stroke.width > 0.0 => {
+                    if let Some((_, correct, legacy)) = square_halos.iter().find(|(square, _, _)| *square == mark.rect) {
+                        assert_eq!(halo.rect, *correct, "{case}: a halo outside an inside square stroke");
+                        halo.rect = *legacy;
+                        halos += 1;
+                    }
+                }
+                (Shape::Circle(halo), Shape::Circle(mark))
+                    if halo.fill == look.halo && halo.stroke == Stroke::NONE && mark.stroke.width > 0.0 && halo.center == mark.center =>
+                {
+                    assert!((halo.radius - mark.radius - mark.stroke.width - look.halo_width).abs() < 1e-5, "{case}: a halo outside a circle stroke");
+                    halo.radius = (2.0 * mark.radius + look.thin + 2.0 * look.halo_width) / 2.0;
+                    halos += 1;
+                }
+                _ => {}
+            }
+        }
+        assert!(halos > 0, "{case}: compared corrected halos");
         // The overlay paints its anchors and handles as one kept mesh, the marks paint them one shape at a time.
-        let (marks, runs) = kept_like(&overlay, canvas_shapes(app, &ctx, false), &ctx, &square_halos);
+        let (marks, runs) = kept_like(&overlay, raw, &ctx);
         assert!(runs > 0, "{case}: the overlay painted the marks as a kept mesh ({} shapes)", overlay.len());
         let mut remaining = marks;
         for shape in &overlay {
@@ -2038,6 +2042,11 @@ fn a_whole_pixel_move_keeps_the_mesh_only_when_the_halo_squares_move_by_whole_pi
     let by = Vec2::new(1.0, 0.0);
     let options = PathOptionsSettings::default();
     let mut halo = kept_at_one_pixel_per_point();
+    assert!(
+        !halo.translate(by, [Point::new(252.0 - f64::from(2.0_f32.powi(-16)), 10.0)], &options),
+        "a point whose halo square rounds two pixels on"
+    );
+    halo = kept_at_one_pixel_per_point();
     halo.key.look.halo_width = 1.5;
     assert!(!halo.translate(by, [Point::new(255.499_99, 10.0)], &options), "a point whose halo square rounds two pixels on");
     assert_eq!(halo.moved, [0.0; 2], "the refused move leaves the mesh where it was");
@@ -2099,6 +2108,12 @@ fn a_whole_pixel_move_keeps_the_mesh_only_when_every_square_edge_rounds_by_those
     let mut six = kept_at_one_pixel_per_point();
     six.key.look.anchor = 6.0;
     assert!(six.translate(by, [Point::new(center, 10.0)], &options), "a square whose width changes by its rounding");
+    // The 8 pt halo around a 6 pt square can cross a rounding boundary the mark does not.
+    let mut six = kept_at_one_pixel_per_point();
+    six.key.look.anchor = 6.0;
+    let over = 251.5 - f64::from(2.0_f32.powi(-16));
+    assert!(!six.translate(by, [Point::new(over, 10.0)], &options), "a halo square whose edge does not round one pixel on");
+    assert_eq!(six.moved, [0.0; 2], "the refused move leaves the mesh where it was");
     // With a 1.5 pt ring on each side, their halo squares are 9 pt across: the 6 pt square plus the ring. An anchor at
     // x = 3.0000002 (the `f32` just over 3) moves to 4 in `f32`; the 6 pt squares' edges round one pixel on, but the halo
     // square's left edge goes from -1.4999998 to -0.5, which round to -1 and -1.
