@@ -570,17 +570,17 @@ pub(crate) fn subject_roots(s: &Session) -> Result<Vec<NodeId>> {
     }
 }
 
-/// Objects whose own appearance stack a command edits: `ids`/`id` (layers too; an id inside
-/// another given one is dropped), else the [`subject_roots`]; with `target: "contents"` the painted
-/// objects inside the groups and layers among them ([`leaf_targets`]), without the hidden source paths
-/// of Live Paint groups.
+/// Returns the objects whose own appearance stacks a command edits, using `ids`/`id` (including layers)
+/// or the [`subject_roots`], and dropping an id inside another given one.
+/// With `target: "contents"`, plain groups and layers expand without promotion to their appearance
+/// owners ([`super::contents_targets`]), excluding the hidden source paths of Live Paint groups.
 pub(crate) fn appearance_targets(s: &Session, p: &Value) -> Result<Vec<NodeId>> {
     let roots = appearance_roots(s, p)?;
     if !targets_contents(p)? {
         return Ok(roots);
     }
     let (_, _, hidden) = super::paint::live_paint_split(&s.doc()?.doc, &roots);
-    let mut ids = leaf_targets(s, &roots)?;
+    let mut ids = super::contents_targets(s, &roots)?;
     ids.retain(|id| !hidden.contains(id));
     Ok(ids)
 }
@@ -602,7 +602,7 @@ pub(crate) fn contents_skipped(s: &Session, p: &Value, fill: bool) -> Result<Has
     if !targets_contents(p)? {
         return Ok(HashSet::new());
     }
-    Ok(super::paint::live_paint_parts_skipped(&s.doc()?.doc, &appearance_roots(s, p)?, fill))
+    Ok(super::paint::live_paint_contents_skipped(&s.doc()?.doc, &appearance_roots(s, p)?, fill))
 }
 
 /// The faces and the edges of the Live Paint groups whose contents `p` targets (`target: "contents"`). A command that

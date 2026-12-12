@@ -665,8 +665,12 @@ impl DocState {
             let selected: Vec<&Node> = self.selection.objects.iter().filter_map(|id| self.doc.node(*id)).collect();
             // The faces and edges of the selected Live Paint groups: selected as well, they count with their group's.
             let covered = self.selection_live_paint_covered(&self.selection.objects);
+            let mut seen = std::collections::HashSet::new();
             for n in selected.into_iter().filter(|n| !covered.contains(&n.id)) {
-                read(appearance_owner(&self.doc, n), &mut nodes);
+                let owner = appearance_owner(&self.doc, n);
+                if seen.insert(owner.id) {
+                    read(owner, &mut nodes);
+                }
             }
         }
         let mut strokes = vec![];
@@ -702,8 +706,16 @@ fn compare_strokes(strokes: &[StrokeLayer], can_align: bool) -> StrokeMixed {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Counts nodes visited by stroke alignment checks on this thread.
+    pub(crate) static ENCLOSURE_NODES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Does `n` enclose an area a stroke can be aligned inside or outside of (no open path)?
 fn encloses(n: &Node) -> bool {
+    #[cfg(test)]
+    ENCLOSURE_NODES_READ.with(|c| c.set(c.get() + 1));
     match &n.kind {
         NodeKind::Path { path, .. } => path.is_closed(),
         NodeKind::Compound { children, .. } => children.iter().all(|c| encloses(c)),

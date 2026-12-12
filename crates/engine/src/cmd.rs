@@ -841,11 +841,22 @@ pub(crate) fn appearance_owner<'a>(d: &'a Document, n: &'a Node) -> &'a Node {
 /// and compound paths and compound shapes own their members' appearance, so a member stands for
 /// its compound path or compound shape ([`appearance_owner`]), which is listed once.
 pub(crate) fn leaf_targets(s: &Session, ids: &[NodeId]) -> Result<Vec<NodeId>> {
+    leaf_targets_with_contents(s, ids, false)
+}
+
+/// Returns whole appearance targets, expanding plain groups and layers without promoting them.
+/// Other objects stand for their [`appearance_owner`].
+pub(crate) fn contents_targets(s: &Session, ids: &[NodeId]) -> Result<Vec<NodeId>> {
+    leaf_targets_with_contents(s, ids, true)
+}
+
+fn leaf_targets_with_contents(s: &Session, ids: &[NodeId], contents: bool) -> Result<Vec<NodeId>> {
     let d = &s.doc()?.doc;
     let mut out = vec![];
     for id in ids {
         // A ruler guide has no appearance to paint, given or in a layer.
-        let Some(n) = d.node(*id).filter(|n| !n.is_ruler_guide()).map(|n| appearance_owner(d, n)) else { continue };
+        let Some(n) = d.node(*id).filter(|n| !n.is_ruler_guide()) else { continue };
+        let n = if contents && stands_for_contents(n) { n } else { appearance_owner(d, n) };
         if stands_for_contents(n) {
             n.walk(&mut |c| {
                 if (!c.is_container() && !c.is_ruler_guide()) || owns_members_appearance(c) {
@@ -927,6 +938,8 @@ pub(crate) use paint::SelectionPaints;
 pub(crate) use paint::live_paint_covered;
 #[cfg(test)]
 pub(crate) use paint::{PAINTS_READ, WEIGHTS_READ};
+#[cfg(test)]
+pub(crate) use stroke::ENCLOSURE_NODES_READ;
 
 /// A date param in Unix seconds that defaults to the clock: `None` when absent (now, see
 /// [`clock_date`]), `Some(None)` for null (no date), else `Some(Some(seconds))`.

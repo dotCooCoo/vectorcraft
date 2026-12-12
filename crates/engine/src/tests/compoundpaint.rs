@@ -309,6 +309,56 @@ fn nested_objects_in_a_compound_shape_take_and_show_its_paint() {
     }
 }
 
+/// Clearing a group's contents preserves the enclosing compound shape's appearance and transparency.
+#[test]
+fn clearing_group_contents_in_a_compound_shape_leaves_the_shape_alone() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({"width": 200, "height": 100}));
+    let (a, b, c) = (rect(&mut s, 0.0), rect(&mut s, 10.0), rect(&mut s, 100.0));
+    run(&mut s, "select.set", json!({"ids": [a.0, b.0]}));
+    let group = NodeId(run(&mut s, "object.group", json!({}))["id"].as_u64().unwrap());
+    run(&mut s, "appearance.addStroke", json!({"ids": [group.0]}));
+    run(&mut s, "select.set", json!({"ids": [group.0, c.0]}));
+    let shape = NodeId(run(&mut s, "object.compoundShape.make", json!({}))["id"].as_u64().unwrap());
+    run(&mut s, "paint.setFill", json!({"color": "#ff0000", "ids": [shape.0]}));
+    run(&mut s, "object.setProps", json!({"ids": [shape.0], "opacity": 50, "blend": "multiply"}));
+    give_unused_paint(&mut s, a, "#00ff00", 2.0);
+    give_unused_paint(&mut s, b, "#ffff00", 9.0);
+    let appearances = |s: &Session| [shape, group, c].map(|id| s.doc().unwrap().doc.node(id).unwrap().appearance.clone());
+    let before = appearances(&s);
+    let before_transparency = transparency(&s, shape);
+
+    run(&mut s, "appearance.clear", json!({"ids": [group.0], "target": "contents"}));
+
+    for id in [a, b] {
+        assert_eq!(paint(&s, id, true), None, "the member's fill is cleared");
+        assert_eq!(paint(&s, id, false), None, "the member's stroke is cleared");
+    }
+    assert_eq!(appearances(&s), before, "the shape, group and sibling keep their appearances");
+    assert_eq!(transparency(&s, shape), before_transparency);
+}
+
+/// Selecting every member reads a compound's stroke alignment geometry only once.
+#[test]
+fn stroke_mixed_reads_compound_geometry_once_for_all_selected_members() {
+    for count in [8, 32] {
+        let mut s = Session::new();
+        run(&mut s, "file.new", json!({"width": 200, "height": 100}));
+        let members: Vec<_> = (0..count).map(|i| rect(&mut s, f64::from(i))).collect();
+        run(&mut s, "select.set", json!({"ids": members.iter().map(|id| id.0).collect::<Vec<_>>()}));
+        run(&mut s, "object.compoundPath.make", json!({}));
+        let mut reads = vec![];
+        for ids in [&members[..1], &members[..]] {
+            run(&mut s, "select.set", json!({"ids": ids.iter().map(|id| id.0).collect::<Vec<_>>()}));
+            crate::cmd::ENCLOSURE_NODES_READ.with(|c| c.set(0));
+            assert!(s.active().unwrap().stroke_mixed().can_align);
+            reads.push(crate::cmd::ENCLOSURE_NODES_READ.with(std::cell::Cell::get));
+        }
+        assert!(reads[0] >= members.len(), "the alignment check visits the compound's members");
+        assert_eq!(reads[1], reads[0], "selecting all {count} members does no extra geometry work");
+    }
+}
+
 /// A face and its Live Paint group in a compound shape take and show the compound shape's fill.
 #[test]
 fn a_live_paint_face_and_group_in_a_compound_shape_take_and_show_its_fill() {
@@ -328,6 +378,17 @@ fn a_live_paint_face_and_group_in_a_compound_shape_take_and_show_its_fill() {
         assert_eq!(s.proxy_paints().0.color().unwrap().to_hex(), color);
         assert_eq!(own(&s), before, "the group and face keep their own appearances");
     }
+    // The face selected first shows the compound shape's fill, though its group is selected too.
+    let loose = rect(&mut s, 150.0);
+    run(&mut s, "paint.setFill", json!({"color": "#00ff00", "ids": [loose.0]}));
+    run(&mut s, "select.set", json!({"ids": [face.0, loose.0, live.0]}));
+    assert_eq!(s.proxy_paints().0.color().unwrap().to_hex(), "#0000ff");
+    // An edit of the Live Paint group's contents stays in it and leaves its hidden source path alone.
+    let source = s.doc().unwrap().doc.node(a).unwrap().appearance.clone();
+    run(&mut s, "appearance.clear", json!({"ids": [live.0], "target": "contents"}));
+    assert_eq!(paint(&s, face, true), None);
+    assert_eq!(paint(&s, shape, true), solid("#0000ff"));
+    assert_eq!(s.doc().unwrap().doc.node(a).unwrap().appearance, source);
 }
 
 /// The opacity, blend mode, Isolate Blending, Knockout Group and Knockout Shape of `id`.

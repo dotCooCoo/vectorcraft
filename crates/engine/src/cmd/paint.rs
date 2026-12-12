@@ -1428,10 +1428,11 @@ pub(crate) fn with_defaults_only(mut q: Value, only: bool) -> Value {
 /// Returns the Live Paint groups given or selected whole in `roots` or inside them, with the ids of
 /// their faces and edges, found where [`leaf_targets`] finds the objects a paint command changes.
 /// Roots map through [`appearance_owner`], so a Live Paint group in a compound path or compound shape
-/// is left out. A given or selected object other than a group or layer (a blend, say) is painted as
-/// one object, and a Live Paint group among another one's hidden sources is left out too, as is the
-/// art of graph designs drawn in graph series.
-fn live_paint_groups(d: &Document, roots: &[NodeId]) -> Vec<(NodeId, Vec<NodeId>, Vec<NodeId>)> {
+/// is left out; with `contents`, for an edit of the contents of the roots themselves
+/// ([`super::contents_targets`]), they do not. A given or selected object other than a group or layer
+/// (a blend, say) is painted as one object, and a Live Paint group among another one's hidden sources
+/// is left out too, as is the art of graph designs drawn in graph series.
+fn live_paint_groups(d: &Document, roots: &[NodeId], contents: bool) -> Vec<(NodeId, Vec<NodeId>, Vec<NodeId>)> {
     fn find<'a>(n: &'a Node, top: bool, out: &mut Vec<&'a Node>) {
         let group = matches!(n.kind, NodeKind::Group { .. } | NodeKind::Layer { .. });
         if is_live_paint(n) {
@@ -1440,10 +1441,9 @@ fn live_paint_groups(d: &Document, roots: &[NodeId]) -> Vec<(NodeId, Vec<NodeId>
             n.children().into_iter().flatten().for_each(|c| find(c, false, out));
         }
     }
-    let roots: Vec<&Node> = roots.iter().filter_map(|r| d.node(*r)).map(|n| appearance_owner(d, n)).collect();
     let mut found = vec![];
-    for n in &roots {
-        find(n, true, &mut found);
+    for n in roots.iter().filter_map(|r| d.node(*r)) {
+        find(if contents { n } else { appearance_owner(d, n) }, true, &mut found);
     }
     let mut seen = std::collections::HashSet::new();
     found.retain(|g| seen.insert(g.id));
@@ -1469,9 +1469,19 @@ fn inside_live_paint(d: &Document, groups: &[(NodeId, Vec<NodeId>, Vec<NodeId>)]
 /// stroke given to the whole group leaves as they are: a fill paints the group's faces only, and a
 /// stroke its edges only. Their edges (faces) and hidden source paths are left out.
 pub(crate) fn live_paint_parts_skipped(d: &Document, roots: &[NodeId], fill: bool) -> std::collections::HashSet<NodeId> {
-    let groups = live_paint_groups(d, roots);
-    let mut out = inside_live_paint(d, &groups);
-    for (_, faces, edges) in &groups {
+    parts_skipped_in(d, &live_paint_groups(d, roots, false), fill)
+}
+
+/// [`live_paint_parts_skipped`] of an edit of the contents of `roots` themselves.
+pub(crate) fn live_paint_contents_skipped(d: &Document, roots: &[NodeId], fill: bool) -> std::collections::HashSet<NodeId> {
+    parts_skipped_in(d, &live_paint_groups(d, roots, true), fill)
+}
+
+/// The objects inside Live Paint groups `groups` that a fill (`fill`) or stroke given to them leaves
+/// as they are.
+fn parts_skipped_in(d: &Document, groups: &[(NodeId, Vec<NodeId>, Vec<NodeId>)], fill: bool) -> std::collections::HashSet<NodeId> {
+    let mut out = inside_live_paint(d, groups);
+    for (_, faces, edges) in groups {
         for id in if fill { faces } else { edges } {
             out.remove(id);
         }
@@ -1483,9 +1493,9 @@ pub(crate) fn live_paint_parts_skipped(d: &Document, roots: &[NodeId], fill: boo
 pub(crate) type LivePaintParts = (std::collections::HashSet<NodeId>, std::collections::HashSet<NodeId>, std::collections::HashSet<NodeId>);
 
 /// The faces, the edges and the hidden source paths of the Live Paint groups in `roots` (or inside them),
-/// found as [`live_paint_parts_skipped`] finds them.
+/// found as [`live_paint_contents_skipped`] finds them.
 pub(crate) fn live_paint_split(d: &Document, roots: &[NodeId]) -> LivePaintParts {
-    let groups = live_paint_groups(d, roots);
+    let groups = live_paint_groups(d, roots, true);
     let mut hidden = inside_live_paint(d, &groups);
     let (mut faces, mut edges) = (std::collections::HashSet::new(), std::collections::HashSet::new());
     for (_, f, e) in &groups {
@@ -1498,14 +1508,13 @@ pub(crate) fn live_paint_split(d: &Document, roots: &[NodeId]) -> LivePaintParts
 
 /// The faces and edges in `selected` whose Live Paint group is selected too, itself or inside another selected
 /// object: they count with their group, wherever they are in `selected`. The groups are looked for only when an
-/// object in `selected` is inside a Live Paint group.
+/// object in `selected` is inside a Live Paint group. In a compound they all stand for the compound
+/// ([`appearance_owner`]), so none counts with its group.
 pub(crate) fn live_paint_covered(d: &Document, selected: &[NodeId]) -> std::collections::HashSet<NodeId> {
     if !selected.iter().any(|id| in_live_paint(d, *id)) {
         return std::collections::HashSet::new();
     }
-    let (mut parts, edges, _) = live_paint_split(d, selected);
-    parts.extend(edges);
-    parts
+    live_paint_groups(d, selected, false).into_iter().flat_map(|(_, faces, edges)| faces.into_iter().chain(edges)).collect()
 }
 
 /// Is `id` inside a Live Paint group (one of the groups around it is one)?
@@ -1861,7 +1870,7 @@ fn swap(s: &mut Session, p: &Value) -> Result<Value> {
     let targets = paint_targets(s, p)?;
     let given = !targets.is_empty();
     // A whole Live Paint group: its faces take the stroke its edges share and its edges the fill its faces share.
-    let groups = live_paint_groups(&s.doc()?.doc, &super::targets(s, p)?);
+    let groups = live_paint_groups(&s.doc()?.doc, &super::targets(s, p)?, false);
     let inside = inside_live_paint(&s.doc()?.doc, &groups);
     let ids = super::appearance::drop_design_art(&s.doc()?.doc, targets.into_iter().filter(|id| !inside.contains(id)).collect());
     // Only design art was given or selected: nothing changes, the defaults included.
@@ -1937,7 +1946,7 @@ fn default_paint(s: &mut Session, p: &Value) -> Result<Value> {
     let targets = paint_targets(s, p)?;
     let given = !targets.is_empty();
     // A whole Live Paint group: its faces lose their fill and its edges take a black 0.5 pt stroke.
-    let groups = live_paint_groups(&s.doc()?.doc, &super::targets(s, p)?);
+    let groups = live_paint_groups(&s.doc()?.doc, &super::targets(s, p)?, false);
     let inside = inside_live_paint(&s.doc()?.doc, &groups);
     let ids = super::appearance::drop_design_art(&s.doc()?.doc, targets.into_iter().filter(|id| !inside.contains(id)).collect());
     // Only design art was given or selected: nothing changes, the defaults included.
