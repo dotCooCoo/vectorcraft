@@ -3254,11 +3254,8 @@ fn sliders(ui: &mut Ui, feed: &Feed, d: &mut Fields, rows: &mut [Value], row: Op
                     let n = line * 2 + k;
                     let value = f64::from(comps.get(n).copied().unwrap_or(0.0));
                     let rule = if mode == ColorPanelMode::CmykSliders { ink_steps(ui, lo..=hi) } else { whole_steps(lo..=hi) };
-                    let Some(out) = ChannelRow::new(name, Bind::given(value), rule)
-                        .short(name)
-                        .unit(unit)
-                        .track(track(mode, &comps, n, lo, hi))
-                        .show(ui)
+                    let Some(out) =
+                        ChannelRow::new(name, Bind::given(value), rule).short(name).unit(unit).track(track(mode, &comps, n, lo, hi)).show(ui)
                     else {
                         continue;
                     };
