@@ -186,13 +186,28 @@ fn coverage_ui(
     studio: &mut Studio,
     doc: &vectorcraft_doc::Document,
     ui_language: crate::i18n::Lang,
-) -> (Option<usize>, Option<char>) {
+) -> (Option<usize>, Option<Vec<char>>) {
     let tr = |message: &'static str| crate::i18n::tr(ui_language, message);
     let mut jump = None;
     let mut add = None;
     ui.collapsing(tr("Glyph coverage"), |ui| {
         let label = ui.label(tr("Characters to check"));
         let coverage_input = ui.text_edit_singleline(&mut studio.coverage).labelled_by(label.id);
+        ui.menu_button(tr("Use a character set"), |ui| {
+            for (label, first, last, letters_only) in [
+                ("Basic Latin letters", 'A', 'z', true),
+                ("Latin-1 Supplement letters", 'ª', 'ÿ', true),
+                ("Modern Greek letters", 'Ά', 'ώ', true),
+                ("Cyrillic block letters", 'Ѐ', 'ӿ', true),
+                ("Digits", '0', '9', false),
+            ] {
+                if ui.button(tr(label)).clicked() {
+                    studio.coverage = (first..=last).filter(|ch| !letters_only || ch.is_alphabetic()).collect();
+                    studio.missing_page = 0;
+                    ui.close();
+                }
+            }
+        });
         let glyphs = match glyph_artboards(doc, &studio.sequence) {
             Ok(glyphs) => glyphs,
             Err(error) => {
@@ -213,9 +228,15 @@ fn coverage_ui(
             }
         }
         if !missing.is_empty() {
-            let can_add = studio.sequence.is_empty();
-            if !can_add {
-                ui.label(tr("Add artboards from coverage when glyphs are mapped by artboard name."));
+            let saved_sequence = studio.saved.as_ref().and_then(|settings| settings.get("sequence")).and_then(serde_json::Value::as_str);
+            let can_add = studio.sequence.is_empty() && saved_sequence.is_none_or(str::is_empty);
+            if saved_sequence.is_some_and(|sequence| !sequence.is_empty()) {
+                ui.label(tr("Clear Characters and save settings before adding missing artboards by name."));
+            } else if !can_add {
+                ui.label(tr("Clear Characters before adding missing artboards by name."));
+            }
+            if ui.add_enabled(can_add, egui::Button::new(tr("Add all missing artboards"))).clicked() {
+                add = Some(missing.clone());
             }
             ui.push_id("missing-glyphs", |ui| {
                 let page = glyph_page(ui, missing.len(), &mut studio.missing_page, ui_language);
@@ -227,7 +248,7 @@ fn coverage_ui(
                             .on_hover_text(tr("Add glyph artboard"))
                             .clicked()
                         {
-                            add = Some(ch);
+                            add = Some(vec![ch]);
                             coverage_input.request_focus();
                         }
                     }
@@ -516,52 +537,18 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
     if add.is_some() || jump.is_some() {
         s.error.clear();
     }
-    if let Some(ch) = add {
-        let name = format!("U+{:04X}", u32::from(ch));
-        let right = app.session.active().and_then(|state| state.doc.artboards.iter().map(|board| board.rect.x1).reduce(f64::max));
-        let mut params = serde_json::json!({"name": name});
-        if let Some(right) = right {
-            params["x"] = (right + 20.).into();
-        }
-        if let Some(state) = app.session.active()
-            && !state.doc.artboards.is_empty()
-        {
-            let index = glyph_artboards(&state.doc, "").ok().and_then(|mapped| mapped.first().map(|&(_, index)| index)).unwrap_or(0);
-            let bounds = state.doc.artboards[index].rect;
-            params["width"] = bounds.width().into();
-            params["height"] = bounds.height().into();
-            params["y"] = bounds.y0.into();
-            if right.is_some_and(|x| x + 20. + bounds.width() > vectorcraft_doc::MAX_COORD) {
-                use vectorcraft_doc::{ARTBOARD_GAP, ArtboardSide, MAX_COORD};
-                let (width, height) = (bounds.width(), bounds.height());
-                let fits = |rect: craft_geom::Rect| {
-                    [rect.x0, rect.y0, rect.x1, rect.y1].into_iter().all(|edge| edge.abs() <= MAX_COORD)
-                        && state.doc.artboards.iter().all(|board| board.rect.intersect(rect).area() <= 0.)
-                };
-                let room = state.doc.artboards.iter().find_map(|board| {
-                    let r = board.rect;
-                    ArtboardSide::ALL.into_iter().find_map(|side| {
-                        let (x, y) = match side {
-                            ArtboardSide::Bottom => (r.x0, r.y1 + ARTBOARD_GAP),
-                            ArtboardSide::Left => (r.x0 - width - ARTBOARD_GAP, r.y0),
-                            ArtboardSide::Top => (r.x0, r.y0 - height - ARTBOARD_GAP),
-                            ArtboardSide::Right => (r.x1 + ARTBOARD_GAP, r.y0),
-                        };
-                        let rect = craft_geom::Rect::new(x, y, x + width, y + height);
-                        fits(rect).then_some(rect)
-                    })
-                });
-                if let Some(rect) = room {
-                    params["x"] = rect.x0.into();
-                    params["y"] = rect.y0.into();
-                }
-            }
-        }
-        match app.run("artboard.new", params) {
+    if let Some(missing) = add {
+        let characters: String = missing.into_iter().collect();
+        let batch = app
+            .run("document.planMissingFontArtboards", serde_json::json!({"characters": characters}))
+            .and_then(|plan| if plan["batch"].is_null() { Ok(serde_json::Value::Null) } else { app.run("command.batch", plan["batch"].clone()) });
+        match batch {
             Ok(value) => {
-                jump = value["index"].as_u64().and_then(|i| usize::try_from(i).ok());
+                jump = value["results"][0]["index"].as_u64().and_then(|i| usize::try_from(i).ok());
             }
-            Err(error) => s.error = error,
+            Err(error) => {
+                s.error = error.strip_prefix("invalid parameters for `document.planMissingFontArtboards`: ").unwrap_or(&error).to_owned();
+            }
         }
     }
     if let Some(index) = jump {
@@ -589,6 +576,7 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use craft_geom::{Rect, Shape, shapes};
     use vectorcraft_doc::{Appearance, Document, Node};
     use vectorcraft_engine::font_export::collect;

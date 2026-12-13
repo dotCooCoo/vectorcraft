@@ -110,6 +110,202 @@ pub fn glyph_coverage(mapped: &[(char, usize)], sample: &str) -> Coverage {
     coverage
 }
 
+fn missing_artboard_batch(doc: &vectorcraft_doc::Document, missing: &[char]) -> Result<serde_json::Value, String> {
+    use vectorcraft_doc::{ARTBOARD_GAP, MAX_COORD};
+    if !(1..=1000).contains(&missing.len()) {
+        return Err("Add 1 to 1,000 missing glyphs at a time.".into());
+    }
+    let template = glyph_artboards(doc, "")?.first().map_or(0, |&(_, index)| index);
+    let rect = doc.artboards.get(template).ok_or("The drawing has no artboard.")?.rect;
+    let mut occupied = occupied_font_bounds(doc);
+    let mut extent = occupied.iter().fold(rect, |extent, &board| extent.union(board));
+    let (width, height) = (rect.width(), rect.height());
+    if !rect.is_finite() || !crate::cmd::newdoc::side_in_range(width) || !crate::cmd::newdoc::side_in_range(height) {
+        return Err("Resize the glyph artboard before adding missing glyphs.".into());
+    }
+    let max_columns = missing.len().min(((2. * MAX_COORD + ARTBOARD_GAP) / (width + ARTBOARD_GAP)).floor().max(1.) as usize);
+    let wide_layouts = (17..=max_columns).filter(|&columns| missing.len().div_ceil(columns) < missing.len().div_ceil(columns - 1));
+    let mut budget = 1_000_000;
+    let grid = (1..=max_columns.min(16)).rev().chain(wide_layouts).find_map(|columns| {
+        find_glyph_board_origin(&occupied, extent, (width, height), (columns, missing.len()), &mut budget).map(|origin| (columns, origin))
+    });
+    let mut positions = Vec::with_capacity(missing.len());
+    if let Some((columns, (x, y))) = grid {
+        positions.extend(
+            (0..missing.len())
+                .map(|index| (x + (index % columns) as f64 * (width + ARTBOARD_GAP), y + (index / columns) as f64 * (height + ARTBOARD_GAP))),
+        );
+    } else {
+        for _ in missing {
+            let (x, y) = find_glyph_board_origin(&occupied, extent, (width, height), (1, 1), &mut budget).ok_or(if budget == 0 {
+                "Move nearby artwork or add fewer missing glyphs at a time."
+            } else {
+                "The drawing has no room for all missing glyph artboards."
+            })?;
+            let rect = craft_geom::Rect::new(x, y, x + width, y + height);
+            extent = extent.union(rect);
+            occupied.push(rect);
+            positions.push((x, y));
+        }
+    }
+    let commands: Vec<_> = missing
+        .iter()
+        .zip(positions)
+        .map(|(&ch, (x, y))| {
+            serde_json::json!({
+                "command": "artboard.new",
+                "params": {
+                    "name": format!("U+{:04X}", u32::from(ch)),
+                    "x": x,
+                    "y": y,
+                    "width": width,
+                    "height": height,
+                }
+            })
+        })
+        .collect();
+    Ok(serde_json::json!({"label": "Add Missing Glyph Artboards", "commands": commands}))
+}
+
+fn occupied_font_bounds(doc: &Document) -> Vec<craft_geom::Rect> {
+    let mut occupied: Vec<_> = doc.artboards.iter().map(|board| board.rect).collect();
+    let symbols = doc.symbol_boxes();
+    let mut stack: Vec<_> = doc.layers.iter().filter(|node| node.visible).collect();
+    while let Some(node) = stack.pop() {
+        if node.opacity <= 0. || node.is_guide() {
+            continue;
+        }
+        let container = matches!(&node.kind, vectorcraft_doc::NodeKind::Group { .. } | vectorcraft_doc::NodeKind::Layer { .. });
+        let own_appearance = node.clips() || node.appearance.has_drawn_stroke() || node.appearance.effects.iter().any(|effect| effect.visible);
+        if container && !own_appearance {
+            stack.extend(node.drawn_children());
+        } else {
+            let visual = node.visual_bounds_with(&symbols);
+            let painted = vectorcraft_render::painted_bounds_with(&symbols, node);
+            let Some(visual) = [visual, painted].into_iter().flatten().reduce(|first, second| first.union(second)) else { continue };
+            if !doc.artboards.iter().any(|board| {
+                let rect = board.rect;
+                visual.x0 >= rect.x0 && visual.x1 <= rect.x1 && visual.y0 >= rect.y0 && visual.y1 <= rect.y1
+            }) {
+                occupied.push(visual.inflate(0.5, 0.5));
+            }
+        }
+    }
+    occupied
+}
+
+fn find_glyph_board_origin(
+    occupied: &[craft_geom::Rect],
+    extent: craft_geom::Rect,
+    (width, height): (f64, f64),
+    (columns, count): (usize, usize),
+    budget: &mut usize,
+) -> Option<(f64, f64)> {
+    use vectorcraft_doc::{ARTBOARD_GAP, MAX_COORD};
+    if columns == 0 || count == 0 || !crate::cmd::newdoc::side_in_range(width) || !crate::cmd::newdoc::side_in_range(height) {
+        return None;
+    }
+    let grid_width = (width + ARTBOARD_GAP) * columns.min(count) as f64 - ARTBOARD_GAP;
+    let grid_height = (height + ARTBOARD_GAP) * count.div_ceil(columns) as f64 - ARTBOARD_GAP;
+    if grid_width > 2. * MAX_COORD || grid_height > 2. * MAX_COORD {
+        return None;
+    }
+    let x = extent.x0.clamp(-MAX_COORD, MAX_COORD - grid_width);
+    let y = extent.y0.clamp(-MAX_COORD, MAX_COORD - grid_height);
+    let fits = |(x, y): (f64, f64), budget: &mut usize| {
+        use craft_geom::Rect;
+        let grid = Rect::new(x, y, x + grid_width, y + grid_height);
+        x >= -MAX_COORD
+            && y >= -MAX_COORD
+            && x + grid_width <= MAX_COORD
+            && y + grid_height <= MAX_COORD
+            && (extent.intersect(grid).area() == 0.
+                || occupied.iter().all(|board| {
+                    if *budget == 0 {
+                        return false;
+                    }
+                    *budget -= 1;
+                    board.intersect(grid).area() == 0.
+                        || (0..count).all(|index| {
+                            if *budget == 0 {
+                                return false;
+                            }
+                            *budget -= 1;
+                            let x = x + (index % columns) as f64 * (width + ARTBOARD_GAP);
+                            let y = y + (index / columns) as f64 * (height + ARTBOARD_GAP);
+                            board.intersect(Rect::new(x, y, x + width, y + height)).area() == 0.
+                        })
+                }))
+    };
+    let beside = |gap| {
+        occupied.iter().flat_map(move |&rect| {
+            let x = rect.x0.clamp(-MAX_COORD, MAX_COORD - grid_width);
+            let y = rect.y0.clamp(-MAX_COORD, MAX_COORD - grid_height);
+            [(x, rect.y1 + gap), (x, rect.y0 - gap - grid_height), (rect.x1 + gap, y), (rect.x0 - gap - grid_width, y)]
+        })
+    };
+    let center = extent.center();
+    let x_edges: Vec<_> = occupied.iter().flat_map(|rect| [rect.x1, rect.x0 - grid_width]).collect();
+    let cross_edges = occupied.iter().flat_map(|rect| [rect.y1, rect.y0 - grid_height]).flat_map(|y| x_edges.iter().map(move |&x| (x, y)));
+    let right = (extent.x1 + ARTBOARD_GAP, y);
+    let below = (x, extent.y1 + ARTBOARD_GAP);
+    let (first, second) = if count == 1 { (right, below) } else { (below, right) };
+    let candidates = [
+        first,
+        (x, extent.y0 - ARTBOARD_GAP - grid_height),
+        second,
+        (extent.x0 - ARTBOARD_GAP - grid_width, y),
+        (center.x - grid_width / 2., center.y - grid_height / 2.),
+        (-MAX_COORD, -MAX_COORD),
+        (-MAX_COORD, MAX_COORD - grid_height),
+        (MAX_COORD - grid_width, -MAX_COORD),
+        (MAX_COORD - grid_width, MAX_COORD - grid_height),
+    ]
+    .into_iter()
+    .chain(beside(ARTBOARD_GAP))
+    .chain(beside(0.))
+    .chain(cross_edges.take(4096));
+    for candidate in candidates {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        if fits(candidate, budget) {
+            let (x, y) = candidate;
+            let reaches = (0..count).all(|index| {
+                let x = x + (index % columns) as f64 * (width + ARTBOARD_GAP);
+                let y = y + (index / columns) as f64 * (height + ARTBOARD_GAP);
+                x + width > x && y + height > y && x + width <= MAX_COORD && y + height <= MAX_COORD
+            });
+            if reaches {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn plan_missing_artboards(session: &mut crate::Session, p: &Value) -> crate::Result<Value> {
+    const CMD: &str = "document.planMissingFontArtboards";
+    let params = p.as_object().ok_or_else(|| bad(CMD, "Specify characters to check."))?;
+    if params.keys().any(|key| key != "characters") {
+        return Err(bad(CMD, "Unknown font artboard option."));
+    }
+    let characters = p.get("characters").and_then(Value::as_str).ok_or_else(|| bad(CMD, "Specify characters to check."))?;
+    let doc = &session.doc()?.doc;
+    if let Some(sequence) = doc.unknown.get(KEY).and_then(|settings| settings.get("sequence")) {
+        let sequence = sequence.as_str().ok_or_else(|| bad(CMD, "sequence must be text."))?;
+        if !sequence.is_empty() {
+            return Err(bad(CMD, "Use artboard names for glyph mapping before adding missing artboards."));
+        }
+    }
+    let glyphs = glyph_artboards(doc, "").map_err(|error| bad(CMD, error))?;
+    let coverage = glyph_coverage(&glyphs, characters);
+    let batch =
+        if coverage.missing.is_empty() { Value::Null } else { missing_artboard_batch(doc, &coverage.missing).map_err(|error| bad(CMD, error))? };
+    Ok(json!({"batch": batch, "missing": coverage.missing, "unsupported": coverage.unsupported}))
+}
+
 pub(crate) fn coverage(session: &mut crate::Session, p: &Value) -> crate::Result<Value> {
     const CMD: &str = "document.fontCoverage";
     let options = p.as_object().ok_or_else(|| bad(CMD, "Specify font coverage options."))?;
@@ -597,6 +793,56 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_glyph_artboards_add_in_one_undo_step() -> Result<(), String> {
+        let mut doc = vectorcraft_doc::Document::new(300., 500.);
+        doc.artboards[0].name = "A".into();
+        let mapped = glyph_artboards(&doc, "")?;
+        let missing = glyph_coverage(&mapped, "ABCBC").missing;
+        assert_eq!(missing, ['B', 'C']);
+        let mut session = crate::Session::new();
+        session.add_document(doc, None);
+        let plan = session.execute("document.planMissingFontArtboards", &json!({"characters": "ABCBC"})).map_err(|error| error.to_string())?;
+        assert_eq!(plan["missing"], json!(["B", "C"]));
+        let value = session.execute("command.batch", &plan["batch"]).map_err(|error| error.to_string())?;
+        assert_eq!(value["results"][0]["index"], 1);
+        let boards = &session.active().ok_or("Missing drawing.")?.doc.artboards;
+        assert_eq!(boards.iter().map(|board| board.name.as_str()).collect::<Vec<_>>(), ["A", "U+0042", "U+0043"]);
+        assert!(boards[1].rect.y0 > boards[0].rect.y1);
+        assert!(boards[2].rect.x0 > boards[1].rect.x1);
+        session.execute("edit.undo", &serde_json::json!({})).map_err(|error| error.to_string())?;
+        assert_eq!(session.active().ok_or("Missing drawing.")?.doc.artboards.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_glyph_artboards_fit_in_the_gap_between_canvas_corners() -> Result<(), String> {
+        use vectorcraft_doc::MAX_COORD;
+        let mut doc = vectorcraft_doc::Document::new(300., 500.);
+        doc.artboards[0].name = "A".into();
+        doc.artboards[0].rect = Rect::new(-MAX_COORD, -MAX_COORD, -MAX_COORD + 300., -MAX_COORD + 500.);
+        let mut opposite = doc.artboards[0].clone();
+        opposite.name = "B".into();
+        opposite.rect = Rect::new(MAX_COORD - 300., MAX_COORD - 500., MAX_COORD, MAX_COORD);
+        doc.artboards.push(opposite);
+        let params = missing_artboard_batch(&doc, &['C', 'D'])?;
+        assert!(params["commands"][0]["params"]["x"].as_f64().is_some_and(|x| x.abs() < 1000.));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_glyph_artboards_can_use_more_columns_to_fit_tall_boards() -> Result<(), String> {
+        let mut doc = vectorcraft_doc::Document::new(3_000., 3_000_000.);
+        doc.artboards[0].name = "A".into();
+        let missing: Vec<_> = ('Α'..='ω').filter(|ch| ch.is_alphabetic()).take(40).collect();
+        let params = missing_artboard_batch(&doc, &missing)?;
+        let commands = params["commands"].as_array().ok_or("Missing commands.")?;
+        assert_eq!(commands.len(), 40);
+        assert_eq!(commands[0]["params"]["y"], commands[19]["params"]["y"]);
+        assert_ne!(commands[0]["params"]["y"], commands[20]["params"]["y"]);
+        Ok(())
+    }
 
     #[test]
     fn proof_sheet_keeps_each_sample_on_its_own_row() -> Result<(), String> {

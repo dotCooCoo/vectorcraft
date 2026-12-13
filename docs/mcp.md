@@ -149,14 +149,22 @@ filled area after rounding to font units.
    The editor adds a space with a 300-unit advance.
 
 Open **Glyph coverage** to search by character or Unicode code point and
-go to its artboard. Enter a set of required characters or leave the field
-empty to check the sample text. When glyphs are mapped by artboard name,
-select a missing character to add and open its artboard. Coverage checks
-artboard mappings, including blank glyphs.
+go to its artboard. Enter required characters, choose a character set, or
+leave the field empty to check the sample text. When glyphs are mapped by
+artboard name, select a missing character to add and open its artboard.
+**Add all missing artboards** adds the missing artboards in one undo step
+and opens the first one. Narrow the coverage input if more than 1,000
+artboards are missing. Coverage checks artboard mappings, including blank
+glyphs.
 
 `document.fontCoverage` accepts `characters` and an optional `sequence`.
 It returns mapped glyphs with their artboard indices and lists missing
 and unsupported characters separately.
+`document.planMissingFontArtboards` accepts `characters` and returns
+`missing`, `unsupported`, and `batch` when glyphs use artboard names.
+Pass the returned `batch` to `command.batch` once on the same drawing to
+add the artboards in one undo step. Regenerate the batch after any artboard
+or glyph-mapping change. A null `batch` means there are no missing glyphs.
 
 Open **Edit kerning pairs** to adjust a pair from the sample or from the
 existing kerning list. Use **Apply kerning to groups** to set an adjustment

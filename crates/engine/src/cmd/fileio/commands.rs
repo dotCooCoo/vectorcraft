@@ -5,6 +5,15 @@ use super::{CommandSpec, action_batch, always, batch, cmd, export, has_doc, has_
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
+            query "document.planMissingFontArtboards",
+            "Plan Missing Glyph Artboards",
+            [],
+            None,
+            "{characters: string} returns {batch, missing, unsupported}. The batch places up to 1,000 missing glyph artboards when glyphs are mapped by artboard name. Pass batch to command.batch to add them in one undo step. When no glyphs are missing, batch is null.",
+            has_doc,
+            crate::font_export::plan_missing_artboards
+        ),
+        cmd!(
             query "document.groupKerning",
             "Group Kerning",
             [],
