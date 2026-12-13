@@ -176,7 +176,7 @@ pub(crate) fn audit_command(session: &mut crate::Session, p: &Value) -> crate::R
     }
     let doc = &session.doc()?.doc;
     let saved = doc.unknown.get(KEY);
-    let option = |key| p.get(key).or_else(|| saved.and_then(|saved| saved.get(key)));
+    let option = |key| p.get(key).or_else(|| saved.and_then(|saved| saved.get(key)).filter(|value| key != "baseline" || !value.is_null()));
     let sequence = option("sequence")
         .map(|value| value.as_str().ok_or_else(|| bad(CMD, "The character sequence must be text.")))
         .transpose()?
@@ -713,15 +713,15 @@ fn collect_with_diagnostics(
             report(ch, format!("Close all paths on this artboard.\n{ch}"))?;
             continue;
         }
-        if auditing {
-            if pd.subpaths.iter().any(|contour| {
+        if auditing
+            && pd.subpaths.iter().any(|contour| {
                 let mut path = BezPath::new();
                 contour.to_bezpath_into(&mut path);
                 let bounds = path.bounding_box();
                 bounds.width() <= 0. || bounds.height() <= 0.
-            }) {
-                report(ch, "The outline has zero width or height.".into())?;
-            }
+            })
+        {
+            report(ch, "The outline has zero width or height.".into())?;
         }
         shapes.entry(ch).or_default().push((pd, rule));
     }
@@ -758,7 +758,7 @@ fn collect_with_diagnostics(
             if !outline.is_empty()
                 && let Err(error) = crate::font_design::outline(outline)
             {
-                report(ch, error)?;
+                report(ch, format!("TrueType could not encode this outline.\n{error}"))?;
             }
         }
     }

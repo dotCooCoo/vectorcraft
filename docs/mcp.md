@@ -166,6 +166,7 @@ artboard. Use `document.auditFontOutlines` with optional `sequence`,
 The command returns issues with each character and its artboard index.
 An invalid weight-master rule appears separately in `weightError`.
 Correct that rule to check the master contours.
+The audit labels errors from TrueType contour conversion.
 
 Open **Edit kerning pairs** to adjust a pair from the sample or from the
 existing kerning list. Use **Apply kerning to groups** to set an adjustment
