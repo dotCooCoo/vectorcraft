@@ -49,6 +49,12 @@ pub(crate) struct Studio {
     #[serde(skip)]
     coverage_filter: String,
     #[serde(skip)]
+    assign_characters: String,
+    #[serde(skip)]
+    assign_use_names: bool,
+    #[serde(skip)]
+    assigned_artboards: Option<(u64, usize)>,
+    #[serde(skip)]
     coverage_page: usize,
     #[serde(skip)]
     missing_page: usize,
@@ -83,6 +89,7 @@ impl Studio {
             other => other.to_string(),
         })?;
         self.saved = session.active().and_then(|state| state.doc.unknown.get(KEY)).cloned();
+        self.assign_use_names = false;
         Ok(())
     }
 
@@ -368,7 +375,21 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
     }
     let saved = st.doc.unknown.get(KEY);
     if s.uid != Some(st.uid) || saved != s.saved.as_ref() {
-        s = saved.cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_else(|| Studio { margin: 50, ..Default::default() });
+        let before = s.saved.as_ref().and_then(serde_json::Value::as_object);
+        let after = saved.and_then(serde_json::Value::as_object);
+        let only_sequence = s.uid == Some(st.uid)
+            && before.zip(after).is_some_and(|(before, after)| {
+                before.iter().filter(|(key, _)| key.as_str() != "sequence").eq(after.iter().filter(|(key, _)| key.as_str() != "sequence"))
+            });
+        if only_sequence {
+            let previous = before.and_then(|settings| settings.get("sequence")).and_then(serde_json::Value::as_str).unwrap_or("");
+            if s.sequence == previous {
+                s.sequence = after.and_then(|settings| settings.get("sequence")).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+            }
+            s.assign_use_names = false;
+        } else {
+            s = saved.cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_else(|| Studio { margin: 50, ..Default::default() });
+        }
         s.uid = Some(st.uid);
         s.saved = saved.cloned();
     }
@@ -384,6 +405,8 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
     let mut action = None;
     let mut jump = None;
     let mut add = None;
+    let mut assign = false;
+    let picked = crate::panels::artboards::tool_selection(app, st.doc.artboards.len());
     let active_board = app.view().and_then(|view| st.doc.artboards.get(view.artboard));
     if active_board.map(|board| board.id) != s.opened_glyph {
         s.opened_glyph = None;
@@ -398,6 +421,28 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
                 changed |= ui.text_edit_singleline(field).labelled_by(label.id).changed();
             });
         }
+        ui.collapsing(tr("Assign glyph artboards"), |ui| {
+            ui.label(tr("Select artboards with the Artboard tool. Enter one character per artboard in document order."));
+            let label = ui.label(tr("Characters to assign"));
+            ui.text_edit_singleline(&mut s.assign_characters).labelled_by(label.id);
+            let saved_sequence = saved.and_then(|settings| settings.get("sequence")).and_then(serde_json::Value::as_str).unwrap_or("");
+            if !saved_sequence.is_empty() {
+                ui.checkbox(&mut s.assign_use_names, tr("Convert the saved character sequence to artboard names"));
+            }
+            let draft_sequence = !s.sequence.is_empty() && s.sequence != saved_sequence;
+            if draft_sequence {
+                ui.label(tr("Clear or save the character sequence before assigning glyphs."));
+            }
+            let matches = !picked.is_empty() && picked.len() == s.assign_characters.chars().count();
+            let names_active = !draft_sequence && (saved_sequence.is_empty() || s.assign_use_names);
+            assign = ui.add_enabled(names_active && matches, egui::Button::new(tr("Assign characters"))).clicked();
+            if let Some((revision, count)) = s.assigned_artboards
+                && revision == st.revision
+            {
+                let message = format!("{} {count}", tr("Glyph artboards renamed"));
+                Notice::new(Tone::Good, message).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+            }
+        });
         let sample_label = ui.label(tr("Sample"));
         changed |= ui.add(egui::TextEdit::multiline(&mut s.sample).desired_rows(2)).labelled_by(sample_label.id).changed();
         changed |= ui.add(egui::Slider::new(s.baseline.get_or_insert(800), 0..=1000).text(tr("Baseline from top (1,000 units)"))).changed();
@@ -515,6 +560,28 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
     });
     if add.is_some() || jump.is_some() {
         s.error.clear();
+    }
+    if assign {
+        s.error.clear();
+        s.assigned_artboards = None;
+        let params = serde_json::json!({"indices": picked, "characters": s.assign_characters, "useArtboardNames": s.assign_use_names});
+        match app.run("document.assignFontGlyphs", params) {
+            Ok(result) => {
+                s.assigned_artboards = result["renamed"].as_array().zip(app.session.active()).map(|(items, state)| (state.revision, items.len()));
+                if result["changed"] == true {
+                    s.suggestion = None;
+                }
+                if s.assign_use_names {
+                    s.sequence.clear();
+                    s.assign_use_names = false;
+                    s.saved = app.session.active().and_then(|state| state.doc.unknown.get(KEY)).cloned();
+                }
+            }
+            Err(error) => {
+                s.error = error.strip_prefix("invalid parameters for `document.assignFontGlyphs`: ").unwrap_or(&error).to_owned();
+            }
+        }
+        ctx.request_repaint();
     }
     if let Some(ch) = add {
         let name = format!("U+{:04X}", u32::from(ch));

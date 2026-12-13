@@ -346,7 +346,8 @@ impl Session {
             }
         }
         let journaled = spec.journal || (self.depth == 0 && std::mem::take(&mut self.journal_query));
-        let unchanged_settings = id == "document.setFontSettings" && r.get("changed").and_then(Value::as_bool) == Some(false);
+        let unchanged_settings =
+            matches!(id, "document.setFontSettings" | "document.assignFontGlyphs") && r.get("changed").and_then(Value::as_bool) == Some(false);
         if journaled && !unchanged_settings && self.depth == 0 && self.active().is_none_or(|d| d.interaction.is_none()) {
             let p = self.noted(params);
             self.note_shape_drawn(id, &p);

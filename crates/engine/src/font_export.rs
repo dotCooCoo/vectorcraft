@@ -61,6 +61,21 @@ pub fn group_kerning(mapped: &[(char, usize)], input: &str, left: &str, right: &
     Ok(pairs.into_iter().map(|((a, b), delta)| format!("{a}{b} {delta}")).collect::<Vec<_>>().join(", "))
 }
 
+fn artboard_character(name: &str) -> Result<Option<char>, String> {
+    let name = name.trim();
+    if let Some(code) = name.strip_prefix("U+") {
+        return u32::from_str_radix(code, 16).ok().and_then(char::from_u32).map(Some).ok_or_else(|| "Invalid Unicode artboard name.".into());
+    }
+    Ok(name.chars().next().filter(|_| name.chars().count() == 1))
+}
+
+fn require_glyph_character(character: char) -> Result<(), String> {
+    if character.is_whitespace() || character.is_control() || matches!(character, '\u{fffe}' | '\u{ffff}') {
+        return Err(format!("Use a supported character for each glyph artboard.\nU+{:04X}", u32::from(character)));
+    }
+    Ok(())
+}
+
 pub fn glyph_artboards(doc: &Document, sequence: &str) -> Result<Vec<(char, usize)>, String> {
     if !sequence.is_empty() && sequence.chars().count() != doc.artboards.len() {
         return Err("Enter one character for each artboard, in artboard order.".into());
@@ -68,24 +83,111 @@ pub fn glyph_artboards(doc: &Document, sequence: &str) -> Result<Vec<(char, usiz
     let mut chars = sequence.chars();
     let mut glyphs = std::collections::BTreeMap::new();
     for (index, board) in doc.artboards.iter().enumerate() {
-        let name = board.name.trim();
         let character = if let Some(ch) = chars.next() {
             ch
-        } else if let Some(code) = name.strip_prefix("U+") {
-            u32::from_str_radix(code, 16).ok().and_then(char::from_u32).ok_or("Invalid Unicode artboard name.")?
-        } else if name.chars().count() == 1 {
-            name.chars().next().ok_or("Missing character.")?
+        } else if let Some(ch) = artboard_character(&board.name)? {
+            ch
         } else {
             continue;
         };
-        if character.is_whitespace() || character.is_control() || matches!(character, '\u{fffe}' | '\u{ffff}') {
-            return Err(format!("Use a supported character for each glyph artboard.\nU+{:04X}", u32::from(character)));
-        }
+        require_glyph_character(character)?;
         if glyphs.insert(character, index).is_some() {
             return Err(format!("Multiple artboards map to this character.\n{character}"));
         }
     }
     Ok(glyphs.into_iter().collect())
+}
+
+pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::Result<Value> {
+    const CMD: &str = "document.assignFontGlyphs";
+    let options = p.as_object().ok_or_else(|| bad(CMD, "Specify glyph assignment options."))?;
+    if options.keys().any(|key| !matches!(key.as_str(), "indices" | "characters" | "useArtboardNames")) {
+        return Err(bad(CMD, "Unknown glyph assignment option."));
+    }
+    if session.tool_editing() {
+        return Err(bad(CMD, "Finish the current tool edit before assigning glyphs."));
+    }
+    let use_names = p
+        .get("useArtboardNames")
+        .map(|value| value.as_bool().ok_or_else(|| bad(CMD, "useArtboardNames must be a boolean.")))
+        .transpose()?
+        .unwrap_or(false);
+    let doc = &session.doc()?.doc;
+    let saved = doc.unknown.get(KEY);
+    let sequence = saved.and_then(|settings| settings.get("sequence")).and_then(Value::as_str).unwrap_or("");
+    let converting = !sequence.is_empty();
+    if converting && !use_names {
+        return Err(bad(CMD, "Choose to replace the saved character sequence with artboard names."));
+    }
+    let raw = p.get("indices").and_then(Value::as_array).ok_or_else(|| bad(CMD, "Specify the artboards to assign."))?;
+    let count = doc.artboards.len();
+    let indices = raw
+        .iter()
+        .map(|value| value.as_u64().and_then(|index| usize::try_from(index).ok()).filter(|&index| index < count))
+        .collect::<Option<std::collections::BTreeSet<_>>>()
+        .filter(|indices| !indices.is_empty() && indices.len() == raw.len())
+        .ok_or_else(|| bad(CMD, "Specify distinct artboard indices in this document."))?;
+    let characters = p.get("characters").and_then(Value::as_str).ok_or_else(|| bad(CMD, "Enter the characters to assign."))?;
+    if characters.chars().count() != indices.len() {
+        return Err(bad(CMD, "Enter one character for each selected artboard."));
+    }
+    let mut assigned: std::collections::BTreeMap<_, _> = indices.iter().copied().zip(characters.chars()).collect();
+    if converting && indices.len() != count {
+        let previous = sequence.chars().count();
+        if previous > count {
+            return Err(bad(CMD, "Assign characters to all remaining artboards after deleting an artboard from the saved sequence."));
+        }
+        if (previous..count).any(|index| !assigned.contains_key(&index)) {
+            return Err(bad(CMD, "Assign characters to every artboard beyond the saved character sequence."));
+        }
+        for (index, ch) in sequence.chars().enumerate() {
+            assigned.entry(index).or_insert(ch);
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut edits = Vec::new();
+    for (index, board) in doc.artboards.iter().enumerate() {
+        let original = artboard_character(&board.name);
+        let proposed = match assigned.get(&index) {
+            Some(&ch) => Some(ch),
+            None => original.clone().map_err(|error| bad(CMD, error))?,
+        };
+        if let Some(ch) = proposed {
+            require_glyph_character(ch).map_err(|error| bad(CMD, error))?;
+            if !seen.insert(ch) {
+                return Err(bad(CMD, format!("Multiple artboards map to this character.\n{ch}")));
+            }
+            if original.ok().flatten() != Some(ch) {
+                edits.push((index, format!("U+{:04X}", u32::from(ch))));
+            }
+        }
+    }
+    let changed = converting || !edits.is_empty();
+    let renamed: Vec<_> = edits.iter().map(|(index, _)| *index).collect();
+    let settings = saved.map(|saved| serde_json::from_value::<Settings>(saved.clone()).map_err(|error| bad(CMD, error.to_string()))).transpose()?;
+    let check_mapping = |doc: &Document| -> crate::Result<()> {
+        if let Some(settings) = &settings {
+            let (mut letters, _) = map_artboards(doc, "", settings.baseline, settings.auto_space, None).map_err(|error| bad(CMD, error))?;
+            settings.features.apply(&mut letters).map_err(|error| bad(CMD, error))?;
+            validate(&letters, &settings.family, &settings.pairs).map_err(|error| bad(CMD, error))?;
+        }
+        Ok(())
+    };
+    if changed {
+        session.edit("Assign Glyph Artboards", move |doc, _| {
+            for (index, name) in edits {
+                doc.artboards[index].name = name;
+            }
+            check_mapping(doc)?;
+            if converting && let Some(saved) = doc.unknown.get_mut(KEY) {
+                saved["sequence"] = "".into();
+            }
+            Ok(())
+        })?;
+    } else {
+        check_mapping(doc)?;
+    }
+    Ok(json!({"renamed": renamed, "changed": changed}))
 }
 
 #[derive(Default, serde::Serialize)]
@@ -597,6 +699,53 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assign_font_glyphs_checks_collisions_and_renames_in_one_step() -> crate::Result<()> {
+        let mut doc = Document::new(600., 1000.);
+        doc.artboards[0].name = "First".into();
+        for (id, name) in [(2, "A"), (3, "Third")] {
+            let mut board = doc.artboards[0].clone();
+            board.id = id;
+            board.name = name.into();
+            doc.artboards.push(board);
+        }
+        let mut session = crate::Session::new();
+        session.add_document(doc, None);
+        let cmd = "document.assignFontGlyphs";
+        for invalid in [
+            json!({"indices": [0], "characters": "A"}),
+            json!({"indices": [0, 2], "characters": "ZZ"}),
+            json!({"indices": [0, 0], "characters": "BC"}),
+            json!({"indices": [], "characters": ""}),
+            json!({"indices": [3], "characters": "B"}),
+            json!({"indices": [0], "characters": " "}),
+        ] {
+            assert!(session.execute(cmd, &invalid).is_err(), "{invalid}");
+        }
+        let args = json!({"indices": [2, 0], "characters": "B🖋"});
+        assert_eq!(session.execute(cmd, &args)?["renamed"], json!([0, 2]));
+        assert_eq!(session.doc()?.doc.artboards[0].name, "U+0042");
+        assert_eq!(session.doc()?.doc.artboards[2].name, "U+1F58B");
+        assert_eq!(session.execute(cmd, &args)?["renamed"], json!([]));
+        session.execute("edit.undo", &json!({}))?;
+        assert_eq!(session.doc()?.doc.artboards[0].name, "First");
+        assert_eq!(session.doc()?.doc.artboards[1].name, "A");
+        assert_eq!(session.doc()?.doc.artboards[2].name, "Third");
+        let settings = json!({"family": "Assignment", "sequence": "ABC", "pairs": "AB -30"});
+        session.execute("document.setFontSettings", &settings)?;
+        let result = session.execute(cmd, &json!({"indices": [0], "characters": "D", "useArtboardNames": true}));
+        assert!(result.is_err());
+        assert_eq!(session.doc()?.doc.artboards[0].name, "First");
+        assert_eq!(session.doc()?.doc.unknown[KEY]["sequence"], "ABC");
+        let result = session.execute(cmd, &json!({"indices": [2], "characters": "D", "useArtboardNames": true}))?;
+        assert_eq!(result["renamed"], json!([0, 1, 2]));
+        assert_eq!(session.doc()?.doc.unknown[KEY]["sequence"], "");
+        session.execute("edit.undo", &json!({}))?;
+        assert_eq!(session.doc()?.doc.artboards[2].name, "Third");
+        assert_eq!(session.doc()?.doc.unknown[KEY]["sequence"], "ABC");
+        Ok(())
+    }
 
     #[test]
     fn proof_sheet_keeps_each_sample_on_its_own_row() -> Result<(), String> {

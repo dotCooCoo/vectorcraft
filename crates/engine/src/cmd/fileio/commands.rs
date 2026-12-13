@@ -5,6 +5,15 @@ use super::{CommandSpec, action_batch, always, batch, cmd, export, has_doc, has_
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
+            "document.assignFontGlyphs",
+            "Assign Glyph Artboards",
+            [],
+            None,
+            "{indices: [n…], characters, useArtboardNames?: bool} maps distinct zero-based artboard indices in document order to one supported Unicode character each. Set useArtboardNames to true to convert a saved character sequence to artboard names in the same undo step. The command checks for duplicate characters and validates saved feature and kerning rules against the new mapping. It returns {renamed: [n…], changed: bool}.",
+            has_doc,
+            crate::font_export::assign_glyphs
+        ),
+        cmd!(
             query "document.groupKerning",
             "Group Kerning",
             [],
