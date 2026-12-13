@@ -9,7 +9,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audit Font Outlines",
             [],
             None,
-            "{sequence?, baseline?, autoSpace?, margin?, features?: {weightMasters?}} reports artwork and master contour issues as {issues: [{character, index, message, detail}], weightError}. An invalid weight-master rule appears in weightError. It uses saved settings for omitted options. When no values are saved, the baseline defaults to 800 units and the margin defaults to 50 units.",
+            "{sequence?, baseline?, autoSpace?, margin?, features?: {weightMasters?}} reports artwork and master contour issues as {issues: [{character, index, message, detail}], weightError}. It reports ambiguous mappings for each mapped artboard that contains the outline center. An invalid weight-master rule appears in weightError. It uses saved settings for omitted options. When no values are saved, the baseline defaults to 800 units and the margin defaults to 50 units.",
             has_doc,
             crate::font_export::audit_command
         ),

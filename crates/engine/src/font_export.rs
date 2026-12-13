@@ -1,7 +1,7 @@
 use crate::cmd::{bad, fileio};
 pub use crate::font_design::Letters;
 pub use crate::font_opentype::Features;
-use craft_geom::{Affine, BezPath, FillRule, PathData, Shape};
+use craft_geom::{Affine, BezPath, FillRule, PathData, Rect, Shape};
 use serde_json::{Value, json};
 use vectorcraft_doc::Document;
 
@@ -609,6 +609,59 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
     collect_with_diagnostics(doc, sequence, baseline, auto_space, margin, sample, None)
 }
 
+enum PendingArtboards {
+    Empty,
+    Glyph(char, Rect),
+    Group(Rect, Box<[PendingArtboards; 2]>),
+}
+
+impl PendingArtboards {
+    fn new(boards: &mut [(char, Rect)]) -> Self {
+        match boards {
+            [] => Self::Empty,
+            [(ch, rect)] => Self::Glyph(*ch, *rect),
+            _ => {
+                let bounds = boards.iter().map(|&(_, rect)| rect).reduce(|left, right| left.union(right)).unwrap_or(Rect::ZERO);
+                let center = |rect: Rect| if bounds.width() >= bounds.height() { rect.center().x } else { rect.center().y };
+                let split = boards.len() / 2;
+                boards.select_nth_unstable_by(split, |(_, a), (_, b)| center(*a).total_cmp(&center(*b)));
+                let (left, right) = boards.split_at_mut(split);
+                Self::Group(bounds, Box::new([Self::new(left), Self::new(right)]))
+            }
+        }
+    }
+
+    fn bounds(&self) -> Option<Rect> {
+        match self {
+            Self::Empty => None,
+            Self::Glyph(_, rect) | Self::Group(rect, _) => Some(*rect),
+        }
+    }
+
+    fn take_at(&mut self, center: craft_geom::Point, found: &mut Vec<char>) {
+        if self.bounds().is_none_or(|rect| !rect.contains(center)) {
+            return;
+        }
+        match self {
+            Self::Empty => (),
+            Self::Glyph(ch, _) => {
+                found.push(*ch);
+                *self = Self::Empty;
+            }
+            Self::Group(bounds, children) => {
+                for child in children.iter_mut() {
+                    child.take_at(center, found);
+                }
+                if let Some(remaining) = children.iter().filter_map(Self::bounds).reduce(|left, right| left.union(right)) {
+                    *bounds = remaining;
+                } else {
+                    *self = Self::Empty;
+                }
+            }
+        }
+    }
+}
+
 fn collect_with_diagnostics(
     doc: &Document,
     sequence: &str,
@@ -640,6 +693,8 @@ fn collect_with_diagnostics(
         }
     }
     let mut shapes = std::collections::BTreeMap::<char, Vec<(PathData, FillRule)>>::new();
+    let mut pending_ambiguity = None;
+    let mut affected_glyphs = Vec::new();
     let mut stack: Vec<_> = doc.layers.iter().map(|node| (node, false)).collect();
     let symbols = doc.symbol_boxes();
     while let Some((node, clipped)) = stack.pop() {
@@ -688,7 +743,15 @@ fn collect_with_diagnostics(
             continue;
         };
         if doc.artboards.iter().filter(|board| board.rect.contains(b.center())).nth(1).is_some() {
-            report(ch, format!("Overlapping artboards make the mapping ambiguous.\n{ch}"))?;
+            if !auditing {
+                return Err(format!("Overlapping artboards make the mapping ambiguous.\n{ch}"));
+            }
+            let pending = pending_ambiguity
+                .get_or_insert_with(|| PendingArtboards::new(&mut boards.iter().map(|&(ch, rect, _)| (ch, rect)).collect::<Vec<_>>()));
+            pending.take_at(b.center(), &mut affected_glyphs);
+            for affected in affected_glyphs.drain(..) {
+                report(affected, format!("Overlapping artboards make the mapping ambiguous.\n{affected}"))?;
+            }
             continue;
         }
         if auditing && (b.x0 < board.x0 || b.y0 < board.y0 || b.x1 > board.x1 || b.y1 > board.y1) {
@@ -816,6 +879,13 @@ mod tests {
         let audit = outline_audit(&drawing, "", 800, true, 50, &Features::default()).map_err(|error| bad("audit", error))?;
         assert!(audit.issues.iter().any(|issue| issue.character == 'A' && issue.message == "Close all paths on this artboard."));
         assert!(audit.issues.iter().any(|issue| issue.character == 'C' && issue.message == "The glyph artboard has an invalid size."));
+        drawing.artboards[0].rect.x1 = 1000.;
+        let audit = outline_audit(&drawing, "", 800, true, 50, &Features::default()).map_err(|error| bad("audit", error))?;
+        for character in ['A', 'B'] {
+            assert!(
+                audit.issues.iter().any(|issue| issue.character == character && issue.message == "Overlapping artboards make the mapping ambiguous.")
+            );
+        }
         Ok(())
     }
 
