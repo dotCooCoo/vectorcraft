@@ -158,6 +158,15 @@ artboard mappings, including blank glyphs.
 It returns mapped glyphs with their artboard indices and lists missing
 and unsupported characters separately.
 
+Select **Audit Outlines** to check for open paths, unsupported artwork,
+zero-width or zero-height outlines, outlines outside their artboards, and
+incompatible weight masters. Select a character in the report to open its
+artboard. Use `document.auditFontOutlines` with optional `sequence`,
+`baseline`, `autoSpace`, `margin`, and `features` for automation.
+The command returns issues with each character and its artboard index.
+An invalid weight-master rule appears separately in `weightError`.
+Correct that rule to check the master contours.
+
 Open **Edit kerning pairs** to adjust a pair from the sample or from the
 existing kerning list. Use **Apply kerning to groups** to set an adjustment
 for every combination of up to 64 mapped characters on each side. The

@@ -147,7 +147,7 @@ impl Features {
     }
 }
 
-fn weight_deltas(letters: &Letters, base: char, master: char) -> Result<Vec<GlyphDelta>, String> {
+pub(crate) fn weight_deltas(letters: &Letters, base: char, master: char) -> Result<Vec<GlyphDelta>, String> {
     use craft_geom::Shape;
     let invalid = || format!("Use matching contour counts, point order and curve types for weight masters.\n{base}={master}");
     let (a, aw) = letters.get(&base).ok_or_else(invalid)?;

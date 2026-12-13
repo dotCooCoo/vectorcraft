@@ -5,6 +5,15 @@ use super::{CommandSpec, action_batch, always, batch, cmd, export, has_doc, has_
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
+            query "document.auditFontOutlines",
+            "Audit Font Outlines",
+            [],
+            None,
+            "{sequence?, baseline?, autoSpace?, margin?, features?} reports artwork and master contour issues as {issues: [{character, index, message, detail}], weightError}. An invalid weight-master rule appears in weightError. It uses saved settings for omitted options. When no values are saved, the baseline defaults to 800 units and the margin defaults to 50 units.",
+            has_doc,
+            crate::font_export::audit_command
+        ),
+        cmd!(
             query "document.groupKerning",
             "Group Kerning",
             [],

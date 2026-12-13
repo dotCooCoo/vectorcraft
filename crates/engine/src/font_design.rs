@@ -88,7 +88,7 @@ fn quadratic(path: &BezPath) -> Result<BezPath, String> {
     Ok(out)
 }
 
-fn outline(path: &BezPath) -> Result<SimpleGlyph, String> {
+pub(crate) fn outline(path: &BezPath) -> Result<SimpleGlyph, String> {
     checked_glyph(SimpleGlyph::from_bezpath(&quadratic(path)?).map_err(|e| format!("Invalid outline: {e:?}"))?)
 }
 

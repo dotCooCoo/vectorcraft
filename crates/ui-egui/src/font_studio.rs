@@ -57,6 +57,10 @@ pub(crate) struct Studio {
     #[serde(skip)]
     checked_format: Option<&'static str>,
     #[serde(skip)]
+    audit: Option<vectorcraft_engine::font_export::OutlineAudit>,
+    #[serde(skip)]
+    audit_page: usize,
+    #[serde(skip)]
     kern_left: String,
     #[serde(skip)]
     kern_right: String,
@@ -377,6 +381,7 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
         s.preview = None;
         s.mapped.clear();
         s.checked_format = None;
+        s.audit = None;
     }
     let lang = app.ui_language();
     let tr = |v: &'static str| crate::i18n::tr(lang, v);
@@ -451,6 +456,7 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
             s.error.clear();
             s.mapped.clear();
             s.checked_format = None;
+            s.audit = None;
         }
         ui.horizontal(|ui| {
             if ui.button(tr("Save Settings")).clicked() {
@@ -461,6 +467,9 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
             }
             if ui.button(tr("Validate TTF")).clicked() {
                 action = Some("validate");
+            }
+            if ui.button(tr("Audit Outlines")).clicked() {
+                action = Some("audit");
             }
         });
         ui.horizontal_wrapped(|ui| {
@@ -477,6 +486,33 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
         if let Some(format) = s.checked_format {
             let message = format!("{format} {}", tr("export is ready."));
             Notice::new(Tone::Good, message).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+        }
+        if let Some(report) = &s.audit {
+            let issues = &report.issues;
+            let summary = format!("{} {}", tr("Outline issues"), issues.len());
+            Notice::new(Tone::Neutral, summary).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+            if let Some(error) = &report.weight_error {
+                let (key, detail) = error.split_once('\n').unwrap_or((error, ""));
+                ui.label(tr("Correct the weight rules to check master contours."));
+                Notice::new(Tone::Bad, format!("{} {detail}", crate::i18n::tr(lang, key)))
+                    .layout(NoticeLayout::Inline)
+                    .announce(Politeness::Polite)
+                    .show(ui);
+            }
+            ui.push_id("outline-audit", |ui| {
+                let page = glyph_page(ui, issues.len(), &mut s.audit_page, lang);
+                for issue in &issues[page] {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(glyph_label(issue.character)).on_hover_text(tr("Go to glyph artboard")).clicked() {
+                            jump = Some(issue.index);
+                        }
+                        ui.label(crate::i18n::tr(lang, &issue.message));
+                        if !issue.detail.is_empty() {
+                            ui.label(&issue.detail);
+                        }
+                    });
+                }
+            });
         }
         if !s.mapped.is_empty() {
             ui.label(&s.mapped);
@@ -576,7 +612,24 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
     if let Some(ext) = action {
         s.error.clear();
         s.suggestion = None;
-        let result = if ext == "settings" { s.store(&mut app.session) } else { s.build(app, ext) };
+        let result = match ext {
+            "settings" => s.store(&mut app.session),
+            "audit" => app.session.active().ok_or_else(|| "Open a drawing first.".to_string()).and_then(|state| {
+                s.audit = None;
+                let issues = vectorcraft_engine::font_export::outline_audit(
+                    &state.doc,
+                    &s.sequence,
+                    s.baseline.unwrap_or(800),
+                    s.auto_space,
+                    s.margin,
+                    &s.features,
+                )?;
+                s.audit_page = 0;
+                s.audit = Some(issues);
+                Ok(())
+            }),
+            _ => s.build(app, ext),
+        };
         if let Err(e) = result {
             s.error = e;
             s.preview = None;

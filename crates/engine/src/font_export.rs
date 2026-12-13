@@ -110,6 +110,100 @@ pub fn glyph_coverage(mapped: &[(char, usize)], sample: &str) -> Coverage {
     coverage
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineIssue {
+    pub character: char,
+    pub index: usize,
+    pub message: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineAudit {
+    pub issues: Vec<OutlineIssue>,
+    pub weight_error: Option<String>,
+}
+
+pub fn outline_audit(
+    doc: &Document,
+    sequence: &str,
+    baseline: u16,
+    auto_space: bool,
+    margin: u16,
+    features: &Features,
+) -> Result<OutlineAudit, String> {
+    let mapped: std::collections::BTreeMap<_, _> = glyph_artboards(doc, sequence)?.into_iter().collect();
+    let mut diagnostics = Vec::new();
+    let mut letters = collect_with_diagnostics(doc, sequence, baseline, auto_space, margin, None, Some(&mut diagnostics))?;
+    let weight_error = Features { weight_masters: features.weight_masters.clone(), ..Default::default() }.apply(&mut letters).err();
+    let mut incomplete: std::collections::BTreeSet<_> = diagnostics
+        .iter()
+        .filter(|(_, error)| !matches!(error.as_str(), "The outline extends outside its artboard." | "Outline bounds may overlap this artboard."))
+        .map(|(ch, _)| *ch)
+        .collect();
+    for (&ch, (outline, _)) in letters.iter() {
+        if outline.is_empty() && incomplete.insert(ch) {
+            diagnostics.push((ch, "Draw a closed outline for this glyph.".into()));
+        }
+    }
+    for (&base, &master) in &letters.plan.masters {
+        if incomplete.contains(&base) || incomplete.contains(&master) {
+            continue;
+        }
+        if let Err(error) = crate::font_opentype::weight_deltas(&letters, base, master) {
+            diagnostics.push((base, error));
+        }
+    }
+    diagnostics.sort_unstable();
+    diagnostics.dedup();
+    let issues = diagnostics
+        .into_iter()
+        .map(|(character, error)| {
+            let (message, detail) = error.split_once('\n').unwrap_or((&error, ""));
+            OutlineIssue { character, index: mapped[&character], message: message.into(), detail: detail.into() }
+        })
+        .collect();
+    Ok(OutlineAudit { issues, weight_error })
+}
+
+pub(crate) fn audit_command(session: &mut crate::Session, p: &Value) -> crate::Result<Value> {
+    const CMD: &str = "document.auditFontOutlines";
+    let options = p.as_object().ok_or_else(|| bad(CMD, "Specify font audit options."))?;
+    if options.keys().any(|key| !matches!(key.as_str(), "sequence" | "baseline" | "autoSpace" | "margin" | "features")) {
+        return Err(bad(CMD, "Unknown font audit option."));
+    }
+    let doc = &session.doc()?.doc;
+    let saved = doc.unknown.get(KEY);
+    let option = |key| p.get(key).or_else(|| saved.and_then(|saved| saved.get(key)));
+    let sequence = option("sequence")
+        .map(|value| value.as_str().ok_or_else(|| bad(CMD, "The character sequence must be text.")))
+        .transpose()?
+        .unwrap_or_default();
+    let bounded = |key, default, limit, error| {
+        option(key)
+            .map(|v| v.as_u64().filter(|&n| n <= limit).map(|n| n as u16).ok_or_else(|| bad(CMD, error)))
+            .transpose()
+            .map(|number| number.unwrap_or(default))
+    };
+    let baseline = bounded("baseline", 800, 1000, "Use an integer baseline from 0 to 1,000.")?;
+    let margin = bounded("margin", default_margin(), 500, "Use an integer margin from 0 to 500.")?;
+    let auto_space =
+        option("autoSpace").map(|v| v.as_bool().ok_or_else(|| bad(CMD, "autoSpace must be a boolean."))).transpose()?.unwrap_or_default();
+    let features = option("features")
+        .map(|value| {
+            if !value.is_object() {
+                return Err(bad(CMD, "Use an object for font features."));
+            }
+            serde_json::from_value(value.clone()).map_err(|error| bad(CMD, error.to_string()))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    let result = outline_audit(doc, sequence, baseline, auto_space, margin, &features).map_err(|error| bad(CMD, error))?;
+    Ok(json!(result))
+}
+
 pub(crate) fn coverage(session: &mut crate::Session, p: &Value) -> crate::Result<Value> {
     const CMD: &str = "document.fontCoverage";
     let options = p.as_object().ok_or_else(|| bad(CMD, "Specify font coverage options."))?;
@@ -320,8 +414,8 @@ pub(crate) fn save_settings(session: &mut crate::Session, p: &Value) -> crate::R
         return Err(bad(CMD, "Use an integer margin from 0 to 500."));
     }
     let st = session.doc()?;
-    let (mut letters, _) =
-        map_artboards(&st.doc.without_edit_modes(), &settings.sequence, settings.baseline, settings.auto_space, None).map_err(|e| bad(CMD, e))?;
+    let (mut letters, _) = map_artboards(&st.doc.without_edit_modes(), &settings.sequence, settings.baseline, settings.auto_space, None, false)
+        .map_err(|e| bad(CMD, e))?;
     settings.features.apply(&mut letters).map_err(|e| bad(CMD, e))?;
     crate::font_design::validate_settings(&letters, &settings.family, &settings.pairs).map_err(|e| bad(CMD, e))?;
     if st.doc.unknown.get(KEY).and_then(|saved| serde_json::from_value::<Settings>(saved.clone()).ok()).as_ref() == Some(&settings) {
@@ -458,6 +552,7 @@ fn map_artboards(
     baseline: u16,
     auto_space: bool,
     sample: Option<&str>,
+    auditing: bool,
 ) -> Result<(Letters, Vec<GlyphBoard>), String> {
     if baseline > 1000 {
         return Err("Use an integer baseline from 0 to 1,000.".into());
@@ -488,7 +583,7 @@ fn map_artboards(
             }
         }
     }
-    if !auto_space {
+    if !auto_space && !auditing {
         for (ch, r, _) in &boards {
             if !(1.0..=16000.).contains(&(r.width() * (1000. / r.height())).round()) {
                 return Err(format!("The glyph artboard has an invalid size.\n{ch}"));
@@ -499,11 +594,39 @@ fn map_artboards(
 }
 
 fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: bool, margin: u16, sample: Option<&str>) -> Result<Letters, String> {
+    collect_with_diagnostics(doc, sequence, baseline, auto_space, margin, sample, None)
+}
+
+fn collect_with_diagnostics(
+    doc: &Document,
+    sequence: &str,
+    baseline: u16,
+    auto_space: bool,
+    margin: u16,
+    sample: Option<&str>,
+    mut issues: Option<&mut Vec<(char, String)>>,
+) -> Result<Letters, String> {
+    let auditing = issues.is_some();
+    let mut report = |ch, message: String| -> Result<(), String> {
+        if let Some(issues) = issues.as_mut() {
+            issues.push((ch, message));
+            Ok(())
+        } else {
+            Err(message)
+        }
+    };
     if margin > 500 {
         return Err("Use an integer margin from 0 to 500.".into());
     }
     let doc = &*doc.without_edit_modes();
-    let (mut letters, boards) = map_artboards(doc, sequence, baseline, auto_space, sample)?;
+    let (mut letters, boards) = map_artboards(doc, sequence, baseline, auto_space, sample, auditing)?;
+    if auditing && !auto_space {
+        for (&ch, (_, advance)) in letters.iter() {
+            if !(1..=16000).contains(advance) {
+                report(ch, "The glyph artboard has an invalid size.".into())?;
+            }
+        }
+    }
     let mut shapes = std::collections::BTreeMap::<char, Vec<(PathData, FillRule)>>::new();
     let mut stack: Vec<_> = doc.layers.iter().map(|node| (node, false)).collect();
     let symbols = doc.symbol_boxes();
@@ -542,31 +665,63 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
         if !clipped && path.is_some() && !filled && !node.appearance.has_drawn_stroke() {
             continue;
         }
-        let Some(&(ch, _, matrix)) = boards.iter().find(|(_, r, _)| r.contains(b.center())) else { continue };
+        let Some(&(ch, board, matrix)) = boards.iter().find(|(_, r, _)| r.contains(b.center())) else {
+            if auditing {
+                for &(ch, board, _) in &boards {
+                    if board.intersect(b).area() > 0. {
+                        report(ch, "Outline bounds may overlap this artboard.".into())?;
+                    }
+                }
+            }
+            continue;
+        };
         if doc.artboards.iter().filter(|board| board.rect.contains(b.center())).nth(1).is_some() {
-            return Err(format!("Overlapping artboards make the mapping ambiguous.\n{ch}"));
+            report(ch, format!("Overlapping artboards make the mapping ambiguous.\n{ch}"))?;
+            continue;
         }
         if clipped {
-            return Err(format!("Expand group and layer appearances, traces, compound shapes and effects and flatten masks before exporting.\n{ch}"));
+            report(ch, format!("Expand group and layer appearances, traces, compound shapes and effects and flatten masks before exporting.\n{ch}"))?;
+            continue;
         }
-        let p = path.ok_or_else(|| format!("Convert the artwork to paths.\n{ch}"))?;
+        let Some(p) = path else {
+            report(ch, format!("Convert the artwork to paths.\n{ch}"))?;
+            continue;
+        };
         if !filled {
             if node.appearance.has_drawn_stroke() {
-                return Err(format!("Apply a fill or expand strokes before exporting.\n{ch}"));
+                report(ch, format!("Apply a fill or expand strokes before exporting.\n{ch}"))?;
             }
             continue;
         }
         let rule = match &node.kind {
             vectorcraft_doc::NodeKind::Path { rule, .. } | vectorcraft_doc::NodeKind::Compound { rule, .. } => *rule,
-            _ => return Err(format!("Convert the artwork to paths.\n{ch}")),
+            _ => {
+                report(ch, format!("Convert the artwork to paths.\n{ch}"))?;
+                continue;
+            }
         };
         let transformed = matrix * p;
         if !transformed.is_finite() {
-            return Err(format!("The glyph outline is invalid.\n{ch}"));
+            report(ch, format!("The glyph outline is invalid.\n{ch}"))?;
+            continue;
         }
         let pd = PathData::from_bezpath(&transformed);
+        if auditing && (b.x0 < board.x0 || b.y0 < board.y0 || b.x1 > board.x1 || b.y1 > board.y1) {
+            report(ch, "The outline extends outside its artboard.".into())?;
+        }
         if pd.subpaths.iter().any(|s| !s.closed) {
-            return Err(format!("Close all paths on this artboard.\n{ch}"));
+            report(ch, format!("Close all paths on this artboard.\n{ch}"))?;
+            continue;
+        }
+        if auditing {
+            if pd.subpaths.iter().any(|contour| {
+                let mut path = BezPath::new();
+                contour.to_bezpath_into(&mut path);
+                let bounds = path.bounding_box();
+                bounds.width() <= 0. || bounds.height() <= 0.
+            }) {
+                report(ch, "The outline has zero width or height.".into())?;
+            }
         }
         shapes.entry(ch).or_default().push((pd, rule));
     }
@@ -575,9 +730,13 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
             [(p, FillRule::NonZero)] if !auto_space && sample.is_none() && p.to_bezpath().area() != 0. => p.to_bezpath(),
             _ => {
                 let refs: Vec<_> = paths.iter().map(|(p, r)| (p, *r)).collect();
-                craft_pathops::try_boolean_n(&refs, |inside| !inside.is_empty())
-                    .map_err(|e| format!("The glyph paths could not be combined.\n{ch} {e:?}"))?
-                    .to_bezpath()
+                match craft_pathops::try_boolean_n(&refs, |inside| !inside.is_empty()) {
+                    Ok(path) => path.to_bezpath(),
+                    Err(e) => {
+                        report(ch, format!("The glyph paths could not be combined.\n{ch} {e:?}"))?;
+                        continue;
+                    }
+                }
             }
         };
         if let Some(entry) = letters.glyphs.get_mut(&ch) {
@@ -587,7 +746,19 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
     if auto_space {
         for (ch, _, _) in boards {
             if let Some(glyph) = letters.glyphs.get_mut(&ch).filter(|glyph| !glyph.0.is_empty()) {
-                *glyph = crate::font_spacing::spacing(&glyph.0, margin).map_err(|e| format!("{e}\n{ch}"))?;
+                match crate::font_spacing::spacing(&glyph.0, margin) {
+                    Ok(spaced) => *glyph = spaced,
+                    Err(error) => report(ch, format!("{error}\n{ch}"))?,
+                }
+            }
+        }
+    }
+    if auditing {
+        for (&ch, (outline, _)) in letters.iter() {
+            if !outline.is_empty()
+                && let Err(error) = crate::font_design::outline(outline)
+            {
+                report(ch, error)?;
             }
         }
     }
@@ -597,6 +768,38 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outline_audit_reports_multiple_artboards_in_one_run() -> crate::Result<()> {
+        let mut session = crate::Session::new();
+        session.execute("file.new", &json!({"width": 600, "height": 1000}))?;
+        session.execute("artboard.rename", &json!({"index": 0, "name": "A"}))?;
+        session.execute("artboard.new", &json!({"x": 640, "y": 0, "width": 600, "height": 1000, "name": "B"}))?;
+        session.execute("artboard.new", &json!({"x": 1280, "y": 0, "width": 600, "height": 1000, "name": "C"}))?;
+        session.edit("Draw audit example", |doc, _| {
+            let layer = doc.layers[0].id;
+            let mut open = BezPath::new();
+            open.move_to((100., 100.));
+            open.line_to((300., 100.));
+            open.line_to((300., 300.));
+            let first = Node::path(doc.alloc_id(), PathData::from_bezpath(&open), Appearance::default_art());
+            let second = Node::path(doc.alloc_id(), shapes::rectangle(Rect::new(600., 100., 900., 300.)), Appearance::default_art());
+            doc.insert(Some(layer), 0, first).map_err(|error| bad("audit", error.to_string()))?;
+            doc.insert(Some(layer), 1, second).map_err(|error| bad("audit", error.to_string()))?;
+            Ok(())
+        })?;
+        let results = session.execute("document.auditFontOutlines", &json!({}))?;
+        assert_eq!(results["issues"][0]["character"], "A");
+        assert_eq!(results["issues"][0]["message"], "Close all paths on this artboard.");
+        assert_eq!(results["issues"][1]["index"], 1);
+        assert_eq!(results["issues"][1]["message"], "The outline extends outside its artboard.");
+        assert_eq!(results["issues"][2]["message"], "Draw a closed outline for this glyph.");
+        let results = session.execute("document.auditFontOutlines", &json!({"features": {"weightMasters":"A=Z"}}))?;
+        assert_eq!(results["issues"].as_array().map(Vec::len), Some(3));
+        assert!(results["weightError"].is_string());
+        assert!(session.execute("document.auditFontOutlines", &json!({"baseline": 1001})).is_err());
+        Ok(())
+    }
 
     #[test]
     fn proof_sheet_keeps_each_sample_on_its_own_row() -> Result<(), String> {
