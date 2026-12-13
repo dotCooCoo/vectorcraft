@@ -165,8 +165,8 @@ If its length differs from the number of artboards, assign all artboards at once
 The assignment checks for duplicate characters and verifies that saved
 kerning and feature rules still refer to mapped characters. The change
 uses one undo step. Use **Validate TTF** to check weight master outlines.
-When the drawing has fixed advances, an artboard must have a valid advance
-before the assignment can rename it.
+With fixed spacing, the assignment checks the advances of artboards whose
+names or mapped characters change.
 `document.assignFontGlyphs` accepts `indices`, `characters`, and the
 optional `useArtboardNames` switch for conversion. Set `autoSpace` to use
 the selected spacing mode for this assignment. It returns the indices

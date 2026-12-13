@@ -121,6 +121,7 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
     }
     let raw = p.get("indices").and_then(Value::as_array).ok_or_else(|| bad(CMD, "Specify the artboards to assign."))?;
     let count = doc.artboards.len();
+    let valid_previous_sequence = sequence.chars().count() == count;
     let indices = raw
         .iter()
         .map(|value| value.as_u64().and_then(|index| usize::try_from(index).ok()).filter(|&index| index < count))
@@ -133,7 +134,7 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
     }
     let mut assigned: std::collections::BTreeMap<_, _> = indices.iter().copied().zip(characters.chars()).collect();
     if converting && indices.len() != count {
-        if sequence.chars().count() != count {
+        if !valid_previous_sequence {
             return Err(bad(CMD, "Assign characters to every artboard when the saved sequence has a different length."));
         }
         for (index, ch) in sequence.chars().enumerate() {
@@ -142,8 +143,12 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
     }
     let mut seen = std::collections::BTreeSet::new();
     let mut edits = Vec::new();
+    let mut advance_checks = Vec::new();
+    let mut previous_sequence = sequence.chars();
     for (index, board) in doc.artboards.iter().enumerate() {
         let original = artboard_character(&board.name);
+        let previous =
+            if converting { previous_sequence.next().filter(|_| valid_previous_sequence) } else { original.as_ref().ok().copied().flatten() };
         let proposed = match assigned.get(&index) {
             Some(&ch) => Some(ch),
             None => original.clone().map_err(|error| bad(CMD, error))?,
@@ -153,7 +158,11 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
             if !seen.insert(ch) {
                 return Err(bad(CMD, format!("Multiple artboards map to this character.\n{ch}")));
             }
-            if original.ok().flatten() != Some(ch) {
+            let rename = original.ok().flatten() != Some(ch);
+            if previous != Some(ch) || rename {
+                advance_checks.push(index);
+            }
+            if rename {
                 edits.push((index, format!("U+{:04X}", u32::from(ch))));
             }
         }
@@ -167,8 +176,8 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
         .transpose()?
         .unwrap_or_else(|| settings.as_ref().is_some_and(|settings| settings.auto_space));
     if !auto_space {
-        for (index, _) in &edits {
-            let bounds = doc.artboards[*index].rect;
+        for index in advance_checks {
+            let bounds = doc.artboards[index].rect;
             if !(1.0..=16000.).contains(&(bounds.width() * (1000. / bounds.height())).round()) {
                 return Err(bad(CMD, "Resize each glyph artboard with an out-of-range advance before assigning characters."));
             }
@@ -703,6 +712,24 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assignment_checks_new_mapping_even_when_name_is_unchanged() -> crate::Result<()> {
+        let mut doc = Document::new(200., 10.);
+        doc.artboards[0].name = "B".into();
+        let mut session = crate::Session::new();
+        session.add_document(doc, None);
+        session.execute("document.setFontSettings", &json!({"family": "Assignment", "sequence": "A", "autoSpace": true}))?;
+        let command = "document.assignFontGlyphs";
+        let mut args = json!({"indices": [0], "characters": "B", "useArtboardNames": true, "autoSpace": false});
+        assert!(session.execute(command, &args).is_err());
+        assert_eq!(session.doc()?.doc.unknown[KEY]["sequence"], "A");
+        args["autoSpace"] = true.into();
+        let result = session.execute(command, &args)?;
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["renamed"], json!([]));
+        Ok(())
+    }
 
     #[test]
     fn assign_font_glyphs_checks_collisions_and_renames_in_one_step() -> crate::Result<()> {

@@ -386,6 +386,7 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
             if s.sequence == previous {
                 s.sequence = after.and_then(|settings| settings.get("sequence")).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
             }
+            s.suggestion = None;
             s.assign_use_names = false;
         } else {
             s = saved.cloned().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_else(|| Studio { margin: 50, ..Default::default() });
