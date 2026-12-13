@@ -146,6 +146,12 @@ impl Studio {
         letters.check_format(ext)?;
         let request = if ext == "png" {
             PickRequest::save("font proof").file_name("font-proof.png").filter("PNG Image", &["png"])
+        } else if ext == "webzip" {
+            let filter = file_asks::filter_name(app.ui_language(), "ZIP Archive");
+            PickRequest::save("web font package")
+                .file_name(format!("{}-web.zip", self.family.trim()))
+                .suggested_extension("zip")
+                .filter(filter, &["zip"])
         } else {
             PickRequest::save("font").file_name(format!("{}-Regular.{ext}", self.family.trim())).filter("Font", &[ext])
         };
@@ -155,6 +161,8 @@ impl Studio {
                 let sample = if self.sample.is_empty() { &self.mapped } else { &self.sample };
                 let image = vectorcraft_engine::font_export::proof_sample(&bytes, sample, &letters, &self.features)?;
                 image.encode_png().map_err(|e| e.to_string())?
+            } else if ext == "webzip" {
+                vectorcraft_engine::font_export::web_package(&letters, &self.family, &self.pairs, &self.sample)?
             } else {
                 export(&letters, &self.family, &self.pairs, ext)?
             };
@@ -164,7 +172,7 @@ impl Studio {
             params["autoSpace"] = self.auto_space.into();
             params["margin"] = self.margin.into();
             params["features"] = serde_json::to_value(&self.features).map_err(|e| e.to_string())?;
-            if ext == "png" {
+            if matches!(ext, "png" | "webzip") {
                 params["sample"] = self.sample.clone().into();
             }
             let revision = app.session.active().map(|st| st.revision);
@@ -472,6 +480,9 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
             }
             if ui.button(tr("PNG Proof")).clicked() {
                 action = Some("png");
+            }
+            if ui.button(tr("Web Font Package")).clicked() {
+                action = Some("webzip");
             }
         });
         if let Some(format) = s.checked_format {

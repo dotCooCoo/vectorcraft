@@ -97,6 +97,13 @@ wide and 180 pixels tall per line. A multiline proof accepts up to 20
 lines of up to 80 characters. Single-line samples use the first 80
 characters. The proof clips text at the right edge.
 
+Use `"format":"webzip"` for a ZIP with WOFF2, WOFF, a stylesheet, and an
+HTML specimen that embeds both web font formats for offline viewing.
+When the sample is empty, the specimen uses up to 80 mapped characters and
+omits variation selectors. The optional `sample` accepts up to 1,600 characters with
+spaces and line breaks. The export reports unsupported characters and
+variation selectors. Map each printable character in the sample to the exported font. The sample must show at least one glyph outline.
+
 Use `document.setFontSettings` with `family` and optional `sequence`, `pairs`,
 `sample`, `baseline`, `autoSpace` and `margin` to replace the document settings.
 Omitted text fields default to empty strings. The baseline defaults to 800.
@@ -147,6 +154,9 @@ filled area after rounding to font units.
    **OTF** for cubic CFF outlines, **WOFF** or **WOFF2** for web fonts,
    **SVG** for a legacy SVG font or **UFOZ** for an editable UFO 3 archive.
    The editor adds a space with a 300-unit advance.
+
+Choose **Web Font Package** to save both web fonts and the specimen together.
+Extract the ZIP and open `index.html` to view the specimen.
 
 Open **Glyph coverage** to search by character or Unicode code point and
 go to its artboard. Enter a set of required characters or leave the field

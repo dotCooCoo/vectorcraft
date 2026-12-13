@@ -36,7 +36,7 @@ pub(crate) fn export(letters: &Letters, family: &str, pairs: &str, format: &str)
     }
 }
 
-fn woff(ttf: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn woff(ttf: &[u8]) -> Result<Vec<u8>, String> {
     let face = ttf_parser::RawFace::parse(ttf, 0).map_err(|e| e.to_string())?;
     let mut out = vec![0; 44 + 20 * usize::from(face.table_records.len())];
     out[..4].copy_from_slice(b"wOFF");

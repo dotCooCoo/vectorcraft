@@ -339,6 +339,110 @@ pub fn export(letters: &Letters, family: &str, pairs: &str, format: &str) -> Res
     crate::font_formats::export(letters, family, pairs, format)
 }
 
+pub fn web_package(letters: &Letters, family: &str, pairs: &str, sample: &str) -> Result<Vec<u8>, String> {
+    if sample.chars().take(1601).count() > 1600 {
+        return Err("Use at most 1,600 characters in the web font specimen.".into());
+    }
+    let family = family.trim();
+    let ttf = export(letters, family, pairs, "ttf")?;
+    let default: String = letters.keys().copied().filter(|&ch| !is_variation_selector(ch)).take(80).collect();
+    let sample = if sample.is_empty() { &default } else { sample };
+    if sample.trim().is_empty() {
+        return Err("Enter a web specimen with visible text.".into());
+    }
+    if let Some(ch) = sample.chars().find(|&ch| ch.is_control() && !matches!(ch, '\r' | '\n')) {
+        return Err(format!("Use printable characters and line breaks in the web specimen.\nU+{:04X}", u32::from(ch)));
+    }
+    if let Some(ch) = sample.chars().find(|&ch| !matches!(ch, ' ' | '\r' | '\n') && !is_variation_selector(ch) && !letters.contains_key(&ch)) {
+        return Err(format!("Map each character in the web specimen.\n{ch}"));
+    }
+    validate_web_sample(&ttf, sample)?;
+    let modern = export(letters, family, pairs, "woff2")?;
+    let fallback = crate::font_formats::woff(&ttf)?;
+    let weight = if letters.plan.masters.is_empty() { "400" } else { "400 900" };
+    let sample = vectorcraft_svg::xml_escape(sample);
+    let css_for_source = |source: &str| {
+        format!(
+            r#"@font-face {{
+    font-family: "{family}";
+    src: {source};
+    font-style: normal;
+    font-weight: {weight};
+    font-display: swap;
+}}
+"#
+        )
+    };
+    let css = css_for_source(r#"url("./font.woff2") format("woff2"), url("./font.woff") format("woff")"#);
+    let woff2_data = vectorcraft_format::base64_encode(&modern);
+    let woff_data = vectorcraft_format::base64_encode(&fallback);
+    let offline_css = css_for_source(&format!(
+        r#"url("data:font/woff2;base64,{woff2_data}") format("woff2"), url("data:font/woff;base64,{woff_data}") format("woff")"#
+    ));
+    let html = format!(
+        r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{family} specimen</title>
+<style>
+{offline_css}
+body {{ max-width: 72rem; margin: 3rem auto; padding-inline: 1rem; font-family: system-ui, sans-serif; }}
+.specimen {{ font-family: "{family}", sans-serif; font-size: clamp(2rem, 7vw, 5rem); white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }}
+</style>
+<main>
+  <h1>{family}</h1>
+  <p class="specimen" dir="auto">{sample}</p>
+</main>
+</html>
+"#
+    );
+    fileio::zip::store(&[("font.woff2", modern), ("font.woff", fallback), ("font.css", css.into_bytes()), ("index.html", html.into_bytes())])
+}
+
+fn is_variation_selector(ch: char) -> bool {
+    matches!(u32::from(ch), 0x180b..=0x180d | 0x180f | 0xfe00..=0xfe0f | 0xe0100..=0xe01ef)
+}
+
+fn validate_web_sample(bytes: &[u8], sample: &str) -> Result<(), String> {
+    if let Some(ch) = sample.chars().find(|&ch| is_variation_selector(ch)) {
+        return Err(format!("The exported font cannot provide the requested variation in the web specimen.\nU+{:04X}", u32::from(ch)));
+    }
+    let font = harfrust::FontRef::from_index(bytes, 0).map_err(|error| error.to_string())?;
+    let data = harfrust::ShaperData::new(&font);
+    let shaper = data.shaper(&font).build();
+    let face = ttf_parser::Face::parse(bytes, 0).map_err(|error| error.to_string())?;
+    let mut visible = false;
+    for line in sample.split(['\r', '\n']) {
+        let bidi = unicode_bidi::BidiInfo::new(line, None);
+        for paragraph in &bidi.paragraphs {
+            let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+            for range in runs {
+                let rtl = levels[range.start].is_rtl();
+                for script in crate::font_opentype::script_runs(line, range, rtl) {
+                    let text = &line[script];
+                    let mut buffer = harfrust::UnicodeBuffer::new();
+                    buffer.push_str(text);
+                    buffer.set_direction(if rtl { harfrust::Direction::RightToLeft } else { harfrust::Direction::LeftToRight });
+                    buffer.guess_segment_properties();
+                    let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new());
+                    let infos = shaped.glyph_infos();
+                    if let Some(missing) = infos.iter().find(|glyph| glyph.glyph_id == 0) {
+                        let end = infos.iter().map(|glyph| glyph.cluster).filter(|&offset| offset > missing.cluster).min();
+                        let text = text.get(missing.cluster as usize..end.map_or(text.len(), |offset| offset as usize)).unwrap_or(text);
+                        return Err(format!("The font cannot display this part of the web specimen.\n{text}"));
+                    }
+                    visible |= infos.iter().any(|glyph| face.glyph_bounding_box(ttf_parser::GlyphId(glyph.glyph_id as u16)).is_some());
+                }
+            }
+        }
+    }
+    if !visible {
+        return Err("Enter a web specimen with visible text.".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn command(session: &mut crate::Session, p: &Value) -> crate::Result<Value> {
     output(session, p, "document.exportFont", false)
 }
@@ -433,9 +537,11 @@ fn output(session: &crate::Session, p: &Value, cmd: &'static str, suggest: bool)
         let default: String = letters.keys().take(80).collect();
         let sample = text("sample")?.filter(|s| !s.is_empty()).unwrap_or(&default);
         proof_sample(&ttf, sample, &letters, &features).map_err(|e| bad(cmd, e))?.encode_png().map_err(|e| bad(cmd, e.to_string()))?
+    } else if format == "webzip" {
+        web_package(&letters, family, pairs, text("sample")?.unwrap_or("")).map_err(|e| bad(cmd, e))?
     } else {
         if p.get("sample").is_some() {
-            return Err(bad(cmd, "Only PNG proofs accept sample text."));
+            return Err(bad(cmd, "Sample text applies to PNG proofs and web font packages."));
         }
         export(&letters, family, pairs, format).map_err(|e| bad(cmd, e))?
     };
@@ -597,6 +703,32 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_font_package_writes_local_files_and_escapes_the_sample() -> Result<(), String> {
+        let block = Rect::new(20., 0., 280., 600.).to_path(0.1);
+        let letters = Letters::from(['A', '&', '<', 'b', '>', 'é', 'o', 'Å', '\u{301}'].map(|ch| (ch, (block.clone(), 500))));
+        let sample = "A & <b> é o\u{301}\nA\rA";
+        let bytes = web_package(&letters, "Proof", "", sample)?;
+        let files = fileio::zip::Archive::open(&bytes, 4).map_err(|error| format!("{error:?}"))?;
+        let read = |name| files.read(name, 32_768).map_err(|error| format!("{error:?}"))?.ok_or_else(|| format!("Missing {name}"));
+        assert!(read("font.woff2")?.starts_with(b"wOF2"));
+        assert!(read("font.woff")?.starts_with(b"wOFF"));
+        let css = String::from_utf8(read("font.css")?).map_err(|error| error.to_string())?;
+        assert!(css.contains(r#"url("./font.woff2") format("woff2"), url("./font.woff") format("woff")"#));
+        assert!(!css.contains("body {"));
+        let html = String::from_utf8(read("index.html")?).map_err(|error| error.to_string())?;
+        assert!(html.contains("data:font/woff2;base64,d09GMg"));
+        assert!(html.contains("data:font/woff;base64,d09GRg"));
+        assert!(html.contains("A &amp; &lt;b&gt; é o\u{301}"));
+        assert!(web_package(&letters, "Proof", "", "ó").unwrap_err().ends_with("\nó"));
+        assert!(web_package(&letters, "Proof", "", &"A".repeat(1601)).is_err());
+        assert!(web_package(&letters, "Proof", "", " \t\r\n").is_err());
+        assert!(web_package(&letters, "Proof", "", "A\tA").unwrap_err().ends_with("\nU+0009"));
+        assert!(web_package(&letters, "Proof", "", "AZ").unwrap_err().ends_with("\nZ"));
+        assert!(web_package(&letters, "Proof", "", "A\u{fe0f}").unwrap_err().ends_with("\nU+FE0F"));
+        Ok(())
+    }
 
     #[test]
     fn proof_sheet_keeps_each_sample_on_its_own_row() -> Result<(), String> {
