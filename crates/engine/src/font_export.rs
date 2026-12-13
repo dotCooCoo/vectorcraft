@@ -161,6 +161,14 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
     let changed = converting || !edits.is_empty();
     let renamed: Vec<_> = edits.iter().map(|(index, _)| *index).collect();
     let settings = saved.map(|saved| serde_json::from_value::<Settings>(saved.clone()).map_err(|error| bad(CMD, error.to_string()))).transpose()?;
+    if settings.as_ref().is_none_or(|settings| !settings.auto_space) {
+        for (index, _) in &edits {
+            let bounds = doc.artboards[*index].rect;
+            if !(1.0..=16000.).contains(&(bounds.width() * (1000. / bounds.height())).round()) {
+                return Err(bad(CMD, "Resize each glyph artboard with an out-of-range advance before assigning characters."));
+            }
+        }
+    }
     if let Some(settings) = &settings {
         let glyphs = seen.into_iter().map(|ch| (ch, (BezPath::new(), 1))).collect();
         let mut letters = Letters { baseline: settings.baseline as i16, glyphs, plan: Default::default() };
