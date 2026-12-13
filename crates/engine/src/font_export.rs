@@ -695,6 +695,7 @@ fn collect_with_diagnostics(
     let mut shapes = std::collections::BTreeMap::<char, Vec<(PathData, FillRule)>>::new();
     let mut pending_ambiguity = None;
     let mut affected_glyphs = Vec::new();
+    let mut boundary_overlaps = std::collections::BTreeSet::new();
     let mut stack: Vec<_> = doc.layers.iter().map(|node| (node, false)).collect();
     let symbols = doc.symbol_boxes();
     while let Some((node, clipped)) = stack.pop() {
@@ -735,7 +736,7 @@ fn collect_with_diagnostics(
         let Some(&(ch, board, matrix)) = boards.iter().find(|(_, r, _)| r.contains(b.center())) else {
             if auditing {
                 for &(ch, board, _) in &boards {
-                    if board.intersect(b).area() > 0. {
+                    if board.intersect(b).area() > 0. && boundary_overlaps.insert(ch) {
                         report(ch, "Outline bounds may overlap this artboard.".into())?;
                     }
                 }
