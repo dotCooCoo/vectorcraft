@@ -168,9 +168,14 @@ uses one undo step. Use **Validate TTF** to check weight master outlines.
 With fixed spacing, the assignment checks the advances of artboards whose
 names or mapped characters change.
 `document.assignFontGlyphs` accepts `indices`, `characters`, and the
-optional `useArtboardNames` switch for conversion. Set `autoSpace` to use
-the selected spacing mode for this assignment. It returns the indices
-it renamed and whether the drawing changed.
+optional `useArtboardNames` switch for conversion. Fixed advances must
+be between 1 and 16,000 font units. Set `autoSpace` to true to use fitted
+spacing. When the assignment changes a drawing with saved font settings,
+that option saves fitted spacing with the saved margin in the same undo step.
+When a changed assignment saves fitted spacing, it checks the advances
+of glyphs with measurable outlines.
+Use **Validate TTF** to check the resulting outlines and fitted advances.
+The command returns the indices it renamed, whether the drawing changed, and the characters whose fitted advances it skipped in `uncheckedGlyphs`.
 
 Open **Edit kerning pairs** to adjust a pair from the sample or from the
 existing kerning list. Use **Apply kerning to groups** to set an adjustment

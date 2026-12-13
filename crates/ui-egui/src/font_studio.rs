@@ -53,7 +53,7 @@ pub(crate) struct Studio {
     #[serde(skip)]
     assign_use_names: bool,
     #[serde(skip)]
-    assigned_artboards: Option<(u64, usize)>,
+    assigned_artboards: Option<(u64, usize, String)>,
     #[serde(skip)]
     coverage_page: usize,
     #[serde(skip)]
@@ -377,14 +377,19 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
     if s.uid != Some(st.uid) || saved != s.saved.as_ref() {
         let before = s.saved.as_ref().and_then(serde_json::Value::as_object);
         let after = saved.and_then(serde_json::Value::as_object);
-        let only_sequence = s.uid == Some(st.uid)
-            && before.zip(after).is_some_and(|(before, after)| {
-                before.iter().filter(|(key, _)| key.as_str() != "sequence").eq(after.iter().filter(|(key, _)| key.as_str() != "sequence"))
-            });
-        if only_sequence {
+        let unaffected = |(key, _): &(&String, &serde_json::Value)| !matches!(key.as_str(), "sequence" | "autoSpace");
+        let only_assignment_settings = s.uid == Some(st.uid)
+            && before.zip(after).is_some_and(|(before, after)| before.iter().filter(unaffected).eq(after.iter().filter(unaffected)));
+        if only_assignment_settings {
             let previous = before.and_then(|settings| settings.get("sequence")).and_then(serde_json::Value::as_str).unwrap_or("");
             if s.sequence == previous {
                 s.sequence = after.and_then(|settings| settings.get("sequence")).and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+            }
+            let fitted_spacing = |settings: Option<&serde_json::Map<String, serde_json::Value>>| {
+                settings.and_then(|settings| settings.get("autoSpace")).and_then(serde_json::Value::as_bool).unwrap_or(false)
+            };
+            if s.auto_space == fitted_spacing(before) {
+                s.auto_space = fitted_spacing(after);
             }
             s.suggestion = None;
             s.assign_use_names = false;
@@ -434,13 +439,22 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
             if draft_sequence {
                 ui.label(tr("Clear or save the character sequence before assigning glyphs."));
             }
+            if s.auto_space && saved.is_some_and(|settings| settings.get("autoSpace").and_then(serde_json::Value::as_bool) != Some(true)) {
+                Notice::new(Tone::Neutral, tr("Changing the glyph mapping saves fitted spacing with the saved margin."))
+                    .layout(NoticeLayout::Inline)
+                    .announce(Politeness::Polite)
+                    .show(ui);
+            }
             let matches = !picked.is_empty() && picked.len() == s.assign_characters.chars().count();
             let names_active = !draft_sequence && (saved_sequence.is_empty() || s.assign_use_names);
             assign = ui.add_enabled(names_active && matches, egui::Button::new(tr("Assign characters"))).clicked();
-            if let Some((revision, count)) = s.assigned_artboards
-                && revision == st.revision
+            if let Some((revision, count, unchecked)) = &s.assigned_artboards
+                && *revision == st.revision
             {
                 let message = format!("{} {count}", tr("Glyph artboards renamed"));
+                if !unchecked.is_empty() {
+                    ui.label(format!("{} {unchecked}", tr("Check the fitted advances for unfinished glyphs after drawing.")));
+                }
                 Notice::new(Tone::Good, message).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
             }
         });
@@ -568,7 +582,9 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
         let params = serde_json::json!({"indices": picked, "characters": s.assign_characters, "useArtboardNames": s.assign_use_names, "autoSpace": s.auto_space});
         match app.run("document.assignFontGlyphs", params) {
             Ok(result) => {
-                s.assigned_artboards = result["renamed"].as_array().zip(app.session.active()).map(|(items, state)| (state.revision, items.len()));
+                let unchecked = result["uncheckedGlyphs"].as_str().unwrap_or_default().to_owned();
+                s.assigned_artboards =
+                    result["renamed"].as_array().zip(app.session.active()).map(|(items, state)| (state.revision, items.len(), unchecked));
                 if result["changed"] == true {
                     s.suggestion = None;
                 }

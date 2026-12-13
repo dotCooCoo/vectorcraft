@@ -9,7 +9,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Assign Glyph Artboards",
             [],
             None,
-            "{indices: [n…], characters, useArtboardNames?: bool, autoSpace?: bool} maps distinct zero-based artboard indices in document order to one supported Unicode character each. Set useArtboardNames to true to convert a saved character sequence to artboard names in the same undo step. autoSpace selects how the assignment checks advance widths. When omitted, it uses saved settings or fixed advances. Fixed advances are checked on renamed artboards and artboards whose mapped character changes. The command checks duplicate characters and saved glyph references. It returns {renamed: [n…], changed: bool}.",
+            "{indices: [n…], characters, useArtboardNames?: bool, autoSpace?: bool} maps distinct zero-based artboard indices in document order to one supported Unicode character each. Set useArtboardNames to true to convert a saved character sequence to artboard names in the same undo step. autoSpace selects how the assignment checks advance widths. When omitted, it uses saved settings or fixed advances. Fixed advances must be from 1 to 16,000 font units on renamed artboards and artboards whose mapped character changes. Set autoSpace to true to use fitted spacing. When the assignment changes a drawing with saved settings, that option saves fitted spacing in the same undo step. The command checks duplicate characters and saved glyph references. It returns {renamed: [n…], changed: bool, uncheckedGlyphs: text}. uncheckedGlyphs lists unfinished glyphs whose fitted advances were skipped.",
             has_doc,
             crate::font_export::assign_glyphs
         ),

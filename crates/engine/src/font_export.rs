@@ -170,11 +170,10 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
     let changed = converting || !edits.is_empty();
     let renamed: Vec<_> = edits.iter().map(|(index, _)| *index).collect();
     let settings = saved.map(|saved| serde_json::from_value::<Settings>(saved.clone()).map_err(|error| bad(CMD, error.to_string()))).transpose()?;
-    let auto_space = p
-        .get("autoSpace")
-        .map(|value| value.as_bool().ok_or_else(|| bad(CMD, "autoSpace must be a boolean.")))
-        .transpose()?
-        .unwrap_or_else(|| settings.as_ref().is_some_and(|settings| settings.auto_space));
+    let requested_auto_space = p.get("autoSpace").map(|value| value.as_bool().ok_or_else(|| bad(CMD, "autoSpace must be a boolean."))).transpose()?;
+    let saved_auto_space = settings.as_ref().map(|settings| settings.auto_space);
+    let auto_space = requested_auto_space.or(saved_auto_space).unwrap_or(false);
+    let save_fitted_spacing = requested_auto_space == Some(true) && saved_auto_space == Some(false);
     if !auto_space {
         for index in advance_checks {
             let bounds = doc.artboards[index].rect;
@@ -183,7 +182,17 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
             }
         }
     }
+    let mut unchecked_glyphs = String::new();
     if let Some(settings) = &settings {
+        if changed && save_fitted_spacing {
+            let mut proposed = doc.as_ref().clone();
+            for (index, name) in &edits {
+                proposed.artboards[*index].name.clone_from(name);
+            }
+            let outlines =
+                collect_outlines_with_drafts(&proposed, "", settings.baseline, true, settings.margin, None, true).map_err(|error| bad(CMD, error))?;
+            unchecked_glyphs.extend(outlines.iter().filter(|(_, (outline, _))| outline.is_empty()).map(|(&ch, _)| ch));
+        }
         let glyphs = seen.into_iter().map(|ch| (ch, (BezPath::new(), 1))).collect();
         let mut letters = Letters { baseline: settings.baseline as i16, glyphs, plan: Default::default() };
         settings.features.apply(&mut letters).map_err(|error| bad(CMD, error))?;
@@ -194,13 +203,18 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
             for (index, name) in edits {
                 doc.artboards[index].name = name;
             }
-            if converting && let Some(saved) = doc.unknown.get_mut(KEY) {
-                saved["sequence"] = "".into();
+            if let Some(saved) = doc.unknown.get_mut(KEY) {
+                if converting {
+                    saved["sequence"] = "".into();
+                }
+                if save_fitted_spacing {
+                    saved["autoSpace"] = true.into();
+                }
             }
             Ok(())
         })?;
     }
-    Ok(json!({"renamed": renamed, "changed": changed}))
+    Ok(json!({"renamed": renamed, "changed": changed, "uncheckedGlyphs": unchecked_glyphs}))
 }
 
 #[derive(Default, serde::Serialize)]
@@ -614,12 +628,33 @@ fn map_artboards(
 }
 
 fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: bool, margin: u16, sample: Option<&str>) -> Result<Letters, String> {
+    collect_outlines_with_drafts(doc, sequence, baseline, auto_space, margin, sample, false)
+}
+
+fn collect_outlines_with_drafts(
+    doc: &Document,
+    sequence: &str,
+    baseline: u16,
+    auto_space: bool,
+    margin: u16,
+    sample: Option<&str>,
+    allow_drafts: bool,
+) -> Result<Letters, String> {
     if margin > 500 {
         return Err("Use an integer margin from 0 to 500.".into());
     }
     let doc = &*doc.without_edit_modes();
     let (mut letters, boards) = map_artboards(doc, sequence, baseline, auto_space, sample)?;
     let mut shapes = std::collections::BTreeMap::<char, Vec<(PathData, FillRule)>>::new();
+    let mut drafts = std::collections::BTreeSet::new();
+    let mut unfinished = |ch, message| {
+        if allow_drafts {
+            drafts.insert(ch);
+            Ok(())
+        } else {
+            Err(format!("{message}\n{ch}"))
+        }
+    };
     let mut stack: Vec<_> = doc.layers.iter().map(|node| (node, false)).collect();
     let symbols = doc.symbol_boxes();
     while let Some((node, clipped)) = stack.pop() {
@@ -659,40 +694,54 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
         }
         let Some(&(ch, _, matrix)) = boards.iter().find(|(_, r, _)| r.contains(b.center())) else { continue };
         if doc.artboards.iter().filter(|board| board.rect.contains(b.center())).nth(1).is_some() {
-            return Err(format!("Overlapping artboards make the mapping ambiguous.\n{ch}"));
+            unfinished(ch, "Overlapping artboards make the mapping ambiguous.")?;
+            continue;
         }
         if clipped {
-            return Err(format!("Expand group and layer appearances, traces, compound shapes and effects and flatten masks before exporting.\n{ch}"));
+            unfinished(ch, "Expand group and layer appearances, traces, compound shapes and effects and flatten masks before exporting.")?;
+            continue;
         }
-        let p = path.ok_or_else(|| format!("Convert the artwork to paths.\n{ch}"))?;
+        let Some(p) = path else {
+            unfinished(ch, "Convert the artwork to paths.")?;
+            continue;
+        };
         if !filled {
             if node.appearance.has_drawn_stroke() {
-                return Err(format!("Apply a fill or expand strokes before exporting.\n{ch}"));
+                unfinished(ch, "Apply a fill or expand strokes before exporting.")?;
             }
             continue;
         }
         let rule = match &node.kind {
             vectorcraft_doc::NodeKind::Path { rule, .. } | vectorcraft_doc::NodeKind::Compound { rule, .. } => *rule,
-            _ => return Err(format!("Convert the artwork to paths.\n{ch}")),
+            _ => {
+                unfinished(ch, "Convert the artwork to paths.")?;
+                continue;
+            }
         };
         let transformed = matrix * p;
         if !transformed.is_finite() {
-            return Err(format!("The glyph outline is invalid.\n{ch}"));
+            unfinished(ch, "The glyph outline is invalid.")?;
+            continue;
         }
         let pd = PathData::from_bezpath(&transformed);
         if pd.subpaths.iter().any(|s| !s.closed) {
-            return Err(format!("Close all paths on this artboard.\n{ch}"));
+            unfinished(ch, "Close all paths on this artboard.")?;
+            continue;
         }
         shapes.entry(ch).or_default().push((pd, rule));
     }
     for (ch, paths) in shapes {
+        if drafts.contains(&ch) {
+            continue;
+        }
         let outline = match paths.as_slice() {
             [(p, FillRule::NonZero)] if !auto_space && sample.is_none() && p.to_bezpath().area() != 0. => p.to_bezpath(),
             _ => {
                 let refs: Vec<_> = paths.iter().map(|(p, r)| (p, *r)).collect();
-                craft_pathops::try_boolean_n(&refs, |inside| !inside.is_empty())
-                    .map_err(|e| format!("The glyph paths could not be combined.\n{ch} {e:?}"))?
-                    .to_bezpath()
+                match craft_pathops::try_boolean_n(&refs, |inside| !inside.is_empty()) {
+                    Ok(path) => path.to_bezpath(),
+                    Err(error) => return Err(format!("The glyph paths could not be combined.\n{ch} {error:?}")),
+                }
             }
         };
         if let Some(entry) = letters.glyphs.get_mut(&ch) {
@@ -702,7 +751,11 @@ fn collect_outlines(doc: &Document, sequence: &str, baseline: u16, auto_space: b
     if auto_space {
         for (ch, _, _) in boards {
             if let Some(glyph) = letters.glyphs.get_mut(&ch).filter(|glyph| !glyph.0.is_empty()) {
-                *glyph = crate::font_spacing::spacing(&glyph.0, margin).map_err(|e| format!("{e}\n{ch}"))?;
+                if allow_drafts {
+                    glyph.1 = crate::font_spacing::fitted_advance(&glyph.0, margin).map_err(|e| format!("{e}\n{ch}"))?;
+                } else {
+                    *glyph = crate::font_spacing::spacing(&glyph.0, margin).map_err(|e| format!("{e}\n{ch}"))?;
+                }
             }
         }
     }
@@ -728,6 +781,63 @@ mod tests {
         let result = session.execute(command, &args)?;
         assert_eq!(result["changed"], true);
         assert_eq!(result["renamed"], json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn assignment_saves_fitted_spacing_with_the_repaired_mapping() -> crate::Result<()> {
+        let mut session = crate::Session::new();
+        session.add_document(Document::new(200., 100.), None);
+        session.execute("document.setFontSettings", &json!({"family": "Assignment", "sequence": "A"}))?;
+        session.edit("Resize glyph artboard", |doc, _| {
+            doc.artboards[0].rect.y1 = doc.artboards[0].rect.y0 + 10.;
+            Ok(())
+        })?;
+        let args = json!({"indices": [0], "characters": "B", "useArtboardNames": true, "autoSpace": true});
+        let result = session.execute("document.assignFontGlyphs", &args)?;
+        assert_eq!(result["changed"], true);
+        assert_eq!(result["uncheckedGlyphs"], "B");
+        assert_eq!(session.doc()?.doc.unknown[KEY]["autoSpace"], true);
+        assert_eq!(session.doc()?.doc.artboards[0].name, "U+0042");
+        session.execute("edit.undo", &json!({}))?;
+        assert_eq!(session.doc()?.doc.unknown[KEY]["autoSpace"], false);
+        assert_eq!(session.doc()?.doc.unknown[KEY]["sequence"], "A");
+        Ok(())
+    }
+
+    #[test]
+    fn assignment_checks_fitted_advances_when_fixed_glyphs_are_ready() -> crate::Result<()> {
+        let mut doc = Document::new(16_000., 1000.);
+        doc.artboards[0].name = "A".into();
+        let layer = doc.layers[0].id;
+        let outline = shapes::rectangle(Rect::new(20., 100., 15_980., 600.));
+        let node = Node::path(doc.alloc_id(), outline, Appearance::default_art());
+        doc.insert(Some(layer), 0, node).map_err(|error| bad("document.assignFontGlyphs", error.to_string()))?;
+        let mut session = crate::Session::new();
+        session.add_document(doc, None);
+        session.execute("document.setFontSettings", &json!({"family": "Assignment"}))?;
+        let args = json!({"indices": [0], "characters": "B", "autoSpace": true});
+        assert!(session.execute("document.assignFontGlyphs", &args).is_err());
+        assert_eq!(session.doc()?.doc.artboards[0].name, "A");
+        assert_eq!(session.doc()?.doc.unknown[KEY]["autoSpace"], false);
+        session.edit("Widen glyph artboard", |doc, _| {
+            doc.artboards[0].rect.x1 += 20.;
+            let mut board = doc.artboards[0].clone();
+            board.id = 2;
+            board.name = "C".into();
+            board.rect = Rect::new(16_040., 0., 16_640., 1000.);
+            doc.artboards.push(board);
+            let mut sketch = BezPath::new();
+            sketch.move_to((16_100., 100.));
+            sketch.line_to((16_300., 150.));
+            sketch.line_to((16_200., 300.));
+            let layer = doc.layers[0].id;
+            let node = Node::path(doc.alloc_id(), PathData::from_bezpath(&sketch), Appearance::default_art());
+            doc.insert(Some(layer), 1, node).map_err(|error| bad("document.assignFontGlyphs", error.to_string()))?;
+            Ok(())
+        })?;
+        assert!(session.execute("document.assignFontGlyphs", &args).unwrap_err().to_string().contains("16,000-unit advance"));
+        assert_eq!(session.doc()?.doc.artboards[0].name, "A");
         Ok(())
     }
 
