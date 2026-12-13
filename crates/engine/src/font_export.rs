@@ -196,6 +196,9 @@ pub(crate) fn audit_command(session: &mut crate::Session, p: &Value) -> crate::R
     if options.keys().any(|key| !matches!(key.as_str(), "sequence" | "baseline" | "autoSpace" | "margin" | "features")) {
         return Err(bad(CMD, "Unknown font audit option."));
     }
+    if p.get("features").is_some_and(|value| !value.is_object()) {
+        return Err(bad(CMD, "Use an object for font features."));
+    }
     if p.get("features").and_then(Value::as_object).is_some_and(|features| features.keys().any(|key| key != "weightMasters")) {
         return Err(bad(CMD, "The audit accepts only weightMasters as a feature override."));
     }
@@ -221,15 +224,17 @@ pub(crate) fn audit_command(session: &mut crate::Session, p: &Value) -> crate::R
     let margin = bounded("margin", default_margin(), 500, "Use an integer margin from 0 to 500.")?;
     let auto_space =
         option("autoSpace").map(|v| v.as_bool().ok_or_else(|| bad(CMD, "autoSpace must be a boolean."))).transpose()?.unwrap_or_default();
-    let features = option("features")
-        .map(|value| {
-            if !value.is_object() {
-                return Err(bad(CMD, "Use an object for font features."));
-            }
-            serde_json::from_value(value.clone()).map_err(|error| bad(CMD, error.to_string()))
-        })
+    let weight_override = p.get("features").and_then(|value| value.get("weightMasters"));
+    let saved_features = saved.and_then(|value| value.get("features"));
+    if weight_override.is_none() && saved_features.is_some_and(|value| !value.is_object()) {
+        return Err(bad(CMD, "Use an object for the saved font features."));
+    }
+    let weight_masters = weight_override
+        .or_else(|| saved_features.and_then(|value| value.get("weightMasters")))
+        .map(|value| value.as_str().ok_or_else(|| bad(CMD, "weightMasters must be text.")))
         .transpose()?
         .unwrap_or_default();
+    let features = Features { weight_masters: weight_masters.into(), ..Default::default() };
     let result = outline_audit(doc, sequence, baseline, auto_space, margin, &features).map_err(|error| bad(CMD, error))?;
     Ok(json!(result))
 }
@@ -824,17 +829,11 @@ fn collect_with_diagnostics(
         shapes.entry(ch).or_default().push((pd, rule));
     }
     for (ch, paths) in shapes {
-        let outline = match paths.as_slice() {
-            [(p, FillRule::NonZero)] if !auto_space && sample.is_none() && p.to_bezpath().area() != 0. => p.to_bezpath(),
-            _ => {
-                let refs: Vec<_> = paths.iter().map(|(p, r)| (p, *r)).collect();
-                match craft_pathops::try_boolean_n(&refs, |inside| !inside.is_empty()) {
-                    Ok(path) => path.to_bezpath(),
-                    Err(e) => {
-                        report(ch, format!("The glyph paths could not be combined.\n{ch} {e:?}"))?;
-                        continue;
-                    }
-                }
+        let outline = match combine_outlines(&paths, !auto_space && sample.is_none()) {
+            Ok(outline) => outline,
+            Err(error) => {
+                report(ch, format!("The glyph paths could not be combined.\n{ch} {error}"))?;
+                continue;
             }
         };
         if let Some(entry) = letters.glyphs.get_mut(&ch) {
@@ -852,15 +851,29 @@ fn collect_with_diagnostics(
         }
     }
     if auditing {
-        for (&ch, (outline, _)) in letters.iter() {
-            if !outline.is_empty()
-                && let Err(error) = crate::font_design::outline(outline)
-            {
-                report(ch, format!("TrueType could not encode this outline.\n{error}"))?;
-            }
-        }
+        report_unencodable_outlines(&letters, &mut report)?;
     }
     Ok(letters)
+}
+
+fn report_unencodable_outlines(letters: &Letters, report: &mut impl FnMut(char, String) -> Result<(), String>) -> Result<(), String> {
+    for (&ch, (outline, _)) in letters.iter().filter(|(_, (outline, _))| !outline.is_empty()) {
+        if let Err(error) = crate::font_design::outline(outline) {
+            report(ch, format!("TrueType could not encode this outline.\n{error}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn combine_outlines(paths: &[(PathData, FillRule)], preserve_single: bool) -> Result<BezPath, String> {
+    if preserve_single && let [(outline, FillRule::NonZero)] = paths {
+        let outline = outline.to_bezpath();
+        if outline.area() != 0. {
+            return Ok(outline);
+        }
+    }
+    let refs: Vec<_> = paths.iter().map(|(path, rule)| (path, *rule)).collect();
+    craft_pathops::try_boolean_n(&refs, |inside| !inside.is_empty()).map(|path| path.to_bezpath()).map_err(|error| format!("{error:?}"))
 }
 
 #[cfg(test)]
@@ -895,6 +908,12 @@ mod tests {
         let results = session.execute("document.auditFontOutlines", &json!({"features": {"weightMasters":"A=Z"}}))?;
         assert_eq!(results["issues"].as_array().map(Vec::len), Some(3));
         assert!(results["weightError"].is_string());
+        session.edit("Save audit settings", |doc, _| {
+            doc.unknown.insert(KEY.into(), json!({"features": {"weightMasters": "A=Z"}}));
+            Ok(())
+        })?;
+        assert!(session.execute("document.auditFontOutlines", &json!({"features": {}}))?["weightError"].is_string());
+        assert!(session.execute("document.auditFontOutlines", &json!({"features": {"weightMasters": ""}}))?["weightError"].is_null());
         assert!(session.execute("document.auditFontOutlines", &json!({"baseline": 1001})).is_err());
         assert!(session.execute("document.auditFontOutlines", &json!({"baseline": null})).is_err());
         let mut drawing = (*session.doc()?.doc).clone();
