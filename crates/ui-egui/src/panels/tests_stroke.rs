@@ -1268,3 +1268,44 @@ fn rebasing_a_tool_preview_drops_an_unfinished_weight() {
         assert_ne!(stroke_of(&p.app(), b).width, 8.0, "the unfinished expression reaches no other stroke");
     }
 }
+
+/// The Control bar's weight field, focused at 72 pt under the pointer, after the wheel `frames` (each inner list is one
+/// frame's events) and the end of the wheel gesture: the weight it leaves.
+fn weight_after_wheel(frames: &[Vec<egui::Event>]) -> f64 {
+    let mut app = app_with_rect();
+    run(&mut app, "stroke.set", json!({"weight": 72}));
+    let id = app.session.active().unwrap().selection.objects[0];
+    let mut p = Panel::new(app, show_link_field);
+    p.click_role("Weight", Role::SPIN_BUTTON);
+    p.advance(1.0);
+    p.frame();
+    for events in frames {
+        p.advance(1.0 / 60.0);
+        p.frame_with(events.clone());
+    }
+    p.advance(1.0);
+    p.frame();
+    p.frame();
+    stroke_of(&p.app(), id).width
+}
+
+/// Every wheel notch steps the Control bar's weight by one point, however the notches arrive: two in one frame or one
+/// event of two lines step as far as single notches. Shift steps ten points a notch.
+#[test]
+fn the_control_bar_weight_steps_once_per_wheel_notch() {
+    let line = |lines: f32, modifiers: Modifiers| egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, lines),
+        phase: egui::TouchPhase::Move,
+        modifiers,
+        source: egui::MouseWheelSource::Wheel,
+    };
+    let up = |lines| line(lines, Modifiers::NONE);
+    let single: Vec<_> = (0..10).map(|_| vec![up(1.0)]).collect();
+    assert_eq!(weight_after_wheel(&single), 82.0, "ten notches, one a frame");
+    let paired: Vec<_> = (0..5).map(|_| vec![up(1.0), up(1.0)]).collect();
+    assert_eq!(weight_after_wheel(&paired), 82.0, "ten notches, two a frame");
+    let doubled: Vec<_> = (0..5).map(|_| vec![up(2.0)]).collect();
+    assert_eq!(weight_after_wheel(&doubled), 82.0, "five events of two lines");
+    assert_eq!(weight_after_wheel(&[vec![line(1.0, Modifiers::SHIFT)]]), 82.0, "a notch with Shift steps ten");
+}
