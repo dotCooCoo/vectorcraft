@@ -161,6 +161,7 @@ and unsupported characters separately.
 Use **Assign glyph artboards** to map selected artboards to characters in
 document order. Enter one character per artboard. If the drawing has a
 saved character sequence, choose to convert it to artboard names.
+If its length differs from the number of artboards, assign all artboards at once.
 The assignment checks for duplicate characters and verifies that saved
 kerning and feature rules still refer to mapped characters. The change
 uses one undo step. Use **Validate TTF** to check weight master outlines.

@@ -133,12 +133,8 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
     }
     let mut assigned: std::collections::BTreeMap<_, _> = indices.iter().copied().zip(characters.chars()).collect();
     if converting && indices.len() != count {
-        let previous = sequence.chars().count();
-        if previous > count {
-            return Err(bad(CMD, "Assign characters to all remaining artboards after deleting an artboard from the saved sequence."));
-        }
-        if (previous..count).any(|index| !assigned.contains_key(&index)) {
-            return Err(bad(CMD, "Assign characters to every artboard beyond the saved character sequence."));
+        if sequence.chars().count() != count {
+            return Err(bad(CMD, "Assign characters to every artboard when the saved sequence has a different length."));
         }
         for (index, ch) in sequence.chars().enumerate() {
             assigned.entry(index).or_insert(ch);
