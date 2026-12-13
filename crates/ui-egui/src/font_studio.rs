@@ -503,7 +503,8 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
                 let page = glyph_page(ui, issues.len(), &mut s.audit_page, lang);
                 for issue in &issues[page] {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button(glyph_label(issue.character)).on_hover_text(tr("Go to glyph artboard")).clicked() {
+                        let jump_label = format!("{} {}", tr("Go to glyph artboard"), glyph_label(issue.character));
+                        if ui.button(jump_label).clicked() {
                             jump = Some(issue.index);
                         }
                         ui.label(crate::i18n::tr(lang, &issue.message));
