@@ -1,6 +1,7 @@
-//! The sentence the Preferences dialog shows under its fields for the setting under the pointer,
-//! or for the setting whose control has the keyboard focus, by the setting's key, in English.
-//! Every sentence has a row in each complete catalog.
+//! The sentence that describes each setting, by the setting's key, in English. The Preferences
+//! window shows the sentence of the setting whose control has the keyboard focus, else of the
+//! setting under the pointer, in one line under the page; search matches it too. Every sentence
+//! has a row in each complete catalog.
 
 /// (preference key, sentence), in the order the dialog lists the settings.
 pub(crate) const DESCRIPTIONS: &[(&str, &str)] = &[

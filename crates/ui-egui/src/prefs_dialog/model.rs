@@ -108,8 +108,8 @@ pub(super) struct Live<'a> {
 }
 
 /// `text` as a string that lives for the process, once per distinct text: rows borrow their help and search text,
-/// and a row's help joins translated notes, so it has no owner to borrow from. The set is bounded by the notes and
-/// descriptions in the catalogs.
+/// and a row's help joins translated notes, so it has no owner to borrow from. The set is bounded by the notes in
+/// the catalogs.
 fn intern(text: String) -> &'static str {
     static POOL: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
     let mut pool = POOL.lock().unwrap_or_else(PoisonError::into_inner);
@@ -259,18 +259,21 @@ impl Live<'_> {
         }
     }
 
-    /// A row's help: its notes, then the setting's sentence, one paragraph each.
+    /// A row's help: its notes, one paragraph each.
     fn help(&self, key: &str) -> Option<&'static str> {
-        let mut paragraphs = self.notes(key);
-        paragraphs.extend(descriptions::description(key).map(|d| tl!(d).to_string()));
-        (!paragraphs.is_empty()).then(|| intern(paragraphs.join("\n")))
+        let notes = self.notes(key);
+        (!notes.is_empty()).then(|| intern(notes.join("\n")))
     }
 
-    /// The row `key`: its label, search text, help and state.
+    /// The row `key`: its label, search text, help, description and state. The window shows the description of the
+    /// hovered or focused row in the line under the page.
     fn row<'s>(&'s self, key: &'s str, label: &'static str, english: &'static str, kind: RowKind<'s>) -> RowSpec<'s> {
-        let row = RowSpec::new(key, label, kind).keywords(keywords(key, english)).visible(self.visible(key)).enabled(self.enabled(key));
-        match self.help(key) {
-            Some(help) => row.help(help),
+        let mut row = RowSpec::new(key, label, kind).keywords(keywords(key, english)).visible(self.visible(key)).enabled(self.enabled(key));
+        if let Some(help) = self.help(key) {
+            row = row.help(help);
+        }
+        match descriptions::description(key) {
+            Some(description) => row.description(tl!(description)),
             None => row,
         }
     }

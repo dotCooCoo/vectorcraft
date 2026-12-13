@@ -49,6 +49,19 @@ fn row_state(a: &mut VectorcraftApp, key: &str) -> Option<(bool, Option<String>)
     })
 }
 
+/// The description of the visible row of `key`.
+fn row_description(a: &mut VectorcraftApp, key: &str) -> Option<String> {
+    let tail = format!(".{key}");
+    with_pages(a, |pages| {
+        pages
+            .iter()
+            .flat_map(|p| &p.groups)
+            .flat_map(|g| &g.rows)
+            .find(|r| r.visible && (r.key == key || r.key.ends_with(&tail)))
+            .and_then(|r| r.description.map(str::to_string))
+    })
+}
+
 /// Two values equal, numbers by value so `4` and `4.0` agree.
 fn same(a: &Value, b: &Value) -> bool {
     match (a.as_f64(), b.as_f64()) {
@@ -930,9 +943,10 @@ fn preferences_explains_unavailable_scratch_disk_and_legacy_clipboard_controls()
         ("copyAicb", "do not use a legacy vector clipboard format yet"),
         ("aicbMode", "does not use it yet"),
     ] {
-        let (enabled, help) = row_state(&mut a, key).unwrap_or_else(|| panic!("missing row {key}"));
+        let (enabled, _) = row_state(&mut a, key).unwrap_or_else(|| panic!("missing row {key}"));
         assert!(!enabled, "{key} is disabled until its feature is available");
-        assert!(help.is_some_and(|h| h.contains(explanation)), "{key} explains why it is unavailable");
+        let description = row_description(&mut a, key);
+        assert!(description.is_some_and(|d| d.contains(explanation)), "{key} explains why it is unavailable");
     }
 }
 
@@ -2226,4 +2240,77 @@ fn search_finds_settings_by_section_title_and_other_words() {
     assert_ne!(grid, "Grid", "German translates Grid");
     let words = model::keywords_in(de, "gridColor", "Color");
     assert!(craft::ui::patterns::preferences::matches(&Matcher::new(&Folder::new("de"), grid), "", words, ""), "{words}");
+}
+
+/// One frame of the whole app with the open window and `events` → each text it drew, with its place.
+fn description_frame(a: &mut VectorcraftApp, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+    let ctx = a.ui_ctx.clone().expect("a window context");
+    let time = ctx.input(|i| i.time) + 0.1;
+    let raw = egui::RawInput {
+        events,
+        time: Some(time),
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+        focused: true,
+        ..Default::default()
+    };
+    let out = crate::testing::app_frame(a, &ctx, raw);
+    crate::tests_removeanchors::shapes_text(&crate::tests_labels::flat_painted_shapes(&out.shapes))
+}
+
+/// The settings' sentences among `texts`, each by its key.
+fn drawn_descriptions(texts: &[(String, egui::Rect)]) -> Vec<&'static str> {
+    descriptions::DESCRIPTIONS.iter().filter(|(_, sentence)| texts.iter().any(|(t, _)| t == sentence)).map(|(key, _)| *key).collect()
+}
+
+/// The General page draws no setting's sentence until the pointer is over a row; then it draws only that row's
+/// sentence, once, and moves on to the next row's sentence when the pointer does.
+#[test]
+fn only_the_sentence_of_the_setting_under_the_pointer_is_drawn() {
+    let mut a = app();
+    open(&mut a, Some("General"));
+    let mut texts = vec![];
+    for _ in 0..4 {
+        texts = description_frame(&mut a, vec![]);
+    }
+    assert_eq!(drawn_descriptions(&texts), Vec::<&str>::new(), "no sentence before the pointer is over a row");
+    for (key, label) in [("keyboardIncrement", "Keyboard Increment"), ("constrainAngle", "Constrain Angle")] {
+        let at = texts.iter().find(|(t, _)| t.starts_with(label)).map(|(_, r)| r.center()).unwrap_or_else(|| panic!("no {label} in {texts:?}"));
+        description_frame(&mut a, vec![egui::Event::PointerMoved(at)]);
+        for _ in 0..3 {
+            texts = description_frame(&mut a, vec![]);
+        }
+        assert_eq!(drawn_descriptions(&texts), [key], "only {key}'s sentence with the pointer on {label}");
+        let sentence = descriptions::description(key).expect("a sentence");
+        assert_eq!(texts.iter().filter(|(t, _)| t == sentence).count(), 1, "{key}'s sentence is drawn once");
+    }
+}
+
+/// With the keyboard focus on a setting's control, the window draws that setting's sentence and no other.
+#[test]
+fn only_the_sentence_of_the_focused_setting_is_drawn() {
+    let mut a = app();
+    open(&mut a, Some("General"));
+    for _ in 0..4 {
+        description_frame(&mut a, vec![]);
+    }
+    let tab = egui::Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    let mut shown = vec![];
+    for _ in 0..40 {
+        description_frame(&mut a, vec![tab.clone()]);
+        shown = drawn_descriptions(&description_frame(&mut a, vec![]));
+        if !shown.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(shown.len(), 1, "one sentence for the focused control: {shown:?}");
+    let first = shown[0];
+    for _ in 0..40 {
+        description_frame(&mut a, vec![tab.clone()]);
+        shown = drawn_descriptions(&description_frame(&mut a, vec![]));
+        if shown != [first] {
+            break;
+        }
+    }
+    assert_eq!(shown.len(), 1, "one sentence after focus moves on: {shown:?}");
+    assert_ne!(shown[0], first, "the sentence follows the focus");
 }
