@@ -161,27 +161,22 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
     let changed = converting || !edits.is_empty();
     let renamed: Vec<_> = edits.iter().map(|(index, _)| *index).collect();
     let settings = saved.map(|saved| serde_json::from_value::<Settings>(saved.clone()).map_err(|error| bad(CMD, error.to_string()))).transpose()?;
-    let check_mapping = |doc: &Document| -> crate::Result<()> {
-        if let Some(settings) = &settings {
-            let (mut letters, _) = map_artboards(doc, "", settings.baseline, settings.auto_space, None).map_err(|error| bad(CMD, error))?;
-            settings.features.apply(&mut letters).map_err(|error| bad(CMD, error))?;
-            validate(&letters, &settings.family, &settings.pairs).map_err(|error| bad(CMD, error))?;
-        }
-        Ok(())
-    };
+    if let Some(settings) = &settings {
+        let glyphs = seen.into_iter().map(|ch| (ch, (BezPath::new(), 1))).collect();
+        let mut letters = Letters { baseline: settings.baseline as i16, glyphs, plan: Default::default() };
+        settings.features.apply(&mut letters).map_err(|error| bad(CMD, error))?;
+        validate(&letters, &settings.family, &settings.pairs).map_err(|error| bad(CMD, error))?;
+    }
     if changed {
         session.edit("Assign Glyph Artboards", move |doc, _| {
             for (index, name) in edits {
                 doc.artboards[index].name = name;
             }
-            check_mapping(doc)?;
             if converting && let Some(saved) = doc.unknown.get_mut(KEY) {
                 saved["sequence"] = "".into();
             }
             Ok(())
         })?;
-    } else {
-        check_mapping(doc)?;
     }
     Ok(json!({"renamed": renamed, "changed": changed}))
 }
