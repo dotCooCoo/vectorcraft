@@ -692,4 +692,12 @@ impl LayerTree for LayerRows {
             Some(_) => false,
         }
     }
+
+    /// Only layers lie at the top level: an object or a ruler guide dropped over any part of a top
+    /// row goes into that layer. In isolation mode nothing lies beside the isolated art, so a sublayer
+    /// dropped there goes into it too.
+    fn top_level_takes(&self, rows: &[LayerRowKey<RowId>]) -> bool {
+        let layer = |key: &LayerRowKey<RowId>| matches!(key, LayerRowKey::Layer(RowId::Node(id)) if self.doc.node(*id).is_some_and(Node::is_layer));
+        self.root.is_none() && rows.iter().all(layer)
+    }
 }

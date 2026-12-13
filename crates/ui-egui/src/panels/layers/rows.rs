@@ -537,9 +537,10 @@ fn place(position: LayerPosition) -> &'static str {
 /// Rows dropped above, below or into a row (Alt copies): layers, groups and objects move there
 /// (`layer.move`); ruler guides go to the layer of the row, its own for a layer (`guide.setLayer`).
 /// A place beside a ruler guide's row is at the top of its layer's art; a place just above a
-/// spine's row is below the blend's last key object. Rows dropped in the empty space under the last
+/// spine's row is below the blend's last key object. Layers dropped in the empty space under the last
 /// row arrive as a place after the bottom layer (`layer_drop` in craft-layers' `panel/drag.rs`); the
-/// engine's `layer.move` takes the bottom layer there only as a copy (#8237).
+/// engine's `layer.move` takes the bottom layer there only as a copy (#8237). Objects dropped there
+/// arrive as a place in the bottom layer ([`LayerTree::top_level_takes`](craft::layers::ui::tree::LayerTree)).
 fn drop_command(tree: &DocLayers<'_>, mv: &LayerMove<RowId>) -> Option<(String, Value)> {
     // Only where the list takes the rows (in isolation mode, inside the isolated art): the group they
     // land in is the target, or the one holding it.
