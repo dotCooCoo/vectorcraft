@@ -138,18 +138,40 @@ pub fn outline_audit(
     let mut diagnostics = Vec::new();
     let mut letters = collect_with_diagnostics(doc, sequence, baseline, auto_space, margin, None, Some(&mut diagnostics))?;
     let weight_error = Features { weight_masters: features.weight_masters.clone(), ..Default::default() }.apply(&mut letters).err();
+    let reported: std::collections::BTreeSet<_> = diagnostics
+        .iter()
+        .filter(|(_, error)| !matches!(error.as_str(), "Outline bounds may overlap this artboard." | "The outline extends outside its artboard."))
+        .map(|(ch, _)| *ch)
+        .collect();
     let mut incomplete: std::collections::BTreeSet<_> = diagnostics
         .iter()
-        .filter(|(_, error)| !matches!(error.as_str(), "The outline extends outside its artboard." | "Outline bounds may overlap this artboard."))
+        .filter(|(_, error)| {
+            !matches!(
+                error.as_str(),
+                "The outline extends outside its artboard." | "Outline bounds may overlap this artboard." | "The outline has zero width or height."
+            )
+        })
         .map(|(ch, _)| *ch)
         .collect();
     for (&ch, (outline, _)) in letters.iter() {
-        if outline.is_empty() && incomplete.insert(ch) {
-            diagnostics.push((ch, "Draw a closed outline for this glyph.".into()));
+        if outline.is_empty() {
+            incomplete.insert(ch);
+            if !reported.contains(&ch) {
+                diagnostics.push((ch, "Draw a closed outline for this glyph.".into()));
+            }
         }
     }
+    let usable = |ch| {
+        !incomplete.contains(&ch)
+            && letters.get(&ch).is_some_and(|(path, _)| {
+                path.subpaths().all(|contour| {
+                    let bounds = contour.bounding_box();
+                    bounds.width() > 0. && bounds.height() > 0.
+                })
+            })
+    };
     for (&base, &master) in &letters.plan.masters {
-        if incomplete.contains(&base) || incomplete.contains(&master) {
+        if !usable(base) || !usable(master) {
             continue;
         }
         if let Err(error) = crate::font_opentype::weight_deltas(&letters, base, master) {
@@ -887,6 +909,36 @@ mod tests {
                 audit.issues.iter().any(|issue| issue.character == character && issue.message == "Overlapping artboards make the mapping ambiguous.")
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn audit_compares_usable_masters_after_reporting_a_collapsed_contour() -> crate::Result<()> {
+        let mut doc = Document::new(600., 1000.);
+        doc.artboards[0].name = "A".into();
+        let mut board = doc.artboards[0].clone();
+        board.id = 2;
+        board.name = "B".into();
+        board.rect = Rect::new(640., 0., 1240., 1000.);
+        doc.artboards.push(board);
+        let mut first = BezPath::new();
+        first.move_to((80., 100.));
+        first.line_to((220., 100.));
+        first.line_to((220., 320.));
+        first.close_path();
+        first.move_to((290., 100.));
+        first.line_to((290., 250.));
+        first.close_path();
+        let paths = [PathData::from_bezpath(&first), shapes::rectangle(Rect::new(730., 100., 900., 320.))];
+        let layer = doc.layers[0].id;
+        for (index, path) in paths.into_iter().enumerate() {
+            let node = Node::path(doc.alloc_id(), path, Appearance::default_art());
+            doc.insert(Some(layer), index, node).map_err(|error| bad("audit", error.to_string()))?;
+        }
+        let features = Features { weight_masters: "A=B".into(), ..Default::default() };
+        let audit = outline_audit(&doc, "", 800, true, 50, &features).map_err(|error| bad("audit", error))?;
+        assert!(audit.issues.iter().any(|issue| issue.character == 'A' && issue.message == "The outline has zero width or height."));
+        assert!(audit.issues.iter().any(|issue| issue.character == 'A' && issue.message.contains("weight masters")));
         Ok(())
     }
 
