@@ -564,7 +564,7 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
     if assign {
         s.error.clear();
         s.assigned_artboards = None;
-        let params = serde_json::json!({"indices": picked, "characters": s.assign_characters, "useArtboardNames": s.assign_use_names});
+        let params = serde_json::json!({"indices": picked, "characters": s.assign_characters, "useArtboardNames": s.assign_use_names, "autoSpace": s.auto_space});
         match app.run("document.assignFontGlyphs", params) {
             Ok(result) => {
                 s.assigned_artboards = result["renamed"].as_array().zip(app.session.active()).map(|(items, state)| (state.revision, items.len()));

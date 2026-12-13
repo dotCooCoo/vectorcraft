@@ -101,7 +101,7 @@ pub fn glyph_artboards(doc: &Document, sequence: &str) -> Result<Vec<(char, usiz
 pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::Result<Value> {
     const CMD: &str = "document.assignFontGlyphs";
     let options = p.as_object().ok_or_else(|| bad(CMD, "Specify glyph assignment options."))?;
-    if options.keys().any(|key| !matches!(key.as_str(), "indices" | "characters" | "useArtboardNames")) {
+    if options.keys().any(|key| !matches!(key.as_str(), "indices" | "characters" | "useArtboardNames" | "autoSpace")) {
         return Err(bad(CMD, "Unknown glyph assignment option."));
     }
     if session.tool_editing() {
@@ -161,7 +161,12 @@ pub(crate) fn assign_glyphs(session: &mut crate::Session, p: &Value) -> crate::R
     let changed = converting || !edits.is_empty();
     let renamed: Vec<_> = edits.iter().map(|(index, _)| *index).collect();
     let settings = saved.map(|saved| serde_json::from_value::<Settings>(saved.clone()).map_err(|error| bad(CMD, error.to_string()))).transpose()?;
-    if settings.as_ref().is_none_or(|settings| !settings.auto_space) {
+    let auto_space = p
+        .get("autoSpace")
+        .map(|value| value.as_bool().ok_or_else(|| bad(CMD, "autoSpace must be a boolean.")))
+        .transpose()?
+        .unwrap_or_else(|| settings.as_ref().is_some_and(|settings| settings.auto_space));
+    if !auto_space {
         for (index, _) in &edits {
             let bounds = doc.artboards[*index].rect;
             if !(1.0..=16000.).contains(&(bounds.width() * (1000. / bounds.height())).round()) {
