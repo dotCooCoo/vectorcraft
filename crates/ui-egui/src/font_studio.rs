@@ -508,7 +508,12 @@ pub(crate) fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
                         }
                         ui.label(crate::i18n::tr(lang, &issue.message));
                         if !issue.detail.is_empty() {
-                            ui.label(&issue.detail);
+                            let detail = if issue.message == "TrueType could not encode this outline." {
+                                crate::i18n::tr(lang, &issue.detail)
+                            } else {
+                                &issue.detail
+                            };
+                            ui.label(detail);
                         }
                     });
                 }

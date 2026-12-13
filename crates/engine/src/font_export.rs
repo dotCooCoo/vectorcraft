@@ -176,7 +176,12 @@ pub(crate) fn audit_command(session: &mut crate::Session, p: &Value) -> crate::R
     }
     let doc = &session.doc()?.doc;
     let saved = doc.unknown.get(KEY);
-    let option = |key| p.get(key).or_else(|| saved.and_then(|saved| saved.get(key)).filter(|value| key != "baseline" || !value.is_null()));
+    let option = |key| {
+        if let Some(explicit) = p.get(key) {
+            return Some(explicit);
+        }
+        saved.and_then(|saved| saved.get(key)).filter(|value| key != "baseline" || !value.is_null())
+    };
     let sequence = option("sequence")
         .map(|value| value.as_str().ok_or_else(|| bad(CMD, "The character sequence must be text.")))
         .transpose()?
@@ -679,6 +684,9 @@ fn collect_with_diagnostics(
             report(ch, format!("Overlapping artboards make the mapping ambiguous.\n{ch}"))?;
             continue;
         }
+        if auditing && (b.x0 < board.x0 || b.y0 < board.y0 || b.x1 > board.x1 || b.y1 > board.y1) {
+            report(ch, "The outline extends outside its artboard.".into())?;
+        }
         if clipped {
             report(ch, format!("Expand group and layer appearances, traces, compound shapes and effects and flatten masks before exporting.\n{ch}"))?;
             continue;
@@ -706,9 +714,6 @@ fn collect_with_diagnostics(
             continue;
         }
         let pd = PathData::from_bezpath(&transformed);
-        if auditing && (b.x0 < board.x0 || b.y0 < board.y0 || b.x1 > board.x1 || b.y1 > board.y1) {
-            report(ch, "The outline extends outside its artboard.".into())?;
-        }
         if pd.subpaths.iter().any(|s| !s.closed) {
             report(ch, format!("Close all paths on this artboard.\n{ch}"))?;
             continue;
@@ -798,6 +803,7 @@ mod tests {
         assert_eq!(results["issues"].as_array().map(Vec::len), Some(3));
         assert!(results["weightError"].is_string());
         assert!(session.execute("document.auditFontOutlines", &json!({"baseline": 1001})).is_err());
+        assert!(session.execute("document.auditFontOutlines", &json!({"baseline": null})).is_err());
         Ok(())
     }
 
