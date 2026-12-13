@@ -354,6 +354,7 @@ mod tests {
         let (app, id) = app_with_shape("gear");
         let mut panel = Panel::new(app, show);
         let undo = undo_len(&panel.app());
+        let before = shape_of(&panel.app(), id);
         panel.click_role("W", Role::SPIN_BUTTON);
         panel.key(Key::A, Modifiers::COMMAND);
         panel.type_text("160");
@@ -365,7 +366,7 @@ mod tests {
         panel.key(Key::Enter, Modifiers::NONE);
         panel.frame();
         let mut app = panel.app();
-        assert_eq!(shape_of(&app, id), typed, "an empty field leaves the last width");
+        assert_eq!(shape_of(&app, id), before, "an emptied field puts back the width from before the typing");
         assert_eq!(undo_len(&app), undo + 1, "the edit is one undo step");
         app.run("shape.rectangle", json!({"x": 10, "y": 10, "width": 40, "height": 40})).unwrap();
         assert_eq!(undo_len(&app), undo + 2, "the next edit is a step of its own");
