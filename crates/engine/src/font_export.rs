@@ -174,6 +174,9 @@ pub(crate) fn audit_command(session: &mut crate::Session, p: &Value) -> crate::R
     if options.keys().any(|key| !matches!(key.as_str(), "sequence" | "baseline" | "autoSpace" | "margin" | "features")) {
         return Err(bad(CMD, "Unknown font audit option."));
     }
+    if p.get("features").and_then(Value::as_object).is_some_and(|features| features.keys().any(|key| key != "weightMasters")) {
+        return Err(bad(CMD, "The audit accepts only weightMasters as a feature override."));
+    }
     let doc = &session.doc()?.doc;
     let saved = doc.unknown.get(KEY);
     let option = |key| {
@@ -571,12 +574,16 @@ fn map_artboards(
         let scale = 1000. / r.height();
         let width = (r.width() * scale).round();
         if !r.is_finite() || r.height() <= 0. || r.width() <= 0. || !scale.is_finite() {
+            if auditing {
+                letters.glyphs.insert(ch, (BezPath::new(), 0));
+                continue;
+            }
             return Err(format!("The glyph artboard has an invalid size.\n{ch}"));
         }
         letters.glyphs.insert(ch, (BezPath::new(), if auto_space { 1 } else { width as u16 }));
         boards.push((ch, r, Affine::new([scale, 0., 0., -scale, -r.x0 * scale, r.y0 * scale + f64::from(baseline)])));
     }
-    if boards.is_empty() {
+    if letters.is_empty() {
         return Err("Name each glyph artboard with a character or a code such as U+0041.".into());
     }
     if let Some(text) = sample {
@@ -625,7 +632,7 @@ fn collect_with_diagnostics(
     }
     let doc = &*doc.without_edit_modes();
     let (mut letters, boards) = map_artboards(doc, sequence, baseline, auto_space, sample, auditing)?;
-    if auditing && !auto_space {
+    if auditing {
         for (&ch, (_, advance)) in letters.iter() {
             if !(1..=16000).contains(advance) {
                 report(ch, "The glyph artboard has an invalid size.".into())?;
@@ -804,6 +811,11 @@ mod tests {
         assert!(results["weightError"].is_string());
         assert!(session.execute("document.auditFontOutlines", &json!({"baseline": 1001})).is_err());
         assert!(session.execute("document.auditFontOutlines", &json!({"baseline": null})).is_err());
+        let mut drawing = (*session.doc()?.doc).clone();
+        drawing.artboards[2].rect.y1 = drawing.artboards[2].rect.y0;
+        let audit = outline_audit(&drawing, "", 800, true, 50, &Features::default()).map_err(|error| bad("audit", error))?;
+        assert!(audit.issues.iter().any(|issue| issue.character == 'A' && issue.message == "Close all paths on this artboard."));
+        assert!(audit.issues.iter().any(|issue| issue.character == 'C' && issue.message == "The glyph artboard has an invalid size."));
         Ok(())
     }
 

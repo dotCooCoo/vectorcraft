@@ -163,6 +163,7 @@ zero-width or zero-height outlines, outlines outside their artboards, and
 incompatible weight masters. Select a character in the report to open its
 artboard. Use `document.auditFontOutlines` with optional `sequence`,
 `baseline`, `autoSpace`, `margin`, and `features` for automation.
+An explicit `features` object accepts only `weightMasters`.
 The command returns issues with each character and its artboard index.
 An invalid weight-master rule appears separately in `weightError`.
 Correct that rule to check the master contours.
