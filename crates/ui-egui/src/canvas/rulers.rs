@@ -343,3 +343,40 @@ fn guide(app: &mut VectorcraftApp, ui: &Ui, drag: &GuideDrag) {
     let ends = matches!(drag.phase, GesturePhase::Commit | GesturePhase::Cancel);
     set_drag(ui, GUIDE, (!ends).then_some(state));
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use craft::ui::canvas::{RulerStrip, Rulers};
+    use craft::ui::testing::Fixture;
+    use egui::{Rect, pos2};
+
+    /// The top and left strips' thickness under the app's root values, and under them with `strip` instead.
+    fn strips(strip: Option<RulerStrip>) -> (f32, f32) {
+        let seen = Rc::new(Cell::new((0.0, 0.0)));
+        let shown = Rc::clone(&seen);
+        let mut fx = Fixture::new(move |ui| {
+            let (top, left, _) = Rulers::strips(ui, Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0)));
+            shown.set((top.height(), left.width()));
+        });
+        let mut root = crate::app::root_env(&vectorcraft_engine::Prefs::default(), 1.0, None);
+        if let Some(strip) = strip {
+            root.values.set(strip);
+        }
+        fx.root(root).settle();
+        seen.get()
+    }
+
+    /// The canvas's rulers are the slim strips: thinner than the tall ones that leave room for markers, and as thick
+    /// along the top as down the left.
+    #[test]
+    fn the_canvas_rulers_are_slim_strips() {
+        let (top, left) = strips(None);
+        let (tall_top, tall_left) = strips(Some(RulerStrip::Tall));
+        assert!(top > 0.0 && top < tall_top, "the top strip is thinner than a tall one: {top} against {tall_top}");
+        assert!(left < tall_left, "the left strip is thinner than a tall one: {left} against {tall_left}");
+        assert!((top - left).abs() < 0.5, "both strips are one thickness: {top} and {left}");
+    }
+}
