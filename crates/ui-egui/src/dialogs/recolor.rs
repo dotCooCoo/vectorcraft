@@ -166,7 +166,7 @@ use crate::VectorcraftApp;
 use crate::panels::color::{color_of_values, working_rgb};
 use crate::panels::library_panel;
 use crate::panels::swatches::{DOCUMENT_SWATCHES, colour_libraries, limit_key};
-use crate::panels::{c32, srgba, whole_steps};
+use crate::panels::{c32, ink_steps, srgba, whole_steps};
 
 /// The dialog kind of Recolor Artwork.
 pub const KIND: &str = "recolor";
@@ -3253,7 +3253,8 @@ fn sliders(ui: &mut Ui, feed: &Feed, d: &mut Fields, rows: &mut [Value], row: Op
                 for (k, &(name, lo, hi, unit)) in pair.iter().enumerate() {
                     let n = line * 2 + k;
                     let value = f64::from(comps.get(n).copied().unwrap_or(0.0));
-                    let Some(out) = ChannelRow::new(name, Bind::given(value), whole_steps(lo..=hi))
+                    let rule = if mode == ColorPanelMode::CmykSliders { ink_steps(ui, lo..=hi) } else { whole_steps(lo..=hi) };
+                    let Some(out) = ChannelRow::new(name, Bind::given(value), rule)
                         .short(name)
                         .unit(unit)
                         .track(track(mode, &comps, n, lo, hi))
