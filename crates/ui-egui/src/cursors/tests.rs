@@ -34,6 +34,72 @@ fn every_tool_cursors_hotspot_is_on_its_glyph() {
     assert!(missed.is_empty(), "hotspots off their glyphs: {missed:?}");
 }
 
+/// A context with the app's own root values for a display of `scale` device pixels per point; with `standard`, the same
+/// ones at the framework's standard cursor size.
+fn app_context(scale: f32, standard: bool) -> egui::Context {
+    use craft::ui::runtime::cursor::ToolCursorSize;
+    use craft::ui::runtime::frame::{FrameInput, set_input};
+    let ctx = crate::testing::ui_context();
+    let mut root = crate::app::root_env(&vectorcraft_engine::Prefs::default(), scale, None);
+    if standard {
+        root.values.set(ToolCursorSize::Standard);
+    }
+    set_input(&ctx, FrameInput::new(root));
+    ctx
+}
+
+/// The window image of the painted tool cursor `c` in [`app_context`].
+fn app_image(c: Cursor, scale: f32, standard: bool) -> craft::ui::runtime::cursor::CursorBitmap {
+    use craft::ui::primitives::{painted_image, register_app_icons};
+    use craft::ui::runtime::env::Env;
+    crate::icons::register();
+    register_app_icons(&CURSOR_ICONS);
+    let mut image = None;
+    app_context(scale, standard)
+        .run_ui(Default::default(), |ui| {
+            let cb::Cursor::Painted(painted) = tool_cursor(c) else { panic!("{c:?} is painted") };
+            image = painted_image(&Env::of(ui), &painted, scale);
+        })
+        .textures_delta
+        .clear();
+    image.unwrap_or_else(|| panic!("{c:?} has no image at {scale}"))
+}
+
+/// The width and height in pixels of what `image` draws.
+fn drawn_size(image: &craft::ui::runtime::cursor::CursorBitmap) -> [u16; 2] {
+    let whole = egui::CustomCursorImage { rgba: image.rgba.clone(), size: image.size, hotspot: image.hotspot };
+    trimmed_image(&whole).map_or(whole.size, |cut| cut.size)
+}
+
+/// The display scales Windows offers up to 200%.
+const DISPLAY_SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+
+/// The arrows, a glyph of the framework, a glyph of the app and a glyph with a badge are smaller than the framework's
+/// standard size at every display scale, and the crosshair is never larger than it.
+#[test]
+fn tool_cursors_are_smaller_than_the_standard_size_at_every_display_scale() {
+    for scale in DISPLAY_SCALES {
+        for c in [Cursor::Arrow, Cursor::ArrowHollow, Cursor::DirectAnchor, Cursor::Hand, Cursor::Pen, Cursor::PenAdd] {
+            let (ours, standard) = (drawn_size(&app_image(c, scale, false)), drawn_size(&app_image(c, scale, true)));
+            assert!(ours[0] < standard[0] && ours[1] < standard[1], "{c:?} at {scale}: {ours:?} beside {standard:?}");
+        }
+        let (ours, standard) = (drawn_size(&app_image(Cursor::Crosshair, scale, false)), drawn_size(&app_image(Cursor::Crosshair, scale, true)));
+        assert!(ours[0] <= standard[0] && ours[1] <= standard[1], "the crosshair at {scale}: {ours:?} beside {standard:?}");
+    }
+}
+
+/// The crosshair's lines cover whole pixels at every display scale: each of its pixels is opaque or empty. At the
+/// standard size they are split between pixels at 125%.
+#[test]
+fn the_crosshairs_lines_cover_whole_pixels_at_every_display_scale() {
+    // An alpha within 2 of either end is rounding.
+    let partly = |image: &craft::ui::runtime::cursor::CursorBitmap| image.rgba.as_chunks::<4>().0.iter().any(|px| (3..253).contains(&px[3]));
+    for scale in DISPLAY_SCALES {
+        assert!(!partly(&app_image(Cursor::Crosshair, scale, false)), "{scale}: a line covers part of a pixel");
+    }
+    assert!(partly(&app_image(Cursor::Crosshair, 1.25, true)));
+}
+
 /// One tool switches between these looks as the pointer moves (the Curvature pen over an anchor, the
 /// Selection arrow over a corner handle, the Hand while it pans, a tool that has nothing to act on, the
 /// type tools). The app draws all of them at its own cursor size, so none comes from the desktop's
@@ -143,20 +209,20 @@ fn text_pointers_draw_a_black_beam() {
                     i.and_then(|i| image.rgba.get(i..i + 4)).map_or([0; 4], |px| [px[0], px[1], px[2], px[3]])
                 };
                 assert!(dark(pixel(0, 0)), "{scheme:?} {brightness:?} {c:?}: the stem is black: {:?}", pixel(0, 0));
-                // Five points above the pointer at scale 2, clear of the serif and the tick: the stem has white halo
-                // pixels within two points on each side.
+                // Ten pixels above the pointer at scale 2, clear of the serif and the tick: the stem has white halo
+                // pixels within four pixels on each side.
                 for side in [-1, 1] {
                     let halo = (1..=4).any(|d| white(&pixel(side * d, -10)));
                     assert!(halo, "{scheme:?} {brightness:?} {c:?}: the stem has a white halo on side {side}");
                 }
-                // About three points below the pointer, one row must have a connected black span through the stem.
+                // About five pixels below the pointer, one row must have a connected black span through the stem.
                 // Above it, check both sides on each row, clear of the surrounding dots and excluding the top serif.
                 assert!(
-                    (5..=7).any(|dy| (-3..=3).all(|dx| dark(pixel(dx, dy)))),
+                    (4..=7).any(|dy| (-2..=2).all(|dx| dark(pixel(dx, dy)))),
                     "{scheme:?} {brightness:?} {c:?}: the baseline tick is black across the stem"
                 );
                 assert!(
-                    !(-13..=-2).any(|dy| dark(pixel(-3, dy)) && dark(pixel(3, dy))),
+                    !(-12..=-2).any(|dy| dark(pixel(-2, dy)) && dark(pixel(2, dy))),
                     "{scheme:?} {brightness:?} {c:?}: no tick above the pointer"
                 );
             }
@@ -243,10 +309,10 @@ fn the_painted_pen_nibs_keep_their_breather_holes() {
 
     register_app_icons(&crate::icons::APP_ICONS);
     register_app_icons(&CURSOR_ICONS);
-    crate::testing::ui_context()
+    app_context(4.0, true)
         .run_ui(Default::default(), |ui| {
             let env = Env::of(ui);
-            // The tool marks are black, drawn on the icon's 24-unit box at one point per unit.
+            // The tool marks are black, drawn on the icon's 24-unit box at one point per unit at the standard size.
             let is_ink = |px: &[u8]| px[3] >= 240 && px[..3].iter().all(|value| *value <= 8);
             let scale = 4.0;
             let from_art_units = scale;
@@ -277,13 +343,11 @@ fn the_painted_pen_nibs_keep_their_breather_holes() {
 fn width_cursors_map_to_their_marks_and_draw_distinct_badges() {
     use craft::ui::primitives::{painted_image, register_app_icons};
     use craft::ui::runtime::env::Env;
-    use craft::ui::runtime::frame::{FrameInput, set_input};
 
     register_app_icons(&crate::icons::APP_ICONS);
     register_app_icons(&CURSOR_ICONS);
-    let ctx = crate::testing::ui_context();
-    let prefs = vectorcraft_engine::Prefs::default();
-    set_input(&ctx, FrameInput::new(crate::app::root_env(&prefs, 1.0, None)));
+    // At the standard size, where the icon's box is a whole token beside the arrow.
+    let ctx = app_context(4.0, true);
     ctx.run_ui(Default::default(), |ui| {
         let env = Env::of(ui);
         let scale = 4.0;
