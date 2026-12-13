@@ -1290,7 +1290,7 @@ fn weight_after_wheel(frames: &[Vec<egui::Event>]) -> f64 {
 }
 
 /// Every wheel notch steps the Control bar's weight by one point, however the notches arrive: two in one frame or one
-/// event of two lines step as far as single notches. Shift steps ten points a notch.
+/// event of two lines step as far as single notches. Shift steps by tens: to the next multiple of ten, then ten a notch.
 #[test]
 fn the_control_bar_weight_steps_once_per_wheel_notch() {
     let line = |lines: f32, modifiers: Modifiers| egui::Event::MouseWheel {
@@ -1307,5 +1307,7 @@ fn the_control_bar_weight_steps_once_per_wheel_notch() {
     assert_eq!(weight_after_wheel(&paired), 82.0, "ten notches, two a frame");
     let doubled: Vec<_> = (0..5).map(|_| vec![up(2.0)]).collect();
     assert_eq!(weight_after_wheel(&doubled), 82.0, "five events of two lines");
-    assert_eq!(weight_after_wheel(&[vec![line(1.0, Modifiers::SHIFT)]]), 82.0, "a notch with Shift steps ten");
+    assert_eq!(weight_after_wheel(&[vec![line(1.0, Modifiers::SHIFT)]]), 80.0, "a notch with Shift steps to the next ten");
+    let shifted: Vec<_> = (0..2).map(|_| vec![line(1.0, Modifiers::SHIFT)]).collect();
+    assert_eq!(weight_after_wheel(&shifted), 90.0, "each notch with Shift steps ten");
 }
