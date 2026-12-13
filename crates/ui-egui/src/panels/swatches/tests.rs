@@ -1578,6 +1578,90 @@ fn recent_colors_wrap_at_the_grid_width_in_the_popover() {
     assert!((next.min.x - first.min.x).abs() <= 0.5, "the next line starts under the first cell: {next:?}, {first:?}");
 }
 
+/// The Fill/Stroke pair and the view buttons share the panel's first row, the pair at its start and the buttons at its
+/// end, with no row of their own above the swatches. The find field, when it shows, stands between them and leaves both
+/// in view.
+#[test]
+fn the_view_buttons_stand_at_the_end_of_the_fill_stroke_row() {
+    use crate::tests::panel_harness::Panel;
+    use craft::ui::contract::Role;
+
+    for (width, find) in [(220.0, false), (220.0, true), (600.0, true)] {
+        let mut app = app();
+        app.ui.swatches_show_recent_colors = false;
+        app.ui.swatches_panel.show_find = find;
+        let mut panel = Panel::new(app, show);
+        panel.room(vec2(width, 500.0));
+        panel.frame();
+        let at = format!("{width} wide, find field {find}");
+        let pair = panel.rect("Fill").union(panel.rect("Stroke"));
+        let (grid, list) = (panel.rect("Grid View"), panel.rect("List View"));
+        let corner = panel.rect("Default Fill and Stroke");
+        assert!(grid.center().y > corner.top() && grid.center().y < pair.bottom(), "{at}: {grid:?} is on the row of {pair:?}");
+        assert!(pair.right() < grid.left() && grid.right() <= list.left(), "{at}: the pair leads and the buttons follow");
+        let (start, end) = (corner.left().min(pair.left()), width - list.right());
+        assert!(start >= 0.0 && end >= 0.0 && (start - end).abs() <= 3.0, "{at}: the row spans the panel, {start} and {end} from its edges");
+        let swatches = panel.rect_role("[None]", Role::LIST_ITEM);
+        assert!(swatches.top() - pair.bottom() < grid.height(), "{at}: no row between the pair and the swatches: {swatches:?}");
+        if find {
+            let field = panel.rect("Search");
+            assert!(pair.right() <= field.left() && field.right() <= grid.left(), "{at}: the find field {field:?} is between them");
+        }
+    }
+}
+
+/// Recent Colors stands between the row of the pair and the view buttons and the swatches, starting where the swatches
+/// start.
+#[test]
+fn recent_colors_stand_between_the_fill_stroke_row_and_the_swatches() {
+    use crate::tests::panel_harness::Panel;
+    use craft::ui::contract::Role;
+
+    for draw in [show as fn(&mut VectorcraftApp, &mut Ui), popover] {
+        let mut app = app();
+        art_with_two_recent_colors(&mut app);
+        let name = chip_name(&app.session.recent_colors[0]);
+        let panel = Panel::new(app, draw);
+        let (stroke, list) = (panel.rect("Stroke"), panel.rect("List View"));
+        let chip = panel.rect_role(&name, Role::LIST_BOX_OPTION);
+        let swatch = panel.rect_role("[None]", Role::LIST_ITEM);
+        assert!(chip.top() >= stroke.bottom() && chip.top() >= list.bottom(), "{chip:?} is under {stroke:?} and {list:?}");
+        assert!(swatch.top() >= chip.bottom(), "{swatch:?} is under {chip:?}");
+        assert!((chip.center().x - swatch.center().x).abs() <= 1.0, "{chip:?} starts in the column of {swatch:?}");
+    }
+}
+
+/// The pair in the panel's first row still works: its wells and buttons run their commands, a swatch dropped on the
+/// well behind paints it, and the view buttons change the view.
+#[test]
+fn the_pair_and_the_view_buttons_work_in_their_shared_row() {
+    use crate::tests::panel_harness::Panel;
+    use craft::ui::contract::Role;
+    use craft::ui::patterns::presets::PresetView;
+
+    let mut panel = Panel::new(app(), show);
+    panel.app().run("paint.setFill", json!({"color": "#ff0000"})).unwrap();
+    panel.app().run("paint.setStroke", json!({"color": "#0000ff"})).unwrap();
+    panel.frame();
+    let paints = |panel: &Panel| {
+        let app = panel.app();
+        (app.session.paint.fill.clone(), app.session.paint.stroke.clone())
+    };
+    let (fill, stroke) = paints(&panel);
+    panel.click("Swap Fill and Stroke");
+    assert_eq!(paints(&panel), (stroke, fill), "Swap exchanges the two paints once");
+    // With the fill active the stroke's well is behind the fill's, so only its far corner shows.
+    panel.click_role("Fill", Role::RADIO_BUTTON);
+    assert!(panel.app().session.fill_active, "a click on the fill's well brings it forward");
+    let corner = panel.rect("Stroke").right_bottom() - vec2(2.0, 2.0);
+    let swatch = panel.rect_role("Green, #39b54a", Role::LIST_ITEM).center();
+    panel.drag_between(swatch, corner, egui::Modifiers::NONE);
+    let (_, dropped) = paints(&panel);
+    assert_eq!(dropped.color().map(|c| c.to_hex()), Some("#39b54a".into()), "the dropped swatch paints the stroke");
+    panel.click("List View");
+    assert_eq!(panel.app().ui.swatches_panel.state.browser.view, PresetView::List);
+}
+
 /// The app with a filled rectangle whose fill changed more times than Recent Colors keeps; → it and the recent
 /// colors' hex names, newest first.
 fn app_with_full_recent_colors() -> (VectorcraftApp, Vec<String>) {
