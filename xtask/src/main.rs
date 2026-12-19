@@ -495,8 +495,8 @@ fn cmd_ci_shard() -> Result<(), String> {
 /// archive is a copy of part 1's.
 ///
 /// The build runs its compiles through [`rustc_lock`], so the library test harnesses of
-/// vectorcraft-engine and vectorcraft-ui-egui (about 13 and 10 GiB of memory each to compile)
-/// each compile alone, and the build fits in the 16 GB hosted runner.
+/// vectorcraft-engine and vectorcraft-ui-egui (about 16 and 13 GiB of memory each to compile)
+/// each compile alone. The 16 GB hosted runner still needs swap for the first of them.
 ///
 /// In a leg that saves the cache, the build records its units in `CRAFT_CACHE_UNITS`
 /// (xtask/src/cache_units.rs), xtask's own build included, except the integration tests'

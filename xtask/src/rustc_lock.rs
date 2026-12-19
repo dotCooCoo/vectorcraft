@@ -4,13 +4,18 @@
 //! `ci archive` builds every shard's tests with one cargo command, which shares one feature
 //! resolution and one compile of each dependency. Cargo would also compile the library test
 //! harnesses of vectorcraft-engine and vectorcraft-ui-egui at the same time, and each takes about
-//! 13 and 10 GiB of memory to compile: more than the 16 GB hosted runner has. With [`LOCK_ENV`]
+//! 16 and 13 GiB of memory to compile: more than the 16 GB hosted runner has. With [`LOCK_ENV`]
 //! set, the build's `RUSTC_WRAPPER` is xtask itself, and [`wrap`] runs each compile under a file
 //! lock: one of [`ALONE`]'s test harnesses takes it exclusively, every other compile shares it. So
 //! such a harness starts only when no other compile is running, and nothing else starts until it
 //! ends; the other compiles still run in parallel up to Cargo's job count. A `RUSTC_WRAPPER` set
 //! before (sccache, say) still runs, inside the lock. Cargo's fingerprints leave the wrapper out,
 //! so the archive commands and later builds find the units fresh without it.
+//!
+//! A compile that waits for the lock keeps its Cargo job slot, so through Cargo's jobserver a
+//! harness that runs alone gets only the slots that are left. [`wrap`] gives it a jobserver of its
+//! own with every slot of the build: `CARGO_BUILD_JOBS`, or one per CPU ([`job_count`]). It does not
+//! read `build.jobs` from a Cargo config file, and `ci archive` passes cargo no `--jobs`.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -60,8 +65,9 @@ pub fn wrap(lock: &Path, argv: &[OsString]) -> ExitCode {
         eprintln!("xtask: {LOCK_ENV} is set, and cargo passed no rustc to wrap");
         return ExitCode::from(2);
     };
+    let alone = alone(args);
     // The lock is released when `_held` drops, after rustc exits.
-    let _held = match crate_name(args).map(|_| take(lock, alone(args))) {
+    let _held = match crate_name(args).map(|_| take(lock, alone)) {
         Some(Err(e)) => {
             eprintln!("xtask: rustc lock {}: {e}", lock.display());
             return ExitCode::from(2);
@@ -78,12 +84,44 @@ pub fn wrap(lock: &Path, argv: &[OsString]) -> ExitCode {
         None => Command::new(rustc),
     };
     c.args(args).env_remove(LOCK_ENV).env_remove(INNER_ENV);
+    // The jobserver stays open until rustc exits.
+    let _jobs = match alone.then(|| own_jobserver(&mut c, own_jobs())).transpose() {
+        Ok(client) => client,
+        Err(e) => {
+            eprintln!("xtask: the jobserver of a compile that runs alone: {e}");
+            return ExitCode::from(2);
+        }
+    };
     match c.status() {
         Ok(status) => status.code().and_then(|code| u8::try_from(code).ok()).map_or(ExitCode::FAILURE, ExitCode::from),
         Err(e) => {
             eprintln!("xtask: failed to run {}: {e}", rustc.to_string_lossy());
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Gives `cmd`, a rustc command, a jobserver of its own with `jobs` slots in place of Cargo's.
+/// rustc holds one slot without asking, so the jobserver offers the other `jobs - 1`.
+fn own_jobserver(cmd: &mut Command, jobs: usize) -> std::io::Result<jobserver::Client> {
+    let client = jobserver::Client::new(jobs.saturating_sub(1))?;
+    client.configure(cmd);
+    Ok(client)
+}
+
+/// [`job_count`] of this process's environment and machine.
+fn own_jobs() -> usize {
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    job_count(std::env::var("CARGO_BUILD_JOBS").ok().as_deref(), cpus)
+}
+
+/// Cargo's job count for the value `jobs` of `CARGO_BUILD_JOBS` on a machine with `cpus` CPUs. A
+/// negative value counts back from the CPUs; without a number it is one job per CPU.
+fn job_count(jobs: Option<&str>, cpus: usize) -> usize {
+    match jobs.and_then(|j| j.trim().parse::<isize>().ok()) {
+        Some(n) if n > 0 => n.unsigned_abs(),
+        Some(n) if n < 0 => cpus.saturating_sub(n.unsigned_abs()).max(1),
+        _ => cpus,
     }
 }
 
@@ -131,6 +169,30 @@ mod tests {
         // A crate's name elsewhere on the command line is not its `--crate-name`.
         assert!(!alone(&args(&["--crate-name", "vectorcraft_text", "--cfg", "vectorcraft_engine", "--test"])));
         assert_eq!(crate_name(&args(&["-vV"])), None);
+    }
+
+    #[test]
+    fn a_compile_that_runs_alone_gets_every_job_slot() {
+        let mut c = Command::new("rustc");
+        // Cargo's jobserver, whose slots the compiles waiting for the lock hold.
+        let cargos = "-j --jobserver-fds=9001,9002 --jobserver-auth=9001,9002";
+        c.env("CARGO_MAKEFLAGS", cargos);
+        let client = own_jobserver(&mut c, 4).unwrap();
+        assert_eq!(client.available().unwrap(), 3, "three slots besides the one rustc holds without asking");
+        let flags = c.get_envs().find(|(k, _)| *k == "CARGO_MAKEFLAGS").and_then(|(_, v)| v).unwrap().to_string_lossy();
+        assert!(flags.contains("--jobserver-auth=") && flags != cargos, "{flags}");
+        assert_eq!(own_jobserver(&mut c, 1).unwrap().available().unwrap(), 0);
+    }
+
+    #[test]
+    fn the_job_count_is_cargos() {
+        assert_eq!(job_count(None, 4), 4);
+        assert_eq!(job_count(Some("2"), 4), 2);
+        assert_eq!(job_count(Some("8"), 4), 8);
+        assert_eq!(job_count(Some("-1"), 4), 3);
+        assert_eq!(job_count(Some("-9"), 4), 1, "at least one");
+        assert_eq!(job_count(Some("default"), 4), 4);
+        assert_eq!(job_count(Some(""), 4), 4);
     }
 
     #[test]
