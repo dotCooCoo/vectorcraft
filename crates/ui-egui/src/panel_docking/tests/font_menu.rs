@@ -62,9 +62,25 @@ fn the_tool_rail_replays_while_the_font_menu_is_open() {
     });
     assert_eq!(family(&h).as_deref(), Some("Menu Face 13"), "the row the keys reach previews its font");
     let row = h.labeled("Menu Face 11").expect("the menu shows the row two above").center();
+    // Temporary diagnostics on the isolated diagnostic branch: do not change the expected hover behavior.
+    let report = |h: &Harness, frame: usize| {
+        let names = ["Menu Face 05", "Menu Face 11", "Menu Face 13"];
+        let painted = names.map(|name| painted_text(h, |text| text == name));
+        let access = names.map(|name| h.labeled(name));
+        let popups = craft::ui::runtime::overlay::open_popups(&h.ctx);
+        eprintln!(
+            "font popup frame {frame}: pointer {row:?}, family {:?}, {names:?} access {access:?}, painted {painted:?}, popups {popups:?}",
+            family(h)
+        );
+    };
+    report(&h, 0);
     let hovered = rail_runs_in(&mut h, |h| {
         h.frame(vec![Event::PointerMoved(row)]);
-        h.frames(9);
+        report(h, 1);
+        for frame in 2..=10 {
+            h.frames(1);
+            report(h, frame);
+        }
     });
     assert_eq!(family(&h).as_deref(), Some("Menu Face 11"), "the row under the pointer previews its font");
     let scrolled = rail_runs_in(&mut h, |h| {
