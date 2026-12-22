@@ -109,6 +109,31 @@ fn shaper_interior_punch_removes_the_whole_visible_front_face() {
 }
 
 #[test]
+fn shaper_adding_an_enclosing_outline_keeps_the_erased_face() {
+    let mut s = session();
+    let a = rectangle(&mut s, 0.0, "#ff0000");
+    let b = rectangle(&mut s, 50.0, "#0000ff");
+    let g = scribble(&mut s, &[[65.0, 20.0], [85.0, 40.0], [65.0, 60.0], [85.0, 80.0]]);
+    assert_eq!(fill(&s, g, 25.0, 50.0).as_deref(), Some("#ff0000"));
+    assert_eq!(fill(&s, g, 75.0, 50.0), None);
+    assert_eq!(fill(&s, g, 125.0, 50.0), None);
+
+    let outline = NodeId(s.execute("shape.rectangle", &json!({"x":-3,"y":-3,"width":156,"height":106})).unwrap()["id"].as_u64().unwrap());
+    s.execute("paint.setFill", &json!({"ids":[outline.0],"none":true})).unwrap();
+    s.execute("paint.setStroke", &json!({"ids":[outline.0],"color":"#000000"})).unwrap();
+    assert!(node(&s, outline).appearance.fill_paint().is_none());
+    s.execute("select.set", &json!({"ids":[g.0,outline.0]})).unwrap();
+    let result = s.execute("shaper.scribble", &json!({"points":[[10,-3],[20,-3],[30,-3]],"tolerance":2.0})).unwrap();
+    let added = NodeId(result["id"].as_u64().unwrap());
+    assert_eq!(result["regions"], json!(0), "only the new outline was scribbled");
+    assert!(result["strokes"].as_u64().unwrap() > 0);
+    assert_eq!(source_ids(&s, added), vec![a, b, outline]);
+    assert_eq!(fill(&s, added, 25.0, 50.0).as_deref(), Some("#ff0000"));
+    assert_eq!(fill(&s, added, 75.0, 50.0), None, "the previous erase should survive adding the outline");
+    assert_eq!(fill(&s, added, 125.0, 50.0), None);
+}
+
+#[test]
 fn shaper_scribble_merges_a_face_narrower_than_its_sampling_step() {
     let mut s = session();
     rectangle(&mut s, 0.0, "#0000ff");
