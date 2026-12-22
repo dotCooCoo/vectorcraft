@@ -22735,9 +22735,10 @@ give every new blend a straight spine between the key centers, as before, whatev
 `object.blend.info` reports `hasSpine: false` and no `spine`. Such a blend has no easing (`easingType` and `ramp` are
 refused, and the Blend panel dims Type and Ramp), Reverse Spine and the `object.blend.spine.*` commands refuse it
 ("the blend has no spine"), and Release gives back its keys with no spine path. Replace Spine
-(`object.blend.replaceSpine`) gives it a spine; for any blend, a selected path whose first subpath has no length, such as
-one of a single anchor, is refused ("Replace Spine: the selected path has no length") and stays in the document. The
-setting is kept with the preferences, is not an undo step and does not change blends already made, and
+(`object.blend.replaceSpine`) gives it a spine. For any blend, that command takes the first selected path outside the
+selected blends. When that path's first subpath has no length, as with a path of a single anchor, the command is refused
+("Replace Spine: the selected path has no length") and changes nothing, even with a longer path selected after it. The
+Create Spine setting is kept with the preferences, is not an undo step and does not change blends already made, and
 `object.blend.make {createSpine}` chooses for one new blend. Any other value is refused ("`mode` must be one of auto,
 always, never") and changes nothing. A blend saved without a spine keeps `noSpine` in the native file; `.ai` and
 EPS files hold its drawn steps, as they do for every blend:
