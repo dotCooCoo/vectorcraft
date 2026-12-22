@@ -32,6 +32,11 @@ impl Document {
         self.index_paths(ids).into_iter().map(|(id, path)| (path, id)).max().map(|(_, id)| id)
     }
 
+    /// The backmost of the given objects that are in the document.
+    pub fn bottommost_in_paint_order(&self, ids: impl IntoIterator<Item = NodeId>) -> Option<NodeId> {
+        self.index_paths(ids).into_iter().map(|(id, path)| (path, id)).min().map(|(_, id)| id)
+    }
+
     /// Asset `id`.
     pub fn asset(&self, id: u64) -> Option<&ExportAsset> {
         self.assets.iter().find(|a| a.id == id)
@@ -82,7 +87,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn topmost_matches_the_full_paint_order() {
+    fn endpoints_match_the_full_paint_order() {
         let mut doc = Document::new(100.0, 100.0);
         let layer = doc.layers[0].id;
         let back = doc.alloc_id();
@@ -93,7 +98,9 @@ mod tests {
         doc.insert(Some(back), 0, crate::Node::group(child, vec![])).unwrap();
         doc.insert(Some(layer), 1, crate::Node::group(front, vec![])).unwrap();
         for ids in [vec![], vec![missing], vec![back, child, missing], vec![front, child, back, child, missing]] {
-            assert_eq!(doc.topmost_in_paint_order(ids.iter().copied()), doc.paint_order(ids).last().copied());
+            let ordered = doc.paint_order(ids.iter().copied());
+            assert_eq!(doc.topmost_in_paint_order(ids.iter().copied()), ordered.last().copied());
+            assert_eq!(doc.bottommost_in_paint_order(ids), ordered.first().copied());
         }
     }
 

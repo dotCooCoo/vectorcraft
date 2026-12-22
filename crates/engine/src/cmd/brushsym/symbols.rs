@@ -50,7 +50,8 @@ impl Placement {
         let parent = st.target_parent()?;
         let behind = s.draw_mode == crate::DrawMode::Behind;
         let compound_of = |id: NodeId| st.doc.parent_of(id).filter(|p| st.doc.node(*p).is_some_and(|n| matches!(n.kind, NodeKind::Compound { .. })));
-        let anchor = behind.then(|| st.selection.in_paint_order(&st.doc).first().copied()).flatten().map(|id| compound_of(id).unwrap_or(id));
+        let anchor =
+            behind.then(|| st.doc.bottommost_in_paint_order(st.selection.objects.iter().copied())).flatten().map(|id| compound_of(id).unwrap_or(id));
         Ok(Self { parent, behind, anchor })
     }
 

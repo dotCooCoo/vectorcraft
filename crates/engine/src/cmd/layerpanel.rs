@@ -438,7 +438,8 @@ fn locate(s: &mut Session, p: &Value) -> Result<Value> {
     let layers_only = switch_or(p, "layersOnly", false, "layer.locate")?;
     let st = s.doc_mut()?;
     // With no id, the frontmost selected object in the stacking order, whatever order it was selected in.
-    let id = id.or_else(|| st.selection.in_paint_order(&st.doc).last().copied()).ok_or_else(|| bad("layer.locate", "nothing selected"))?;
+    let id =
+        id.or_else(|| st.doc.topmost_in_paint_order(st.selection.objects.iter().copied())).ok_or_else(|| bad("layer.locate", "nothing selected"))?;
     let mut ancestry = st.doc.ancestry(id).ok_or(EngineError::NoNode(id))?;
     if layers_only {
         // Locate Layer: the innermost layer or sublayer holding the object (a layer locates itself).

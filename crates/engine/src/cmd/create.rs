@@ -317,10 +317,11 @@ fn insert_look_turned(
     bbox_angle: f64,
     align: bool,
 ) -> Result<Value> {
-    let parent = s.doc()?.target_parent()?;
+    let st = s.doc()?;
+    let parent = st.target_parent()?;
     let mode = s.draw_mode;
     let inside = s.draw_inside;
-    let behind_of = s.doc()?.selection.in_paint_order(&s.doc()?.doc).first().copied();
+    let behind_of = if mode == crate::DrawMode::Behind { st.doc.bottommost_in_paint_order(st.selection.objects.iter().copied()) } else { None };
     let insert = |d: &mut vectorcraft_doc::Document, sel: &mut vectorcraft_doc::Selection| {
         let id = d.alloc_id();
         let mut n = Node::new(id, kind);

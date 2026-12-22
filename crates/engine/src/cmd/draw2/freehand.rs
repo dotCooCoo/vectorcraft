@@ -899,7 +899,7 @@ fn blob_match(n: &Node, paint: &Paint) -> bool {
 /// the others in the same group or layer that are adjacent to it in stacking order, with no object
 /// between them other than a path of the same fill and no stroke.
 fn adjacent_to_topmost(doc: &Document, touched: &[NodeId], paint: &Paint) -> Vec<NodeId> {
-    let Some(top) = doc.paint_order(touched.iter().copied()).last().copied() else {
+    let Some(top) = doc.topmost_in_paint_order(touched.iter().copied()) else {
         return vec![];
     };
     let Some((parent, at, _)) = doc.position(top) else {
@@ -1041,7 +1041,7 @@ pub(super) fn blob(s: &mut Session, p: &Value) -> Result<Value> {
     let mut inputs: Vec<(&PathData, FillRule)> = vec![(&region, FillRule::NonZero)];
     inputs.extend(merge_ids.iter().map(|(_, pd, r)| (pd, *r)));
     let merged = po::try_unite_all(&inputs).map_err(|e| EngineError::Other(e.to_string()))?;
-    let Some(keep) = st.doc.paint_order(merge_ids.iter().map(|m| m.0)).last().copied() else {
+    let Some(keep) = st.doc.topmost_in_paint_order(merge_ids.iter().map(|m| m.0)) else {
         return insert_look(s, "Blob Brush", path_kind(region), ap, None, keep_selected);
     };
     let others: Vec<NodeId> = merge_ids.iter().map(|m| m.0).filter(|id| *id != keep).collect();
