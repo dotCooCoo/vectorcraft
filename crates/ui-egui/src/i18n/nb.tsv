@@ -1524,7 +1524,7 @@
 	Export Perspective Grid Presets	Eksporter perspektivrutenett-forhåndsvalg
 	Export Preset:	Eksportforhåndsvalg:
 	Export Presets	Eksportforhåndsvalg
-	Export Preset…	Eksportforhåndsvalg…
+	Export Preset…	Eksporter forhåndsvalg…
 	Export Print Presets	Eksporter utskriftsforhåndsvalg
 	Export Selected Art Only	Eksporter bare valgt grafikk
 	Export Selected CSS…	Eksporter valgt CSS…
@@ -3795,7 +3795,7 @@
 	Select Slices	Velg oppdelinger
 	Select Strokes	Velg streker
 	Select Text by Font	Velg tekst etter skrift
-	Select Tool	Valgverktøy
+	Select Tool	Velg verktøy
 	Select Unused	Velg ubrukte
 	Select a character with the Type tool to see its alternates.	Velg et tegn med tekstverktøyet for å se alternativene.
 	Select a parametric shape to edit it. With none selected, these set the next shape.	Velg en parametrisk form for å redigere den. Når ingen er valgt, angir disse den neste formen.
