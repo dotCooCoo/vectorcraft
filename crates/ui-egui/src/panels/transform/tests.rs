@@ -2768,3 +2768,65 @@ fn guide_position_fields_move_only_their_axis_aligned_targets() {
         assert_eq!(undo_depth(&p.app()), depth, "a refused move adds no undo step");
     }
 }
+
+/// Diagnostic for the existing zero-size path: report the actual live and committed affine,
+/// projection, measured frame and registration position under each size preference.
+#[test]
+fn projected_symbol_zero_size_diagnostic() {
+    use egui::{Key, Modifiers};
+
+    for preview in [false, true] {
+        for linked in [false, true] {
+            for field in ["Width", "Height"] {
+                let mut app = new_app();
+                app.run("shape.rectangle", json!({"x": 100, "y": 50, "width": 80, "height": 40})).unwrap();
+                app.run("stroke.set", json!({"weight": 10})).unwrap();
+                let id = app.run("symbol.new", json!({"name": "Corner", "registration": 0})).unwrap()["id"].as_u64().unwrap();
+                app.run("select.set", json!({"ids": [id]})).unwrap();
+                let st = app.session.active_mut().unwrap();
+                let n = std::sync::Arc::make_mut(&mut st.doc).node_mut(vectorcraft_doc::NodeId(id)).unwrap();
+                let h = craft_geom::Homography::from_array([1.0, 0.0, 10.0, 0.0, 1.0, 5.0, 0.0, 0.0, 1.0]).unwrap();
+                n.extras_mut().perspective = Some(Box::new(vectorcraft_doc::PerspectiveAttachment {
+                    projection: Some(h.to_array()),
+                    ..vectorcraft_doc::PerspectiveAttachment::new("left", 0.0)
+                }));
+                set_pref(&mut app, "useRegistrationPointForSymbol", true);
+                set_pref(&mut app, "usePreviewBounds", preview);
+                set_pref(&mut app, "constrainProportions", linked);
+                set_pref(&mut app, "scaleStrokes", false);
+                set_pref(&mut app, "scaleSymbolArtStrokes", false);
+                let mut p = panel(app);
+                let snapshot = |p: &Panel, phase: &str| {
+                    let mut app = p.app();
+                    let measured = app.selection_page_box().map(|b| (b.rect.width(), b.rect.height()));
+                    let interaction = app.session.in_interaction();
+                    let undo = undo_depth(&app);
+                    let st = app.session.active().unwrap();
+                    let node = st.doc.node(vectorcraft_doc::NodeId(id));
+                    let symbol = node.and_then(|n| {
+                        let NodeKind::SymbolInstance { xf, .. } = &n.kind else { return None };
+                        let flat = *xf * craft_geom::Point::new(-vectorcraft_doc::SYMBOL_HALF, -vectorcraft_doc::SYMBOL_HALF);
+                        let projection = n.projection();
+                        Some((
+                            *xf,
+                            craft_geom::Homography::affine_is_invertible(*xf),
+                            flat,
+                            projection.as_ref().map(|h| h.to_array()),
+                            projection.and_then(|h| h.apply(flat)).unwrap_or(flat),
+                        ))
+                    });
+                    eprintln!(
+                        "PROJECTED_ZERO field={field} preview_bounds={preview} linked={linked} phase={phase} measured={measured:?} interaction={interaction} undo={undo} symbol_affine_invertible_flat_projection_projected={symbol:?}"
+                    );
+                };
+                snapshot(&p, "before");
+                p.click_role(field, craft::ui::contract::Role::SPIN_BUTTON);
+                p.key(Key::A, Modifiers::COMMAND);
+                p.type_text("0");
+                snapshot(&p, "live");
+                p.key(Key::Enter, Modifiers::NONE);
+                snapshot(&p, "committed");
+            }
+        }
+    }
+}
