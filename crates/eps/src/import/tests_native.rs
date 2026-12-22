@@ -12241,6 +12241,20 @@ fn a_blank_text_object_takes_only_the_marks_beyond_made_type() {
     assert_eq!(all_texts(&r.document), ["1234567890", "##"], "{:?}", r.warnings);
 }
 
+/// A sign the page draws just past made type, nearer than strokes round type reach, is not that
+/// type's when the type has no such sign: the blank text object takes it.
+#[test]
+fn a_blank_text_object_takes_the_mark_just_past_made_type() {
+    let stories = [("ABC\r", 0, (8161.5, 8180.0), (0.0, 0.0), 0.0), ("\r", 0, (8161.5, 8220.0), (0.0, 0.0), 0.0)];
+    let doc = text_document(&stories).replacen("/0 (Helvetica)", "/0 (SourceSans3-Regular)", 1);
+    let art = native_with_text(&layer("Art", true, &(text_object(0) + &text_object(1))), &doc);
+    let page = "0 1 0 0 setcmykcolor /SourceSans3-Regular findfont 14 scalefont setfont 20 61.5 moveto (ABC) show \
+                1 0 rmoveto (#) show";
+    let r = import(&eps(page, &art)).unwrap();
+    assert_eq!(names(&r.document), ["Art"], "{:?}", r.warnings);
+    assert_eq!(all_texts(&r.document), ["ABC", "#"], "{:?}", r.warnings);
+}
+
 /// A blank text object takes the page's signs even when the box of hidden made type holds them.
 #[test]
 fn a_blank_text_object_takes_the_marks_over_hidden_made_type() {

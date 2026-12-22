@@ -278,8 +278,8 @@ pub(super) fn shows_made_words(infos: &[SlotInfo], made: &[Option<Made>]) -> boo
 /// those characters out of the word comparisons. A sign or mark with spaces around it ("- 2014") is
 /// compared too, unless the made type spells it another way: one made text object has all the piece's
 /// letters and digits, or the word beside it and another mark that the piece doesn't have. Pieces with
-/// only signs or marks are missing if made type covers less than half of them. Pieces already kept
-/// aren't looked at.
+/// only signs or marks are missing if made type covers less than half of them ([`covered`]) and the
+/// made type there has fewer of one of them. Pieces already kept aren't looked at.
 /// The second result says whether the check was left unfinished.
 fn words_with_unmade_marks(
     shown: &[Vec<Arc<Node>>],
@@ -334,23 +334,6 @@ fn words_with_unmade_marks(
     for (j, k, node, text) in pieces {
         let Some(r) = node.visual_bounds() else { continue };
         let near: Vec<_> = made.iter().filter(|(drawn, ..)| !drawn.intersect(r).is_zero_area()).collect();
-        if !text.chars().any(char::is_alphanumeric) {
-            let inside: f64 = near.iter().map(|(drawn, ..)| drawn.intersect(r).area()).sum();
-            if inside < 0.5 * r.area().max(1e-9) {
-                found.push((j, k));
-            }
-            continue;
-        }
-        // Does one made text have all of `spelled`? `None` past the budget.
-        let in_one = |spelled: &str, budget: &mut usize| {
-            for (_, text, _) in &near {
-                *budget = budget.checked_sub(text.len().saturating_add(spelled.len()).max(1))?;
-                if text.contains(spelled) {
-                    return Some(true);
-                }
-            }
-            Some(false)
-        };
         // Which of `counts`' marks the made texts together don't have, and how many. `None` past the budget.
         let not_made = |counts: BTreeMap<char, usize>, budget: &mut usize| {
             let mut missing: BTreeMap<char, usize> = BTreeMap::new();
@@ -367,6 +350,25 @@ fn words_with_unmade_marks(
                 }
             }
             Some(missing)
+        };
+        if !text.chars().any(char::is_alphanumeric) {
+            if !covered(std::slice::from_ref(node), content, &[], |_| true) {
+                let Some(missing) = not_made(marks(&text), &mut budget) else { return (found, true) };
+                if !missing.is_empty() {
+                    found.push((j, k));
+                }
+            }
+            continue;
+        }
+        // Does one made text have all of `spelled`? `None` past the budget.
+        let in_one = |spelled: &str, budget: &mut usize| {
+            for (_, text, _) in &near {
+                *budget = budget.checked_sub(text.len().saturating_add(spelled.len()).max(1))?;
+                if text.contains(spelled) {
+                    return Some(true);
+                }
+            }
+            Some(false)
         };
         let mut unmade = false;
         // The marks that stand apart from the letters and digits: the "-" of "- 2014".
