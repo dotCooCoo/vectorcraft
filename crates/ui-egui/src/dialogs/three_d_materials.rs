@@ -241,7 +241,11 @@ fn library(ui: &mut Ui, data: &Data, apply: bool, picked: &mut Option<String>) -
     let held = picked.clone();
     let mut dropped = drop_art.show(ui, |ui, _| {
         let mut selection = held.clone().map_or_else(Selection::default, Selection::single);
-        let grid = TileGrid::new(tl!("Graphics")).select(SelectMode::Single).activate(ActivateOn::Click).selection(Bind::bound(&mut selection));
+        let grid = TileGrid::new(tl!("Graphics"))
+            .select(SelectMode::Single)
+            .activate(ActivateOn::Click)
+            .deletable(true)
+            .selection(Bind::bound(&mut selection));
         let grid = grid.show_items(ui, &source, &mut |name, _| {
             let tip = if apply { name.clone() } else { format!("{name}: {}", tl!("Select a 3D object to map the graphic onto it.")) };
             let (doc, keys, name) = (doc.clone(), keys.clone(), name.clone());
@@ -261,10 +265,10 @@ fn library(ui: &mut Ui, data: &Data, apply: bool, picked: &mut Option<String>) -
     if let Some((events, menu, tiles, lead)) = shown {
         *picked = lead;
         for event in events {
-            if let CollectionEvent::Activate(name) = event
-                && apply
-            {
-                action = Some(Action::Map(name));
+            match event {
+                CollectionEvent::Activate(name) if apply => action = Some(Action::Map(name)),
+                CollectionEvent::Delete(names) => action = names.into_iter().next().map(Action::Delete),
+                _ => {}
             }
         }
         if let Some(request) = menu {
