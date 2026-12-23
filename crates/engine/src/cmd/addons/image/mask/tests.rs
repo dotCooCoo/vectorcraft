@@ -523,10 +523,14 @@ fn a_recolor_weighs_the_pixels_that_softness_hides() {
 
     let mut one = on_color([0, 255, 0]).into_rgba8();
     one.put_pixel(0, 0, image::Rgba([0, 250, 0, 255]));
-    // 28% of the largest distance from red (200, 0, 0), and farther from green.
-    let (s, id) = masked_then_recolored(one, &soft("#00ff00"), &[json!({"#00fa00": "#c8007c"})]);
-    assert_eq!([(0, 0), (4, 4)].map(|(x, y)| drawn(doc(&s), id, x, y)[3]), [0, 255]);
-    assert_eq!(mask_of(doc(&s), id).unwrap().colors, [[0, 255, 0]]);
+    // Colors 28% and 43% of the largest distance from red (200, 0, 0), and farther from green: the
+    // first would fade the art by about two fifths, the second by a few levels.
+    for (new, rgb) in [("#c8007c", [200, 0, 124]), ("#c800be", [200, 0, 190])] {
+        let (s, id) = masked_then_recolored(one.clone(), &soft("#00ff00"), &[json!({"#00fa00": new})]);
+        assert_eq!(own_pixel(doc(&s), id, 0, 0)[..3], rgb, "recolored");
+        assert_eq!([(0, 0), (4, 4)].map(|(x, y)| drawn(doc(&s), id, x, y)[3]), [0, 255], "{new}");
+        assert_eq!(mask_of(doc(&s), id).unwrap().colors, [[0, 255, 0]], "{new}");
+    }
 }
 
 /// Bands of the hidden color inside each other, each reached only through the one outside it, all

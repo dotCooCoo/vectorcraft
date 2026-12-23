@@ -381,21 +381,19 @@ pub(crate) fn recolored(m: &ColorMask, recolor: &RecolorColors<'_>, [own, shown,
 fn covering(settings: &Settings, colors: Vec<[u8; 3]>, px: &Pixels, want: &[u8]) -> Vec<[u8; 3]> {
     let wide = |c: [u8; 3]| c.map(|v| u16::from(v) * 257);
     let level = |key: [u8; 3], c: [u16; 3]| super::level(c, &[wide(key)], settings);
-    // How many mostly hidden pixels each of `keys` hides at least half of, and how many it hides
-    // more of than the mask does (a small part more aside, which a recolor gives soft edges),
-    // wherever they are.
+    // How many pixels each of `keys` hides at least part of that the mask hides part of too, how
+    // many it hides more of than the mask does, and how many of those by more than 32 levels (a
+    // recolor changes soft edges by less), wherever they are.
     let counts = |keys: &[[u8; 3]]| {
-        let mut out = vec![(0u64, 0u64); keys.len()];
+        let mut out = vec![(0u64, 0u64, 0u64); keys.len()];
         for (i, &l) in want.iter().enumerate() {
             let [r, g, b, a] = px.rgba16(i);
             if a > 0 {
-                for (key, (hidden, shown)) in keys.iter().zip(&mut out) {
+                for (key, (hidden, shown, far)) in keys.iter().zip(&mut out) {
                     let made = level(*key, [r, g, b]);
-                    if l.saturating_sub(made) > 32 {
-                        *shown += 1;
-                    } else if l < 128 && made < 128 {
-                        *hidden += 1;
-                    }
+                    *hidden += u64::from(l < 255 && made < 255);
+                    *shown += u64::from(made < l);
+                    *far += u64::from(l.saturating_sub(made) > 32);
                 }
             }
         }
@@ -420,7 +418,7 @@ fn covering(settings: &Settings, colors: Vec<[u8; 3]>, px: &Pixels, want: &[u8])
     // Each round takes colors that do not match each other. The pixels of one that matches shown
     // pixels too are looked at again in the next, for a color near it that does not.
     for _ in 0..3 {
-        left.retain(|c, _| !keys.iter().zip(&found).any(|(key, (_, shown))| key == c || (*shown == 0 && level(*key, wide(*c)) == 0)));
+        left.retain(|c, _| !keys.iter().zip(&found).any(|(key, (_, _, far))| key == c || (*far == 0 && level(*key, wide(*c)) == 0)));
         let (known, mut rest) = (keys.len(), left.clone());
         while keys.len() < listed + MAX_COLORS
             && let Some(key) = common_color(&rest)
@@ -432,6 +430,9 @@ fn covering(settings: &Settings, colors: Vec<[u8; 3]>, px: &Pixels, want: &[u8])
             break;
         }
         found.extend(counts(&keys[known..]));
+    }
+    if keys.len() == 1 {
+        return keys;
     }
     // Those that match only hidden pixels, the most first.
     let mut used: Vec<usize> = (0..keys.len()).filter(|&k| found[k].0 > 0 && found[k].1 == 0).collect();
@@ -481,7 +482,7 @@ fn covering(settings: &Settings, colors: Vec<[u8; 3]>, px: &Pixels, want: &[u8])
         }
     }
     let room = MAX_COLORS - used.len();
-    used.extend((0..listed).filter(|&k| found[k] == (0, 0)).take(room));
+    used.extend((0..listed).filter(|&k| found[k] == (0, 0, 0)).take(room));
     used.sort_unstable();
     if used.is_empty() { colors } else { used.into_iter().map(|k| keys[k]).collect() }
 }
