@@ -548,10 +548,10 @@ fn a_renamed_pattern_item_with_no_thumbnail_or_one_written_another_way_is_found_
     let mut s = session();
     let id = renamed_dots(&mut s, "Spots");
     let lib = s.libraries.get(&id).unwrap().clone();
-    // The signature and the header chunk stay.
+    // The same chunks, with another byte among the compressed pixels.
     let mut rewritten = vectorcraft_format::base64_decode(&lib.patterns[0].thumbnail).unwrap();
-    rewritten.truncate(33);
-    rewritten.extend(b"the pixels, compressed another way");
+    let pixels = rewritten.windows(4).position(|w| w == b"IDAT").unwrap() + 4;
+    rewritten[pixels] ^= 1;
     for thumbnail in [String::new(), vectorcraft_format::base64_encode(&rewritten)] {
         let mut lib = lib.clone();
         lib.patterns[0].thumbnail = thumbnail.clone();
