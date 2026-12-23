@@ -843,6 +843,7 @@ impl ScaledSample {
 
     /// The picture at `w` by `h` pixels, RGBA. The size used longest ago is dropped. The picture is scaled outside the
     /// lock, so the preview does not wait while a thumbnail job scales it; two jobs that miss together both scale it.
+    /// The first call of all decodes the picture, and calls made meanwhile wait for that.
     fn at(&self, w: usize, h: usize) -> Arc<[u8]> {
         if let Some(pixels) = self.kept(w, h) {
             return pixels;
