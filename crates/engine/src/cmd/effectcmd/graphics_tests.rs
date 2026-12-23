@@ -357,6 +357,37 @@ fn a_symbol_only_a_graphic_style_uses_is_used() {
     assert!(!unused(&mut s).as_array().unwrap().iter().any(|n| n == "Mark"));
 }
 
+/// An inline graphic, and a 3D effect on a type path, keep their symbol used, and keep its name from
+/// new graphics after it is deleted.
+#[test]
+fn a_symbol_only_type_names_is_used_and_keeps_its_name() {
+    let graphic = |s: &mut Session| {
+        let art = s.execute("path.create", &json!({"d":"M0 0L30 0L30 30L0 30Z"})).unwrap()["id"].clone();
+        s.execute("threeD.addGraphic", &json!({"ids": [art]})).unwrap()["name"].as_str().unwrap().to_string()
+    };
+    for on_the_type_path in [false, true] {
+        let (mut s, id) = setup("threeD.extrude");
+        let name = graphic(&mut s);
+        let unused = |s: &mut Session| s.execute("symbol.unused", &json!({})).unwrap()["names"].as_array().unwrap().contains(&json!(name));
+        assert!(unused(&mut s));
+        let text = s.execute("text.create", &json!({"x": 100, "y": 100, "text": "Label"})).unwrap()["id"].as_u64().unwrap();
+        if on_the_type_path {
+            s.execute("threeD.mapGraphic", &json!({"symbol": name, "ids": [id.0]})).unwrap();
+            let paint = (*s.doc().unwrap().doc.node(id).unwrap().appearance).clone();
+            s.execute("effect.setParams", &json!({"index": 0, "item": null, "ids": [id.0], "params": {"graphics": []}})).unwrap();
+            assert!(unused(&mut s), "the 3D object no longer names it");
+            let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let vectorcraft_doc::NodeKind::Text(t) = &mut doc.node_mut(NodeId(text)).unwrap().kind else { panic!("not text") };
+            t.type_path_paint = Some(Box::new(paint));
+        } else {
+            s.execute("text.insertInline", &json!({"id": text, "at": 0, "symbol": name})).unwrap();
+        }
+        assert!(!unused(&mut s), "type path: {on_the_type_path}");
+        s.execute("symbol.delete", &json!({"name": name})).unwrap();
+        assert_ne!(graphic(&mut s), name, "type path: {on_the_type_path}");
+    }
+}
+
 #[test]
 fn add_graphic_refuses_bad_parameters_and_changes_nothing() {
     let (mut s, _) = setup("threeD.extrude");
