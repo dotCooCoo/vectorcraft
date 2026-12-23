@@ -6,7 +6,9 @@ use super::texture::premultiply;
 use super::{PixelSpace, dilate_plane};
 
 /// How far (points) from a pixel the content lies that decides Glowing Edges' color there: half of
-/// the line `width` and half of the square `smoothness` across, and a point for the pixels' size.
+/// the line `width` and half of the square `smoothness` across, and a point more. The raster
+/// that the renderer draws has two pixels more around it, for the neighbors that a fraction of a
+/// pixel takes in.
 pub(super) fn glow_reach(width: f64, smoothness: f64) -> f64 {
     0.5 * (width.max(0.0) + smoothness.max(0.0)) + 1.0
 }

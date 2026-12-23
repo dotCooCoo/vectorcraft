@@ -65,6 +65,11 @@ fn disc(w: usize, h: usize) -> Vec<u8> {
     })
 }
 
+/// The largest difference between two pixels' channels.
+fn difference(a: &[u8; 4], b: &[u8; 4]) -> u8 {
+    a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)).fold(0, u8::max)
+}
+
 #[test]
 fn glass_and_ripples_shift_colors_far_and_never_from_outside_the_object() {
     let (w, h) = (80, 80);
@@ -82,8 +87,9 @@ fn glass_and_ripples_shift_colors_far_and_never_from_outside_the_object() {
             for (got, was) in bent.iter().zip(shape.as_chunks::<4>().0) {
                 assert_eq!(got[3], was[3], "{id} {p}: the shape keeps its coverage");
                 // Each color is the disc's or the rim's, at this pixel's coverage.
-                let known: [[u8; 4]; 5] = [[0; 4], [230, 100, 40, 255], [20, 60, 140, 255], [115, 50, 20, 128], [10, 30, 70, 128]];
-                assert!(known.iter().any(|k| k.iter().zip(got).all(|(a, b)| a.abs_diff(*b) <= 1)), "{id} {p}: {got:?} in the shape");
+                let known = [[0; 4], [230, 100, 40, 255], [20, 60, 140, 255], [115, 50, 20, 128], [10, 30, 70, 128]];
+                let off = known.iter().map(|k| difference(k, got)).min();
+                assert!(off <= Some(1), "{id} {p}: {got:?} in the shape");
             }
             assert!(bent.as_flattened() != shape.as_slice(), "{id} {p} shows on the shape");
         }
@@ -220,7 +226,7 @@ fn glowing_edges_draw_no_line_at_the_bounds_of_translucent_art() {
     let (w, h) = (40, 40);
     let p = json!({"edgeWidth": 2, "smoothness": 1, "edgeBrightness": 6});
     let d = run("stylize.glowingEdges", p.clone(), &image(w, h, |_, _| [0, 0, 0, 128]), (w, h));
-    assert!(d.iter().all(|p| *p == [0, 0, 0, 128]), "{:?} in the corner", d[0]);
+    assert_eq!(d, vec![[0, 0, 0, 128]; w * h]);
     // Black fading out over 20 pixels, the object's side in the middle of the fade.
     let fade = image(w, h, |x, _| [0, 0, 0, 255 - (x.clamp(10, 30) - 10) as u8 * 12]);
     let mut d = fade.clone();
@@ -228,8 +234,16 @@ fn glowing_edges_draw_no_line_at_the_bounds_of_translucent_art() {
     parsed("stylize.glowingEdges", p).apply(&mut d, w, h, &object);
     let straight = |x: usize| f64::from(d[4 * (20 * w + x)]) * 255.0 / f64::from(fade[4 * (20 * w + x) + 3]);
     // The fade changes by 12 a pixel, over two pixels, 3 times as bright.
-    let glows: Vec<f64> = (12..28).map(straight).collect();
-    assert!(glows.iter().all(|v| (65.0..79.0).contains(v)), "the fade glows evenly: {glows:?}");
+    for x in 12..28 {
+        assert!((65.0..79.0).contains(&straight(x)), "the fade glows evenly: {} at {x}", straight(x));
+    }
+}
+
+/// Diffuse Glow without a glow only adds grain, which no other pixel decides.
+#[test]
+fn diffuse_glow_without_a_glow_reads_nothing_around_a_pixel() {
+    assert_eq!(parsed("distort.diffuseGlow", json!({"glowAmount": 0})).reach(1.0), Some(0.0));
+    assert!(parsed("distort.diffuseGlow", json!({"glowAmount": 1})).reach(1.0) > Some(0.0));
 }
 
 /// Lines keep their width in points when the pixels are smaller.
@@ -269,7 +283,7 @@ fn a_part_of_the_object_draws_as_in_the_whole() {
             let (x, y) = (i % (w - cut), i / (w - cut));
             if x >= reach {
                 let q = all[y * w + x + cut];
-                assert!(p.iter().zip(&q).all(|(a, b)| a.abs_diff(*b) <= 2), "{id} at ({x}, {y}): {p:?}, in the whole {q:?}");
+                assert!(difference(p, &q) <= 2, "{id} at ({x}, {y}): {p:?}, in the whole {q:?}");
             }
         }
     }

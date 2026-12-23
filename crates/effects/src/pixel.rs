@@ -719,7 +719,7 @@ impl PixelFx {
             PixelFx::Spatter { radius, .. } => Some(brushstrokes::spatter_shift(radius)),
             PixelFx::SprayedStrokes { length, radius, .. } => Some(brushstrokes::stroke_reach(length) + brushstrokes::spray_shift(radius)),
             PixelFx::SumiE { width, .. } => Some(brushstrokes::sumi_reach(width)),
-            PixelFx::DiffuseGlow { .. } => Some(3.0 * distort::GLOW_SPREAD),
+            PixelFx::DiffuseGlow { glow, .. } => Some(if glow > 0.0 { 3.0 * distort::GLOW_SPREAD } else { 0.0 }),
             PixelFx::Glass { distortion, .. } => Some(distort::glass_shift(distortion)),
             // As far as the ripples shift each way at once.
             PixelFx::OceanRipple { size, magnitude } => Some(std::f64::consts::SQRT_2 * distort::ripple_shift(size, magnitude)),

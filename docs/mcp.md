@@ -17018,8 +17018,8 @@ mode. Dot area follows each cell's mean ink coverage. A full-strength dot has a 
 including its corners.
 
 Glass (`distort.glass`), Ocean Ripple (`distort.oceanRipple`), Diffuse Glow (`distort.diffuseGlow`) and Glowing Edges
-(`stylize.glowingEdges`) keep the object's shape. Glowing Edges draws a rectangle of a single color black, because it
-has no edge inside.
+(`stylize.glowingEdges`) keep the object's shape. Glowing Edges draws an upright rectangle of a single color black when
+it fills its bounds, because it has no edge inside them.
 
 ## Glass textures
 

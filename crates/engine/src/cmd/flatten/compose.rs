@@ -128,8 +128,9 @@ fn gradient_paths(n: &Node) -> Vec<PathData> {
     }
     if let Some(bounds) = n.visual_bounds() {
         let rows = n.appearance.items.iter().filter(|i| effects::draws_effects(n, i));
-        let carried = |fx: &[vectorcraft_doc::Effect]| effects::raster_effects(fx).iter().map(|fx| fx.carries(bounds)).fold(0.0, f64::max);
-        let from = rows.map(|i| carried(i.effects())).fold(carried(&n.appearance.effects), f64::max);
+        // Each effect in a list draws what the ones before it did, and those of `n` what its rows did.
+        let carried = |fx: &[vectorcraft_doc::Effect]| effects::raster_effects(fx).iter().map(|fx| fx.carries(bounds)).sum::<f64>();
+        let from = rows.map(|i| carried(i.effects())).fold(0.0, f64::max) + carried(&n.appearance.effects);
         if from > 0.0 {
             paths = paths.into_iter().filter_map(|p| p.bounds().map(|b| shapes::rectangle(b.inflate(from, from)))).collect();
         }
@@ -1468,6 +1469,25 @@ mod tests {
         let warning = gradient_paths(&group)[0].bounds().unwrap();
         assert!(extent.x0 < plain.x0 - 15.0, "{extent:?}");
         assert_eq!(warning, extent);
+    }
+
+    /// Effects one after another carry a gradient as far as all of them do together.
+    #[test]
+    fn a_chain_of_effects_carries_a_gradient_as_far_as_their_sum() {
+        let gradient = Gradient::new(GradientKind::Linear, vec![GradientStop::new(0.0, Color::BLACK), GradientStop::new(1.0, Color::WHITE)]);
+        let paint = Appearance::basic(Paint::Gradient(Box::new(GradientPaint::new(gradient))), Paint::None, 0.0);
+        let child = Node::path(NodeId(1), shapes::rectangle(Rect::new(0.0, 0.0, 50.0, 50.0)), paint);
+        let mut group = Node::group(NodeId(2), vec![Arc::new(child)]);
+        // Up to 60 pt and up to 15 pt.
+        group.appearance.effects = [20, 5]
+            .map(|distortion| vectorcraft_doc::Effect {
+                id: "distort.glass".into(),
+                params: serde_json::json!({"distortion": distortion}),
+                visible: true,
+            })
+            .to_vec();
+        let paths = gradient_paths(&group);
+        assert_eq!(paths.iter().map(PathData::bounds).collect::<Vec<_>>(), [Some(Rect::new(-75.0, -75.0, 125.0, 125.0))]);
     }
 
     #[test]
