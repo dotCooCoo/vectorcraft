@@ -16906,8 +16906,8 @@ lay out every artboard at once.
 The Rearrange All Artboards dialog (key `artboard.rearrange` without `indices`) has a Preview checkbox, field `preview`,
 off when the dialog opens. While it is on, the artboards, and their art with `moveArtwork`, follow the fields on the
 canvas. Cancel or turning it off puts them back without a history step, and OK keeps them as one undo step, or records
-none when nothing moved. While it is off, the fields apply on OK only. Another document in front or File › Revert ends
-the preview. It starts again when the document the dialog opened on is in front; after a revert it does not, and OK asks
+none when nothing moved. While it is off, the fields apply on OK only. While a tool's drag is in progress, the canvas
+shows no preview; the preview starts when the drag ends. Another document in front or File › Revert ends the preview. It starts again when the document the dialog opened on is in front; after a revert it does not, and OK asks
 for the dialog to be reopened. Rearrange for the selected artboards has no Preview checkbox. The checkbox is
 VectorCraft's own.
 
