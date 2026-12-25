@@ -27,7 +27,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "file.open",
         "Open…",
         "Cmd+O",
-        "{path?, params?} → with a path, document.open's result {index, title, format, warnings, …} (null when a dialog asks first or a library loads); `params` are the parameters of the importer plug-in that opens the file; without a path the picker takes one or more files, documents open in separate tabs in the order picked; other supported files keep their usual behavior (a file that can't be opened is reported and the others still open) | {pending: \"fileDialog\"} while the picker is open",
+        "{path?, params?} → with a path, document.open's result {index, title, format, warnings, …} (null when a dialog asks first or a library loads); when an open document was opened from or saved to this file, it comes to the front with its unsaved edits instead (`activated: true`; null while a dialog, a question or a drag holds the active document, and it comes to the front once that ends) and the file is not read again; a file Save does not write back to (a PNG or DXF, a .ai without its VectorCraft document) always opens as a new document; `params` are the parameters of the importer plug-in that opens the file; without a path the picker takes one or more files, documents open in separate tabs in the order picked; other supported files keep their usual behavior (a file that can't be opened is reported and the others still open) | {pending: \"fileDialog\"} while the picker is open",
     ),
     (
         "file.openWith",
@@ -490,43 +490,43 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "type.bold",
         "Bold",
         "",
-        "{} the selected type (or the Type tool's selection) in its family's Bold face, or back to the regular face when it is bold; keeps italics. A family without that face is left as it is, with a message. While the Type tool edits text, Cmd+Shift+B",
+        "{} the selected type (or the Type tool's selection) in its family's Bold face, or back to the regular face when it is bold; keeps italics. With no type selected, the face new type starts with changes instead (text.newTypeStyle). A family without that face is left as it is, with a message. While the Type tool edits text, Cmd+Shift+B",
     ),
     (
         "type.italic",
         "Italic",
         "",
-        "{} the selected type (or the Type tool's selection) in its family's Italic (or Oblique) face, or back upright when it is italic; keeps the weight. A family without that face is left as it is, with a message. While the Type tool edits text, Cmd+Shift+I",
+        "{} the selected type (or the Type tool's selection) in its family's Italic (or Oblique) face, or back upright when it is italic; keeps the weight. With no type selected, the face new type starts with changes instead (text.newTypeStyle). A family without that face is left as it is, with a message. While the Type tool edits text, Cmd+Shift+I",
     ),
     (
         "type.highlightFontName",
         "Highlight Font Name",
         "Cmd+Alt+Shift+F",
-        "{} show the Character panel if it is hidden and open its font family menu, whose search field takes the keyboard focus: type to search, Enter applies the highlighted font → {field: \"fontName\"}. Without selected type (or text the Type tool edits) the panel shows, and the error says to select type first",
+        "{} show the Character panel if it is hidden and open its font family menu, whose search field takes the keyboard focus: type to search, Enter applies the highlighted font → {field: \"fontName\"}. With no type selected the font chosen is new type's (text.newTypeStyle). An error without a document or with an object of a symbol instance's art selected",
     ),
     (
         "type.highlightFontSize",
         "Highlight Font Size",
         "",
-        "{} (Type › Size › Other…) show the Character panel if it is hidden and give its Font Size field the keyboard focus with its value selected (blank where the selected sizes differ): type a size and press Enter → {field: \"fontSize\"}. Without selected type (or text the Type tool edits) the panel shows, and the error says to select type first",
+        "{} (Type › Size › Other…) show the Character panel if it is hidden and give its Font Size field the keyboard focus with its value selected (blank where the selected sizes differ): type a size and press Enter → {field: \"fontSize\"}. With no type selected the field sets new type (text.newTypeStyle). An error without a document or with an object of a symbol instance's art selected",
     ),
     (
         "type.highlightKerning",
         "Highlight Kerning",
         "Cmd+Alt+K",
-        "{} show the Character panel if it is hidden and give its Kerning field the keyboard focus with its value selected: type a value and press Enter → {field: \"kerning\"}. Without selected type (or text the Type tool edits) the panel shows, and the error says to select type first",
+        "{} show the Character panel if it is hidden and give its Kerning field the keyboard focus with its value selected: type a value and press Enter → {field: \"kerning\"}. With no type selected the field sets new type (text.newTypeStyle). An error without a document or with an object of a symbol instance's art selected",
     ),
     (
         "type.highlightTracking",
         "Highlight Tracking",
         "",
-        "{} show the Character panel if it is hidden and give its Tracking field the keyboard focus with its value selected: type a value and press Enter → {field: \"tracking\"}. Without selected type (or text the Type tool edits) the panel shows, and the error says to select type first",
+        "{} show the Character panel if it is hidden and give its Tracking field the keyboard focus with its value selected: type a value and press Enter → {field: \"tracking\"}. With no type selected the field sets new type (text.newTypeStyle). An error without a document or with an object of a symbol instance's art selected",
     ),
     (
         "type.underline",
         "Underline",
         "Cmd+Shift+U",
-        "{} the Character panel's Underline button: underline the selected type (or the Type tool's selection), or remove the underline when the text the Character panel shows is underlined (text.setFormat {underline}) → underlined",
+        "{} the Character panel's Underline button: underline the selected type (or the Type tool's selection), or remove the underline when the text the Character panel shows is underlined (text.setFormat {underline}). With no type selected, the underline of new type changes instead (text.newTypeStyle) → underlined",
     ),
     (
         "type.superscript",
@@ -996,13 +996,13 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "retype.find",
         "Find Matching Fonts",
         "",
-        "{more?: bool, installed?: bool} show the Retype panel and list the fonts whose glyphs match the selected outlined text or lettering in readable placed images, compared and ranked as type.retypeFonts does (up to 96 loaded fonts, those of the document's live type first, then, for outlines unless installed is false, the installed fonts not loaded yet, which the app reads in the background, with retype.cancelSearch to stop it, when the panel's button, a menu or the command palette runs it): ten, as Find Matching Fonts does (more false, omitted or null: a new search), or with more: true the next five fonts the last search found (whatever is selected now; before any search, a first search), as Find more font matches does; the document does not change; a search with no searchable outline or readable placed image selected, or a more or installed other than true, false or null, is an error and leaves the list as it was; returns what retype.list returns",
+        "{more?: bool, installed?: bool} show the Retype panel and list the fonts whose glyphs match the selected outlined text or lettering in readable placed images, compared and ranked as type.retypeFonts does, in the script retype.setScript set (up to 96 loaded fonts, those of the document's live type first, then, for outlines unless installed is false, the installed fonts not loaded yet, which the app reads in the background, with retype.cancelSearch to stop it, when the panel's button, a menu or the command palette runs it): ten, as Find Matching Fonts does (more false, omitted or null: a new search), or with more: true the next five fonts the last search found (whatever is selected now; before any search, a first search), as Find more font matches does; the document does not change; a search with no searchable outline or readable placed image selected, or a more or installed other than true, false or null, is an error and leaves the list as it was; returns what retype.list returns",
     ),
     (
         "retype.list",
         "List Matching Fonts",
         "",
-        "{} what the Retype panel shows: {searched (a search ran since the last reset), fonts: [{family, style, matched (shapes it matches)}], shapes (shapes the last search compared), more (more fonts match than the list holds), truncated (the last search left out shapes past type.retype's limits), size: small|medium|large, text (the samples' text; empty for a generic sample), similar (when no font matches every shape: up to ten fonts that look like the selection and can be downloaded, found by type.retypeSimilar in the background; similar, not identified; empty on the web): {searching (finding fonts or waiting for the font list), truncated (the similar search left out shapes past its limits), fonts: [{family, style, likeness (0 to 1), source, license, size (the file's bytes), state: offered|installed|failed, error (why its last download failed, or null)}], downloadAccess: on|notChosen|off (empty before a search, after a reset, when a font matches every shape and where fonts can't be downloaded), downloading, downloadProgress: {done, total} in bytes or null, error (why the search failed, the last download did not start or the font list can't be read, or null; an error retype.downloadFont itself returned is not repeated here)}}",
+        "{} what the Retype panel shows: {searched (a search ran since the last reset), fonts: [{family, style, matched (shapes it matches)}], shapes (shapes the last search compared), more (more fonts match than the list holds), truncated (the last search left out shapes past type.retype's limits), script: all|roman|japanese (what the next search compares), size: small|medium|large, text (the samples' text; empty for a generic sample), similar (when no font matches every shape and the last search was not limited to Japanese: up to ten fonts that look like the selection and can be downloaded, found by type.retypeSimilar in the background; similar, not identified; empty on the web): {searching (finding fonts or waiting for the font list), truncated (the similar search left out shapes past its limits), fonts: [{family, style, likeness (0 to 1), source, license, size (the file's bytes), state: offered|installed|failed, error (why its last download failed, or null)}], downloadAccess: on|notChosen|off (empty before a search, after a reset, when a font matches every shape and where fonts can't be downloaded), downloading, downloadProgress: {done, total} in bytes or null, error (why the search failed, the last download did not start or the font list can't be read, or null; an error retype.downloadFont itself returned is not repeated here)}}",
     ),
     (
         "retype.downloadFont",
@@ -1017,6 +1017,12 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "{} stop the download retype.downloadFont or a Download button of the Retype panel started; nothing happens when none runs; on the web an error, even when none runs; returns what retype.list returns",
     ),
     (
+        "retype.setScript",
+        "Retype Script",
+        "",
+        "{script: all|roman|japanese} the script the next retype.find compares fonts and characters in (type.retypeFonts' script), as the Retype panel's Script menu sets it; the list stays as the last search left it, and another script stops a search Find Matching Fonts started in the background; a missing or any other value is an error and changes nothing; returns what retype.list returns",
+    ),
+    (
         "retype.preview",
         "Retype Preview",
         "",
@@ -1026,7 +1032,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "retype.reset",
         "Reset Retype Panel",
         "",
-        "{} clear the Retype panel's list of matching fonts, as Reset Retype Panel in its panel menu does; the samples' size and text stay; returns what retype.list returns",
+        "{} clear the Retype panel's list of matching fonts, as Reset Retype Panel in its panel menu does; the script and the samples' size and text stay; returns what retype.list returns",
     ),
     ("window.brightness", "UI Brightness", "", "{brightness: dark|mediumDark|mediumLight|light}"),
     (
@@ -1787,13 +1793,13 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "ui.tateChuYokoSettings",
         "Tate-chu-yoko Settings…",
         "",
-        "{} open Tate-chu-yoko Settings (the Character panel menu's Tate-chu-yoko Settings…, with Show East Asian Options) on the characters the Character panel acts on, filled in with the values they share (dialog `tateChuYokoSettings`: tcyUpDown, tcyLeftRight (pt, -1296..1296)): OK runs text.setFormat (text.setRangeStyle while the Type tool edits text) with the values that changed, as one undo step; an error with no type selected",
+        "{} open Tate-chu-yoko Settings (the Character panel menu's Tate-chu-yoko Settings…, with Show East Asian Options) on the characters the Character panel acts on, filled in with the values they share (dialog `tateChuYokoSettings`: tcyUpDown, tcyLeftRight (pt, -1296..1296)): OK runs text.setFormat (text.setRangeStyle while the Type tool edits text) with the values that changed, as one undo step; with no type selected it shows and sets new type's values (text.newTypeStyle), without an undo step; an error without a document or with an object of a symbol instance's art selected",
     ),
     (
         "ui.warichuSettings",
         "Warichu Settings…",
         "",
-        "{} open Warichu Settings (the Character panel menu's Warichu Settings…, with Show East Asian Options) on the characters the Character panel acts on, filled in with the values they share (dialog `warichuSettings`: warichuLines 1..6, warichuGap (pt, 0..100), warichuScale (%, 10..100), warichuAlign, warichuCharsBefore and warichuCharsAfter 1..10 (Line Breaking Options)): OK runs text.setFormat (text.setRangeStyle while the Type tool edits text) with the values that changed, as one undo step, and leaves Warichu itself as it is; an error with no type selected",
+        "{} open Warichu Settings (the Character panel menu's Warichu Settings…, with Show East Asian Options) on the characters the Character panel acts on, filled in with the values they share (dialog `warichuSettings`: warichuLines 1..6, warichuGap (pt, 0..100), warichuScale (%, 10..100), warichuAlign, warichuCharsBefore and warichuCharsAfter 1..10 (Line Breaking Options)): OK runs text.setFormat (text.setRangeStyle while the Type tool edits text) with the values that changed, as one undo step, and leaves Warichu itself as it is; with no type selected it shows and sets new type's values (text.newTypeStyle), without an undo step; an error without a document or with an object of a symbol instance's art selected",
     ),
     (
         "ui.colorGuideLimit",
@@ -1805,7 +1811,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "ui.colorPanel",
         "Color Panel Options",
         "",
-        "{mode?: grayscale|rgb|hsb|cmyk|websafe, options?: bool, recentColors?: bool, rgbPercent?: bool, popup?: bool} pick the Color panel's mode as its panel menu does (the active color converts to the mode's model as one undo step, and a rejected conversion leaves the previous mode selected), Show Options (true) or Hide Options (false), check (true) or uncheck (false) Show Recent Colors, which shows or hides the panel's Recent Colors row (applied colors still join the list while it is hidden; the Swatches panel keeps its row), and show the RGB mode's R, G and B in percent (true) or from 0 to 255 (false), as a double-click right of an RGB field switches them (the color does not change; Web Safe RGB and the hex field stay in 0 to 255); popup true sets and answers the options and recentColors of the pop-ups that show the panel (the Color Mixer of the Fill and Stroke chips and the gradient stop's, which has no Recent Colors row; both start shown) instead of the Color panel's, while mode and rgbPercent are the same for both; all the settings are kept with the preferences; RGB, HSB, Web Safe RGB and hex values use the working RGB space (ui.inspect: ui.color_panel {mode, hideOptions, recentColors, rgbPercent} and ui.color_popup {hideOptions, recentColors}) → {mode (null: none picked yet), options, recentColors, rgbPercent, shown: the mode the panel shows the color in, or tint for a tint of a global or spot swatch}",
+        "{mode?: grayscale|rgb|hsb|cmyk|websafe, options?: bool, recentColors?: bool, rgbPercent?: bool, popup?: bool} pick the Color panel's mode as its panel menu does (the panel shows the active color's values in that mode without changing the color or adding an undo step), Show Options (true) or Hide Options (false), check (true) or uncheck (false) Show Recent Colors, which shows or hides the panel's Recent Colors row (applied colors still join the list while it is hidden; the Swatches panel keeps its row), and show the RGB mode's R, G and B in percent (true) or from 0 to 255 (false), as a double-click right of an RGB field switches them (the color does not change; Web Safe RGB and the hex field stay in 0 to 255); popup true sets and answers the options and recentColors of the pop-ups that show the panel (the Color Mixer of the Fill and Stroke chips and the gradient stop's, which has no Recent Colors row; both start shown) instead of the Color panel's, while mode and rgbPercent are the same for both; all the settings are kept with the preferences; RGB, HSB, Web Safe RGB and hex values use the working RGB space (ui.inspect: ui.color_panel {mode, hideOptions, recentColors, rgbPercent} and ui.color_popup {hideOptions, recentColors}) → {mode (null: none picked yet), options, recentColors, rgbPercent, shown: the mode the panel shows the color in, or tint for a tint of a global or spot swatch}",
     ),
     (
         "ui.colorRgbPercent",
@@ -2004,6 +2010,12 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "{set: index, action?: index, step?: index, included: bool, others?: bool} include or exclude the playback of every step in a set, every step in one action, or one step. With a step and others: true, leave that step unchanged and apply included to every other step in its action (Alt/Option-click). Invalid indexes change nothing. An exclusion that would give the set's action set file more than 8 MiB, counting the steps the recording in progress adds to the set, is an error and changes nothing; a change that leaves the file as large or makes it smaller is never refused → {set, action?, step?, included}",
     ),
     (
+        "ui.action.stepDialogs",
+        "Toggle Action Step Dialogs",
+        "",
+        "{set: index, action?: index, step?: index, dialog: bool} turn on or off the dialog that playback shows, for every step of a set, every step of one action, or one step (0 is the top set, action or step). A step has a dialog when it applies an effect with settings, other than a 3D effect, SVG Filters or an effect with Load Texture…, or when its recorded params hold a switch, a number, a color, a listed choice or text to change; stops, View menu steps, recorded batches and params that only name objects or places have none. Only the steps that have a dialog change. With the dialog on, ui.action.play waits at the step and shows the dialog `actionStep` with the recorded values: OK runs the step with the values shown and plays on, Cancel ends the playback with the steps already played done, and the recorded step stays as it is. The dialogs are saved with the set. The dialog cells of the Actions panel's rows run this. An invalid index, a dialog that is not true or false, a step without a dialog, or an action or set with no step that has one is an error and changes nothing, and so is turning on dialogs that would give the set's action set file more than 8 MiB, counting the steps the recording in progress adds to the set → {set, action?, step?, dialog}",
+    ),
+    (
         "ui.action.new",
         "New Action",
         "",
@@ -2019,7 +2031,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "ui.action.play",
         "Play Action",
         "",
-        "{action: name, set?: name} play the Actions panel's action named action at the speed ui.action.playbackOptions sets; set names the set to look in (default: every set). Accelerated plays it as one undoable batch → what command.batch returns. Step by Step and Pause For play its first step now and the others one at a time, each its own undo step, until the last, ui.action.stop, or a step that comes due while a different document is active than after the step before → {results: [the first step's result], pending: the steps left}. An action with a stop, at any speed, plays up to the stop and waits until ui.action.continue or ui.action.stop; at Accelerated the steps between stops are one undoable batch each → {results, pending, atStop?: true when it already waits}. A name no action has, or one that more than one action in the sets looked in has, or an action played while another is still playing step by step or with pauses, is an error and nothing plays",
+        "{action: name, set?: name} play the Actions panel's action named action at the speed ui.action.playbackOptions sets; set names the set to look in (default: every set). Accelerated plays it as one undoable batch → what command.batch returns. Step by Step and Pause For play its first step now and the others one at a time, each its own undo step, until the last, ui.action.stop, or a step that comes due while a different document is active than after the step before → {results: [the first step's result], pending: the steps left}. An action with a stop, at any speed, plays up to the stop and waits until ui.action.continue or ui.action.stop; at Accelerated the steps between stops are one undoable batch each → {results, pending, atStop?: true when it already waits}. At any speed it also waits at a step whose dialog is on (ui.action.stepDialogs) and shows the dialog `actionStep` with the step's recorded values: OK runs the step with the values shown, as its own undo step, and plays on; a value the step refuses keeps the dialog open with the reason; Cancel or ui.action.stop ends the playback, and the steps already played stay → {results, pending, atDialog?: true when it already waits}. A name no action has, or one that more than one action in the sets looked in has, an action with an included step whose dialog is on while no window is open, or an action played while another is still playing step by step or with pauses, is an error and nothing plays",
     ),
     (
         "ui.action.playAt",
@@ -2049,7 +2061,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "ui.action.stop",
         "Stop Playing/Recording",
         "",
-        "{} end the Actions panel's recording and keep its steps, in the action ui.action.new or ui.action.record made for it, or the action ui.action.record named, at the place it named, as the panel's Stop Playing/Recording button does. It also ends an action playing step by step or with pauses, or one waiting at a stop, whose message box closes: the steps played stay and the rest do not run. Recorded steps still past 10,000 in the action, or past 8 MiB in its set's action set file, are left out, and the status bar names the limit. With nothing recording or playing it changes nothing → {stopped}",
+        "{} end the Actions panel's recording and keep its steps, in the action ui.action.new or ui.action.record made for it, or the action ui.action.record named, at the place it named, as the panel's Stop Playing/Recording button does. It also ends an action playing step by step or with pauses, or one waiting at a stop or a step's dialog, whose message box or dialog closes: the steps played stay and the rest do not run. Recorded steps still past 10,000 in the action, or past 8 MiB in its set's action set file, are left out, and the status bar names the limit. With nothing recording or playing it changes nothing → {stopped}",
     ),
     (
         "ui.action.insertStop",
@@ -2079,7 +2091,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "ui.action.continue",
         "Continue Action",
         "",
-        "{} play on from the stop the Actions panel's playing action waits at, on the document active now, and close the stop's message box (dialog `actionStopMessage`): the next step runs at once, or at Accelerated the steps up to the next stop as one undo step. The panel's Play Current Selection runs this while an action waits. With no action waiting at a stop it is an error → {results, pending, atStop?}",
+        "{} play on from the stop the Actions panel's playing action waits at, on the document active now, and close the stop's message box (dialog `actionStopMessage`): the next step runs at once, or at Accelerated the steps up to the next stop as one undo step. The panel's Play Current Selection runs this while an action waits. With no action waiting at a stop it is an error, also while one waits at a step's dialog → {results, pending, atStop?, atDialog?}",
     ),
     (
         "ui.action.deleteStep",
@@ -2164,7 +2176,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "file.saveForWeb",
         "Save for Web (Legacy)…",
         "Cmd+Alt+Shift+S",
-        "{} open Save for Web (dialog `save-for-web`: fields = the export settings under the names and values ui.inspect lists (they differ from document.exportForWeb's in places, such as format: jpeg and size: {width, height}); `preset` loads a preset, view: original|optimized|twoUp|fourUp, zoom: fit|scale, kbps, colorSelection, path (the file Save… writes; set it to save without a panel on desktop), choice: save|done; Save… remembers the settings and writes the files, Done (choice: done then OK) only remembers them); with settings = document.exportForWeb, written to path, else a picked file (the web downloads the files); both save paths scale proportionally from width, or height when width is absent; on desktop, it asks before replacing existing output files except the file confirmed by the save panel → {path, files, bytes} (asking: {pending: \"replaceFiles\"})",
+        "{} open Save for Web (dialog `save-for-web`: fields = the export settings under the names and values ui.inspect lists (they differ from document.exportForWeb's in places, such as format: jpeg and size: {width, height}); `preset` loads a preset, view: original|optimized|twoUp|fourUp, zoom: fit|scale, kbps, colorSelection, path (the file Save… writes; set it to save without a panel on desktop), choice: save|done; Save… remembers the settings and writes the files, Done (choice: done then OK) only remembers them); with settings = document.exportForWeb, written to path, else a picked file (the web downloads the files); both save paths scale proportionally from width, or height when width is absent; on desktop, it asks before replacing existing output files except the file confirmed by the save panel, and before replacing the file the document was read from when reading it left things out → {path, files, bytes} (asking: {pending: \"replaceFiles\"})",
     ),
     (
         "file.saveForWeb.browser",
@@ -2194,7 +2206,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, &str)] = &[
         "css.exportFile",
         "Export CSS…",
         "",
-        "{path?, scope?: selection|all (default selection), …css.selection options} css.export written to path, else a picked file (the web downloads it), with the pictures of rasterized art next to it (CSS Properties panel: Export Selected CSS…, Export All…); on desktop, it asks before replacing existing output files except the stylesheet confirmed by the save panel ({pending: \"replaceFiles\"}) → {path, rules, images: [path…], warnings (css.export's; the status bar shows the first and how many there are, and hovering the message lists up to 30 of them, fewer when the window is small, with how many were left out)}",
+        "{path?, scope?: selection|all (default selection), …css.selection options} css.export written to path, else a picked file (the web downloads it), with the pictures of rasterized art next to it (CSS Properties panel: Export Selected CSS…, Export All…); on desktop, it asks before replacing existing output files except the stylesheet confirmed by the save panel, and before replacing the file the document was read from when reading it left things out ({pending: \"replaceFiles\"}) → {path, rules, images: [path…], warnings (css.export's; the status bar shows the first and how many there are, and hovering the message lists up to 30 of them, fewer when the window is small, with how many were left out)}",
     ),
     (
         "file.print",

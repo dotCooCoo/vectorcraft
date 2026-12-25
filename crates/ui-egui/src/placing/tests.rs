@@ -658,6 +658,35 @@ fn a_newer_internal_clipboard_pastes_over_the_copy_the_clipboard_holds() {
     }
 }
 
+/// A paste given in the app, whose read of the system clipboard would run on the worker, takes a
+/// later `clipboard.importSvg` and starts no read; what another app copies next pastes (#14769).
+#[test]
+fn an_import_pastes_over_an_older_copy_without_a_read_on_the_worker() {
+    let (mut app, board) = board_app();
+    *board.lock().unwrap() = vec![Flavor::text("Words another app copied")];
+    app.run("clipboard.importSvg", json!({"svg": RED_SQUARE})).unwrap();
+    crate::menus::invoke(&mut app, "edit.paste", json!({}));
+    assert!(app.placing.pending.is_empty(), "nothing is read later");
+    let st = app.session.doc().unwrap();
+    assert!(is_red(st.doc.node(st.selection.objects[0]).unwrap()));
+    *board.lock().unwrap() = vec![Flavor::text("Newer words")];
+    let vectorcraft_doc::NodeKind::Text(t) = paste_one(&mut app).kind else { panic!("the newer text is pasted") };
+    assert_eq!(t.plain_text(), "Newer words");
+}
+
+/// A `clipboard.importSvg` run while a pasted bitmap is read stays on the internal clipboard, and
+/// the next Paste takes it.
+#[test]
+fn an_import_while_a_pasted_bitmap_is_read_stays_on_the_clipboard() {
+    let (mut app, _) = pasting_app(true, Some(Flavour { mime: PNG, data: picture(Png, 60, 40) }), None, true);
+    crate::menus::invoke(&mut app, "edit.paste", json!({}));
+    app.run("clipboard.importSvg", json!({"svg": RED_SQUARE})).unwrap();
+    placed(&mut app);
+    let st = app.session.doc().unwrap();
+    assert!(matches!(st.doc.node(st.selection.objects[0]).unwrap().kind, vectorcraft_doc::NodeKind::Image(_)), "the bitmap is pasted");
+    assert!(is_red(&paste_one(&mut app)), "then the import");
+}
+
 /// A Copy or Cut run through the engine alone, of the same path after an edit, replaces the internal
 /// clipboard without writing formats: the system clipboard still holds the earlier copy, but Paste
 /// takes the newer one.
@@ -2864,6 +2893,12 @@ fn place_progress_waits_for_a_live_dimension_preview() {
     progress(&mut app, &ctx); // The first frame measures the new window.
     assert_eq!(progress(&mut app, &ctx), "", "Place progress must leave the Dimension click available");
     assert!(!app.any_dialog_open());
+    // Over the Home screen its window, with Cancel only, would keep the user from the document.
+    crate::menus::invoke(&mut app, "app.home", json!({}));
+    assert!(crate::menus::home_covers_document(&app) && app.session.in_interaction());
+    progress(&mut app, &ctx);
+    assert_eq!(progress(&mut app, &ctx), "", "the way back to the preview stays open");
+    app.ui.home = None;
 
     click(&mut app, 50.0, 60.0);
     assert!(!app.session.in_interaction());

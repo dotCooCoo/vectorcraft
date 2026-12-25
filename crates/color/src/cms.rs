@@ -17,11 +17,13 @@
 //!   thread, as for a document drawn through its own profiles ([`for_document`]). Code that needs
 //!   deterministic numbers builds its own [`Cms`] with [`Cms::new`].
 
+mod blues;
 pub mod generic;
 pub mod icc;
 pub mod installed;
 pub mod lab;
 pub mod measured;
+mod no_black;
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,6 +35,7 @@ use sha2::{Digest, Sha256};
 pub use generic::GenericCmyk;
 pub use icc::IccProfile;
 pub use lab::{Lab, delta_e76, delta_e2000};
+pub use no_black::NoBlackTable;
 
 use crate::Color;
 
@@ -1215,8 +1218,9 @@ impl Cms {
     /// Working Space). RGB converts directly from profile to profile, with this context's
     /// black-point compensation. CMYK converts between two loaded profiles through ProPhoto RGB
     /// ([`IccProfile::to_same_model_of`]), and through Lab when either space is built in: the Lab it
-    /// displays as ([`Self::cmyk_display_lab`]), or for Absolute Colorimetric its absolute Lab. Grey
-    /// and Lab colours stay as they are.
+    /// displays as ([`Self::cmyk_display_lab`]), or for Absolute Colorimetric its absolute Lab. CMYK
+    /// between two spaces that hold the same loaded profile stays as it is, under whatever names, and
+    /// so do grey and Lab colours.
     pub fn convert_into(&self, dest: &Cms, c: &Color, intent: Intent) -> Color {
         self.convert_into_with_status(dest, c, intent).0
     }
@@ -1236,6 +1240,8 @@ impl Cms {
                     .unwrap_or_else(|| dest.srgb_to_rgb(self.rgb_to_srgb([r, g, b])));
                 (Color::Rgb { r, g, b }, false)
             }
+            // The profile's own tables, and the blacks of its two directions, would change the inks.
+            Color::Cmyk { .. } if matches!(self.cmyk, CmykSpace::Icc(_)) && self.same_source_profile(dest, ProfileKind::Cmyk) => (*c, false),
             Color::Cmyk { c, m, y, k } => {
                 let inks = [c, m, y, k].map(|v| v.clamp(0.0, 1.0));
                 if let (CmykSpace::Icc(s), CmykSpace::Icc(d)) = (&self.cmyk, &dest.cmyk)
