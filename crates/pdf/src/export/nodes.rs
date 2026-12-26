@@ -10,7 +10,7 @@ use vectorcraft_effects::{TILES_TOO_DETAILED, TILES_TOO_DETAILED_OFF_PLATE, Tile
 use crate::tags::Tagging;
 
 use super::exporter::{UNDECODED, address, blend, color, constant_mask, cover, in_range, norm, rects_overlap, rule, to_path, writable, xf};
-use super::paint::CellOverprint;
+use super::paint::{CellOverprint, process_ink};
 use super::transparency::{draws_members, isolates};
 use super::{
     Affine, AppearanceItem, BezPath, BlendMode, Document, Exporter, Fill, FillRule, GradientKind, LineCap, LineJoin, Mark, Node, NodeKind,
@@ -1231,8 +1231,11 @@ impl Exporter<'_> {
             return;
         }
         if n.extras().mesh_ink_sources.as_ref().is_some_and(|sources| {
-            sources.iter().any(|(_, name)| {
-                name.as_deref().is_some_and(|name| name == vectorcraft_color::swatch::REGISTRATION || self.doc.swatch(name).is_some_and(|w| w.spot))
+            sources.iter().filter_map(|(_, name)| name.as_deref()).any(|name| match name {
+                vectorcraft_color::swatch::REGISTRATION => {
+                    *self.has_spot_plate.get_or_init(|| self.doc.spot_ink_names().iter().any(|name| process_ink(name).is_none()))
+                }
+                _ => self.doc.swatch(name).is_some_and(|w| w.spot),
             })
         }) {
             self.warn("expanded gradient meshes that mix a spot color with other colors are exported without the spot ink there");

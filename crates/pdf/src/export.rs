@@ -1,6 +1,7 @@
 //! Document → PDF (krilla). Mirrors the tree walk of `vectorcraft-render`.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -74,6 +75,9 @@ pub(crate) struct Exporter<'a> {
     /// ([`SymbolBoxes::with_brush_art`]).
     symbols: SymbolBoxes<'a>,
     warnings: Vec<String>,
+    /// Whether the document has a spot ink with a plate of its own, checked for the first piece of a
+    /// mesh that mixes Registration with another color.
+    has_spot_plate: OnceCell<bool>,
     /// The images made so far (`None`: left out), by what they were made from.
     images: HashMap<images::ImageKey, Option<Image>>,
     /// `Some` while opacity mask art is written: whether an image in it was left out.

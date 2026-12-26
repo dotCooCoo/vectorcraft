@@ -249,6 +249,30 @@ fn a_see_through_mesh_warns_when_spot_ink_is_lost() {
 }
 
 #[test]
+fn a_see_through_registration_mesh_warns_only_with_a_separate_spot_plate() {
+    let cyan = Color::cmyk(1.0, 0.0, 0.0, 0.0);
+    let mut d = doc(|_, _| cyan, 0.5);
+    d.color_mode = ColorMode::Cmyk;
+    let id = d.node(d.layers[0].id).unwrap().children().unwrap()[0].id;
+    let NodeKind::Mesh(m) = &mut d.node_mut(id).unwrap().kind else { panic!("a mesh") };
+    for p in &mut m.points[1..] {
+        p.set_paint(&Paint::registration());
+    }
+
+    for (spot_name, warns) in [(None, false), (Some("Cyan"), false), (Some("Gold"), true)] {
+        if let Some(name) = spot_name {
+            d.swatches.retain(|w| w.name != name);
+            d.swatches.push(Swatch { name: name.into(), paint: Paint::solid(Color::cmyk(0.0, 0.2, 0.8, 0.1)), global: true, spot: true });
+        }
+        let report = export_with_report(&d, &PdfOptions::uncompressed()).unwrap();
+        let (meshes, paths) = kinds(&import(&report.bytes).unwrap());
+        assert!(meshes == 0 && paths > 0, "the exported mesh is expanded into paths");
+        let warned = report.warnings.iter().any(|w| w.contains("exported without the spot ink there"));
+        assert_eq!(warned, warns, "{spot_name:?}: {:?}", report.warnings);
+    }
+}
+
+#[test]
 fn a_mesh_of_mixed_colour_models_still_exports() {
     // RGB, grey and CMYK points: the PDF writer needs one colour space a shading.
     let mixed = |r: usize, c: usize| match (r + c) % 3 {
