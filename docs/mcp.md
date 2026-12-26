@@ -27552,10 +27552,10 @@ measure their step on the plane of the box. With `wholeCompounds: true`, `perspe
 path of such a path instead, and measures its step on the plane of the first object in paint order that is in
 perspective. The journal keeps the choice, and a saved nudge without it plays as `wholeCompounds: true`.
 `perspective.transform` and `object.transformAgain` take this choice as `onePlane`. If no such object defines a box,
-`onePlane: true` transforms every target. Without the option, `perspective.transform`
+`onePlane: true` transforms every target that the horizon rule below does not leave out. Without the option, `perspective.transform`
 turns it on when neither `ids` nor `id` is given and `matrix` does more than move, and Transform Again uses the value
 of the transform it repeats: after a scale that named its objects and did not set `onePlane: true`, it scales every
-selected object. The journal keeps `onePlane: true`, and `onePlane: false` for Transform Again across planes. With no object IDs, `perspective.move` and a saved
+selected object that the horizon rule does not leave out. The journal keeps `onePlane: true`, and `onePlane: false` for Transform Again across planes. With no object IDs, `perspective.move` and a saved
 `perspective.transform` without `onePlane` use the ordinary selection roots, where a selected member stands for its
 compound path. A saved Transform Again without `onePlane` also uses those roots when it repeats a transform on all
 planes.
@@ -27568,7 +27568,8 @@ when that path lies before the horizon. The status bar says how many objects sta
 `skipped` with a `warning`. To edit an object past the horizon, press on it to select it alone or name it in
 `ids` or `id`. A press on one of several selected objects past the horizon keeps the selection.
 `skipPastHorizon: false` turns off this rule alone. `onePlane` still applies. The journal keeps
-`skipPastHorizon: true` for an edit that left objects out. Saved steps without it skip this filter.
+`skipPastHorizon` for every edit without `ids` or `id`, also when no object was left out, so a recorded step applies
+the same rule to another selection. Saved steps without it skip this filter.
 The arrow keys and `perspective.nudge` need a selected object with bounds on its plane. They do not edit a
 selection made up only of objects past the horizon.
 
@@ -27583,7 +27584,8 @@ selection made up only of objects past the horizon.
 The perspective, width point, Liquify and Puppet Warp commands refuse a string, a number or another value that is not
 true or false with `` `copy` must be true or false ``, naming the key, and leave the document and its undo history as
 they were: `copy`, `perpendicular` and `snap` in `perspective.move`; `copy` and `onePlane` in `perspective.transform`;
-`onePlane` in `object.transformAgain`, also when it repeats a transform outside perspective, where a true or false has no effect;
+`skipPastHorizon` in these two and in `perspective.nudge`;
+`onePlane` and `skipPastHorizon` in `object.transformAgain`, also when it repeats a transform outside perspective, where a true or false has no effect;
 `big`, `fine`, `copy` and `wholeCompounds` in `perspective.nudge`; `snap` in `perspective.draw`; `reproject` in `perspective.grid.set`; `visible` in
 `perspective.grid.show`; `adjustAdjoining` in `stroke.widthPoint.set`; `usePressure`, `simplifyOn`, `affectAnchors`,
 `affectIn` and `affectOut` in `object.liquify`, with any `tool`; and `rest` in `object.puppetWarp`. A null is refused

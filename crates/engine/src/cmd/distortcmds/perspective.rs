@@ -172,11 +172,13 @@ fn skips_past_horizon(s: &Session, p: &Value, command: &str) -> Result<bool> {
     switch_or(p, "skipPastHorizon", !plays_saved_step(s), command)
 }
 
-/// Keep in the journal that an edit left out `left`, so that a replay leaves them out too.
-fn note_left_out(s: &mut Session, left: &[NodeId]) {
-    if !left.is_empty() {
-        s.note_journal("skipPastHorizon", json!(true));
+/// Keep in the journal whether an edit of the selection skips the objects past the horizon, also when none is
+/// selected: the step may be played on another selection. An edit of named objects has no such choice.
+fn note_skip(s: &mut Session, p: &Value, skip: bool) -> Result<()> {
+    if named_ids(p)?.is_none() {
+        s.note_journal("skipPastHorizon", json!(skip));
     }
+    Ok(())
 }
 
 /// The `targets` of a selection, split into the edited ones and, with `skip`, the ones left as they are.
@@ -484,7 +486,8 @@ fn matrix_json(m: Affine) -> Value {
 
 pub(super) fn persp_move(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "perspective.move";
-    let (ids, left) = moved_roots(s, p, skips_past_horizon(s, p, C)?)?;
+    let skip = skips_past_horizon(s, p, C)?;
+    let (ids, left) = moved_roots(s, p, skip)?;
     let from = point_param(p, "from").ok_or_else(|| bad(C, "missing from"))?;
     let to = point_param(p, "to").ok_or_else(|| bad(C, "missing to"))?;
     if ![from.x, from.y, to.x, to.y].iter().all(|v| v.is_finite()) {
@@ -577,7 +580,7 @@ pub(super) fn persp_move(s: &mut Session, p: &Value) -> Result<Value> {
             record_again(s, a, first_still.is_none())?;
         }
     }
-    note_left_out(s, &left);
+    note_skip(s, p, skip)?;
     Ok(with_left_out(ids_json(&targets), &left))
 }
 
@@ -635,7 +638,7 @@ fn apply_transform(s: &mut Session, p: &Value, repeat_edited_roots: bool) -> Res
     } else {
         moved_roots(s, p, skip)?
     };
-    note_left_out(s, &left);
+    note_skip(s, p, skip)?;
     let fallback = plane_param(&grid_of(&s.doc()?.doc), p, C).ok();
     let copy = switch_or(p, "copy", false, C)?;
     let step = |g: &PerspectiveGrid, pl: Plane, depth: f64| -> Result<(Homography, f64)> {
@@ -820,7 +823,7 @@ pub(super) fn persp_nudge(s: &mut Session, p: &Value) -> Result<Value> {
         s,
         &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "from": [from.x, from.y], "to": [to.x, to.y], "copy": copy, "snap": false}),
     )?;
-    note_left_out(s, &left);
+    s.note_journal("skipPastHorizon", json!(skip));
     Ok(with_left_out(reply, &left))
 }
 

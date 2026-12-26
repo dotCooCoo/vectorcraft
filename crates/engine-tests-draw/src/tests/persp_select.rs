@@ -1298,8 +1298,9 @@ fn an_edit_that_leaves_out_the_path_past_the_horizon_says_so() {
     assert_eq!(s.tool_key(ToolKey::Right, Mods::default(), v).unwrap(), says, "an arrow key");
 }
 
-/// The journal keeps that an edit left out the path past the horizon, and a replay leaves it out too. A step
-/// saved without the choice edits the path, and so does `skipPastHorizon: false`.
+/// The journal keeps that an edit leaves out paths past the horizon, also when none is selected, and a replay on
+/// a selection with one leaves it out too. A step saved without the choice edits the path, and so does
+/// `skipPastHorizon: false`. An edit of named objects keeps no choice.
 #[test]
 fn a_saved_edit_without_the_choice_takes_the_path_past_the_horizon() {
     let edits = [
@@ -1313,18 +1314,22 @@ fn a_saved_edit_without_the_choice_takes_the_path_past_the_horizon() {
         s.execute("select.set", &json!({"ids": [crossing.0, id.0]})).unwrap();
         (s, id, crossing)
     };
-    let (mut live, ..) = mixed();
-    let mut recorded = vec![];
-    for (command, params) in &edits {
-        live.execute(command, params).unwrap();
-        recorded.push(live.journal.last().unwrap().clone());
+    let (alone, id, _) = session_with_a_crossing_path();
+    for (what, mut live) in [("beside the path", mixed().0), ("without the path", alone)] {
+        let mut recorded = vec![];
+        for (command, params) in &edits {
+            live.execute(command, params).unwrap();
+            recorded.push(live.journal.last().unwrap().clone());
+        }
+        assert!(recorded.iter().all(|(_, p)| p["skipPastHorizon"] == true), "{what}: {recorded:?}");
+        let (mut played, ..) = mixed();
+        for (command, params) in &recorded {
+            played.replay(command, params).unwrap();
+        }
+        assert!(played.doc().unwrap().doc == live.doc().unwrap().doc, "{what}: the replay makes the same document");
+        live.execute("perspective.move", &json!({"ids": [id.0], "from": [480, 410], "to": [482, 410]})).unwrap();
+        assert_eq!(live.journal.last().unwrap().1.get("skipPastHorizon"), None, "{what}: named objects");
     }
-    assert_eq!(recorded.iter().map(|(_, p)| p["skipPastHorizon"] == true).collect::<Vec<_>>(), [true; 4], "{recorded:?}");
-    let (mut played, ..) = mixed();
-    for (command, params) in &recorded {
-        played.replay(command, params).unwrap();
-    }
-    assert!(played.doc().unwrap().doc == live.doc().unwrap().doc, "the replay makes the same document");
     let (mut saved, id, crossing) = mixed();
     let (mut whole, ..) = mixed();
     for (command, params) in &edits {
