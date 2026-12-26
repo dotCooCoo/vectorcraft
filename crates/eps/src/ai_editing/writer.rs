@@ -3099,14 +3099,9 @@ impl<'a> Writer<'a> {
         TYPE_OUTLINED.with(|c| c.set(c.get() + 1));
         let outlined = vectorcraft_effects::outline_text(&node);
         let pieces = outlined.as_ref().and_then(|o| o.children()).map(Vec::as_slice).unwrap_or_default();
-        // The object's fills and strokes above the Characters row, when they paint, are the last
-        // piece: the inline graphics go under it, as the PDF page draws them.
-        let above = !node.appearance.split_contents().1.is_empty() && {
-            let bare = Node { appearance: Default::default(), ..node.clone() };
-            let glyphs = vectorcraft_effects::outline_text(&bare).and_then(|o| o.children().map(Vec::len)).unwrap_or_default();
-            pieces.len() > glyphs
-        };
-        let (under, over) = pieces.split_at(pieces.len() - usize::from(above));
+        // The inline graphics go under the object's fills and strokes above the Characters row, as the
+        // PDF page draws them.
+        let (under, over) = pieces.split_at(pieces.len() - Self::pieces_above(&node, pieces));
         let anchors = self.outlines_made(pieces);
         let mut whole = self.glyphs(under);
         if let Some(t) = resolved.as_ref().filter(|_| whole && self.nest < MAX_NEST && !self.cut_away(n)) {
@@ -3161,6 +3156,15 @@ impl<'a> Writer<'a> {
             self.state(locked, hidden);
         }
         self.end_group("U", xy);
+    }
+
+    /// How many of `pieces`, the outlines of type `n`, draw its fills and strokes above the Characters
+    /// row: the last ones, when the type has letters.
+    fn pieces_above(n: &Node, pieces: &[Arc<Node>]) -> usize {
+        // The first piece of type with a painted frame or path is that one.
+        let framed = matches!(&n.kind, NodeKind::Text(t) if t.type_path_appearance().is_some());
+        let letters = pieces.get(usize::from(framed)..).unwrap_or_default();
+        vectorcraft_effects::pieces_of_rows(letters, n.appearance.split_contents().1)
     }
 
     /// An unpainted closed rectangle at the geometric bounds of type, a symbol instance or a live

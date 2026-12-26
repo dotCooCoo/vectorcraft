@@ -61,6 +61,7 @@ pub mod svg_filter;
 mod tile_work;
 pub mod trap;
 mod type_overlap;
+mod type_paths;
 mod type_reach;
 mod util;
 mod warp;
@@ -164,6 +165,7 @@ pub use tile_work::{
 };
 pub use trap::TRAP;
 pub use type_overlap::glyphs_overlap;
+pub use type_paths::{TypePaths, outlines_as_one_path, pieces_of_rows};
 pub use type_reach::{
     ProjectedBounds, blend_instance_reach, blend_type_reach, clipping_type, clipping_type_in, glyphs_box, has_bars, past_box, placed_type_reach,
     stretches_type, type_reach_past, type_reach_within, united_type, without_bars,

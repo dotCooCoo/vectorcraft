@@ -761,8 +761,7 @@ fn outlines_on_plane(d: &mut Document, n: &Node, outlines: &Node, clipping: bool
         if !instances.is_empty() {
             let children = runs.children_mut().ok_or_else(incomplete)?;
             // The upper appearance rows paint over the inline graphics.
-            let upper = !n.appearance.split_contents().1.is_empty() && children.last().is_some_and(|c| matches!(c.kind, NodeKind::Path { .. }));
-            let at = children.len() - usize::from(upper);
+            let at = children.len() - effects::pieces_of_rows(children, n.appearance.split_contents().1);
             children.splice(at..at, instances);
             let placed = effects::reshape_type_checked(Some(d), n, &runs).ok_or_else(incomplete)?;
             if letters.geometric_bounds().is_none() && effects::outer_effects(n).len() != n.appearance.effects.len() {
@@ -1148,20 +1147,25 @@ fn outline_children(d: &mut Document, n: &Node, t: &TextObject, lay: &vectorcraf
     // their unplaced gradients fixed to the layout's bounds in the document.
     let own = &n.appearance.items;
     let all = if own.is_empty() { Default::default() } else { vectorcraft_render::effects::whole_type_outline(lay, &bars, own) };
-    let all = PathData::from_bezpath(&all).transformed(t.xf);
     if !all.is_empty() {
         let (below, above) = n.appearance.split_contents();
         let tb = t.xf.transform_rect_bbox(lay.bounds);
-        let mut whole = |items: &[AppearanceItem]| {
+        let one_path = vectorcraft_render::effects::outlines_as_one_path(n);
+        let mut whole = |items: &[AppearanceItem]| -> Vec<Arc<Node>> {
             let mut ap = Appearance { items: items.to_vec(), ..Default::default() };
             ap.pin_gradients(tb);
-            Arc::new(Node::path(d.alloc_id(), all.clone(), ap))
+            let rows = if one_path { vec![(all.stroke(), ap.items.as_slice())] } else { all.rows(&ap.items) };
+            let piece = |(path, items): (&kurbo::BezPath, &[AppearanceItem])| {
+                let ap = Appearance { items: items.to_vec(), ..Default::default() };
+                Arc::new(Node::path(d.alloc_id(), PathData::from_bezpath(path).transformed(t.xf), ap))
+            };
+            rows.into_iter().map(piece).collect()
         };
         if !below.is_empty() {
-            children.insert(0, whole(below));
+            children.splice(0..0, whole(below));
         }
         if !above.is_empty() {
-            children.push(whole(above));
+            children.extend(whole(above));
         }
     }
     if !clipping && let Some(mut path) = n.type_path_shape() {

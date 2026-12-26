@@ -20,7 +20,7 @@ use vectorcraft_doc::{
 };
 use vectorcraft_effects::stroke::{self, WrittenShape};
 use vectorcraft_effects::{
-    TILES_TOO_DETAILED, TILES_TOO_DETAILED_OFF_PLATE, TileWork, TileWriter, TypeStrokes, type_beside_text, type_outline, whole_type_outline,
+    TILES_TOO_DETAILED, TILES_TOO_DETAILED_OFF_PLATE, TileWork, TileWriter, TypePaths, TypeStrokes, type_beside_text, whole_type_outline,
 };
 use vectorcraft_pdf::CmykImages;
 use vectorcraft_text::PositionedGlyph;
@@ -1564,8 +1564,8 @@ impl<'a> Scene<'a> {
             all.apply_affine(t.xf);
             all
         });
-        if let Some(bp) = &all {
-            self.text_items(below, bp, tb);
+        if let Some(all) = &all {
+            self.text_items(below, all, tb);
         }
         self.line("q");
         let places = self.places();
@@ -1580,14 +1580,14 @@ impl<'a> Scene<'a> {
         let bars = vectorcraft_text::ByRun::new(&bars, t.runs.len(), |(run, _)| *run);
         for (i, run) in t.runs.iter().enumerate() {
             let stroked = run.style.has_stroke();
-            let mut bp = BezPath::new();
+            let mut outlined = TypePaths::default();
             // With the job's fonts, a run in a solid fill shows its glyphs through them; `art`
             // holds the outlines of those it draws as art.
             let fonts = if matches!(run.style.fill, Paint::Solid { .. }) { self.fonts } else { None };
             let mut shown = vec![];
             let mut art = BezPath::new();
             for (_, g) in glyphs.of(i) {
-                bp.extend(type_outline(&g.outline, stroked).iter());
+                outlined.push(&g.outline, stroked);
                 match fonts.and_then(|f| self.font_of(f, g)) {
                     Some((face, upem)) => shown.push((face, upem, g)),
                     None if fonts.is_some() => art.extend(g.outline.iter()),
@@ -1606,17 +1606,17 @@ impl<'a> Scene<'a> {
             // Ruby (furigana) glyphs in their base text's run's paint, and the run's underline and
             // strikethrough bars, as the canvas draws them.
             for outline in ruby.of(i).map(|(_, g)| &g.outline).chain(bars.of(i).map(|(_, (_, bar))| bar)) {
-                bp.extend(type_outline(outline, stroked).iter());
+                outlined.push(outline, stroked);
                 if fonts.is_some() {
                     art.extend(outline.iter());
                 }
             }
-            if bp.elements().is_empty() {
+            if outlined.is_empty() {
                 continue;
             }
             let overprint = self.overprints(run.style.overprint_fill, &run.style.fill);
             if fonts.is_none() {
-                self.fill(&bp, FillRule::NonZero, &run.style.fill, layout.bounds, overprint);
+                self.fill(outlined.fill_with_stroke(), FillRule::NonZero, &run.style.fill, layout.bounds, overprint);
             } else {
                 self.show(&shown, &run.style.fill, overprint);
                 if !art.elements().is_empty() {
@@ -1625,28 +1625,32 @@ impl<'a> Scene<'a> {
             }
             if run.style.has_stroke() {
                 // Character strokes are drawn in text space, with their cap, join and dashes.
-                self.char_stroke(&bp, &run.style.stroke_layer(), layout.bounds);
+                self.char_stroke(outlined.stroke(), &run.style.stroke_layer(), layout.bounds);
             }
         }
         (self.region, self.placed) = (region, placed);
         self.line("Q");
-        if let Some(bp) = &all {
-            self.text_items(above, bp, tb);
+        if let Some(all) = &all {
+            self.text_items(above, all, tb);
         }
     }
 
-    /// Some of a type object's own fills and strokes on its glyph outlines `bp` (bounds `tb`);
+    /// Some of a type object's own fills and strokes on its glyph outlines `all` (bounds `tb`);
     /// those at opacity 0 draw nothing and are left out.
-    fn text_items(&mut self, items: &[AppearanceItem], bp: &BezPath, tb: Rect) {
+    fn text_items(&mut self, items: &[AppearanceItem], all: &TypePaths, tb: Rect) {
+        if items.is_empty() {
+            return;
+        }
+        let filled = all.fill_with_stroke();
         for item in items.iter().filter(|i| i.opacity() > 0.0) {
             match item {
                 AppearanceItem::Fill(fl) if fl.visible && !fl.paint.is_none() => {
                     self.note_item(fl.opacity, fl.blend);
                     let overprint = self.overprints(fl.overprint, &fl.paint);
-                    self.fill(bp, FillRule::NonZero, &fl.paint, tb, overprint);
+                    self.fill(filled, FillRule::NonZero, &fl.paint, tb, overprint);
                 }
                 AppearanceItem::Stroke(st) if st.visible && !st.paint.is_none() && st.width > 0.0 && st.width.is_finite() => {
-                    self.stroke(bp, FillRule::NonZero, st, tb);
+                    self.stroke(all.stroke(), FillRule::NonZero, st, tb);
                 }
                 _ => {}
             }

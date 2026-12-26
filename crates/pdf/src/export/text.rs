@@ -13,7 +13,7 @@ use super::{
 use crate::tags::{Shown, Tag, Tagging};
 use vectorcraft_doc::FillLayer;
 use vectorcraft_doc::text::INLINE_CHAR;
-use vectorcraft_effects::{glyphs_overlap, type_outline, whole_type_outline};
+use vectorcraft_effects::{TypePaths, glyphs_overlap, type_outline, whole_type_outline};
 use vectorcraft_text::{ByRun, PositionedGlyph};
 
 impl Exporter<'_> {
@@ -82,13 +82,12 @@ impl Exporter<'_> {
         let all = (!n.appearance.items.is_empty() && fill_stroke.is_none()).then(|| {
             let bars = vectorcraft_text::decorations(&layout, vectorcraft_text::FontDb::global(), t);
             let mut all = whole_type_outline(&layout, &bars, &n.appearance.items);
-            let source = source_xf.map(|xf| xf * all.clone());
+            let source = source_xf.map(|xf| xf * all.stroke());
             all.apply_affine(t.xf);
-            to_path(s, &all).map(|p| (all, source, p))
+            (all, source)
         });
-        let all = all.flatten();
-        if let Some((bp, source, path)) = &all {
-            self.text_items(s, below, (bp, source.as_ref()), path, page, tb);
+        if let Some((all, source)) = &all {
+            self.own_items(s, below, (all, source.as_ref()), page, tb);
         }
         // A see-through solid fill of the object's own right over characters without paint is
         // written as the characters' fill, in a group with its opacity: as text, not as outlines
@@ -115,16 +114,16 @@ impl Exporter<'_> {
         let bars = ByRun::new(&bars, t.runs.len(), |(run, _)| *run);
         for (i, run) in t.runs.iter().enumerate() {
             let stroked = run.style.has_stroke();
-            let mut bp = BezPath::new();
+            let mut outlined = TypePaths::default();
             for (_, g) in glyphs.of(i).chain(ruby.of(i)) {
-                bp.extend(type_outline(&g.outline, stroked).iter());
+                outlined.push(&g.outline, stroked);
             }
             // Underline and strikethrough bars are paths, with real text too (#847).
             let mut run_bars = BezPath::new();
             for (_, (_, bar)) in bars.of(i) {
-                run_bars.extend(type_outline(bar, stroked).iter());
+                run_bars.extend(bar.iter());
+                outlined.push(bar, stroked);
             }
-            bp.extend(run_bars.iter());
             if let (Some((fl, st, width)), Some(text)) = (fill_stroke, plain.as_deref()) {
                 s.push_transform(&text_space);
                 let (left, _) = self.glyph_text(s, &layout, &glyphs, i, text, &fl.paint, Some((st, width)), true, None, true);
@@ -150,7 +149,7 @@ impl Exporter<'_> {
                         }
                         Cow::Owned(left)
                     }
-                    None => Cow::Borrowed(&bp),
+                    None => Cow::Borrowed(outlined.fill_with_stroke()),
                 };
                 let style = (1.0, BlendMode::Normal, overprint);
                 let rule = krilla::paint::FillRule::NonZero;
@@ -205,10 +204,10 @@ impl Exporter<'_> {
                 });
             }
             s.push_transform(&text_space);
-            let path = run.style.has_stroke().then(|| to_path(s, &bp)).flatten();
+            let path = run.style.has_stroke().then(|| to_path(s, outlined.stroke())).flatten();
             s.pop();
             if let Some(path) = path {
-                self.character_stroke(s, (&bp, &path), &run.style.stroke_layer(), page, layout.bounds, t.xf);
+                self.character_stroke(s, (outlined.stroke(), &path), &run.style.stroke_layer(), page, layout.bounds, t.xf);
             }
         }
         if let Some(fl) = faded {
@@ -252,8 +251,8 @@ impl Exporter<'_> {
             }
             self.inline_depth -= 1;
         }
-        if let Some((bp, source, path)) = &all {
-            self.text_items(s, above, (bp, source.as_ref()), path, page, tb);
+        if let Some((all, source)) = &all {
+            self.own_items(s, above, (all, source.as_ref()), page, tb);
         }
         if let Some(outer) = outer {
             self.end_tag(s, outer, t, &layout);
@@ -345,6 +344,19 @@ impl Exporter<'_> {
         let Some(path) = to_path(s, bp) else { return };
         let opaque = AppearanceItem::Fill(FillLayer { opacity: 1.0, ..fl.clone() });
         self.text_items(s, &[opaque], (bp, None), &path, page, tb);
+    }
+
+    /// Some of a type object's own fills and strokes (`items`) on the outline `all` of the whole type
+    /// (`tb`: its bounds). `source` is the path of its strokes before a mounted document moved it.
+    fn own_items(&mut self, s: &mut Surface, items: &[AppearanceItem], (all, source): (&TypePaths, Option<&BezPath>), page: Rect, tb: Rect) {
+        if items.is_empty() {
+            return;
+        }
+        for (bp, items) in all.rows(items) {
+            if let Some(path) = to_path(s, bp) {
+                self.text_items(s, items, (bp, source), &path, page, tb);
+            }
+        }
     }
 
     /// Some of a type object's own fills and strokes (`items`) on its glyph outlines `bp` (`path`;

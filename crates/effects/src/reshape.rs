@@ -32,6 +32,7 @@ use vectorcraft_doc::{
 };
 
 use crate::live::separate_type_paint;
+use crate::type_paths::{TypePaths, reads_sibling_rows};
 use crate::{Budget, GeomContext, OutlineHook, RasterFx, apply_one, is_geometry, merged_params};
 
 /// Can object-level effects apply to `n` only through [`outline_art`] / an offscreen layer (it is
@@ -908,28 +909,43 @@ impl Drop for KeepsType {
 thread_local! {
     /// Does an Outline Stroke effect run on the members being drawn ([`OutlinedMembers`])?
     static OUTLINED_MEMBERS: Cell<bool> = const { Cell::new(false) };
+    /// Does a geometry effect run on them ([`OutlinedMembers::reshaped`])?
+    static RESHAPED_MEMBERS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Until it is dropped, the members drawn with their own effects are those of a group, layer or live
 /// object with an Outline Stroke effect, or lie at any depth in one: the pieces that a path's fill
-/// becomes keep the path's stroke for that effect ([`keep_outlined_stroke`]).
-pub(crate) struct OutlinedMembers(bool);
+/// becomes keep the path's stroke for that effect ([`keep_outlined_stroke`]). In one with any
+/// geometry effect, type keeps its fill and stroke on one path ([`Self::reshaped`]).
+pub(crate) struct OutlinedMembers {
+    /// What [`Self::on`] and [`Self::reshaped`] were before.
+    was: (bool, bool),
+}
 
 impl OutlinedMembers {
     /// Draw the members of an object with `effects`, in the ones that already count.
     pub(crate) fn enter(effects: &[Effect]) -> Self {
-        Self(OUTLINED_MEMBERS.replace(OUTLINED_MEMBERS.get() || outlines_stroke(effects)))
+        let outlined = OUTLINED_MEMBERS.replace(OUTLINED_MEMBERS.get() || outlines_stroke(effects));
+        let reshaped = RESHAPED_MEMBERS.replace(RESHAPED_MEMBERS.get() || crate::has_geometry(effects));
+        Self { was: (outlined, reshaped) }
     }
 
     /// Are such members being drawn?
     pub(crate) fn on() -> bool {
         OUTLINED_MEMBERS.get()
     }
+
+    /// Are the members of an object with a geometry effect being drawn? It reshapes a fill and a
+    /// stroke alike only on one path.
+    fn reshaped() -> bool {
+        RESHAPED_MEMBERS.get()
+    }
 }
 
 impl Drop for OutlinedMembers {
     fn drop(&mut self) {
-        OUTLINED_MEMBERS.set(self.0);
+        OUTLINED_MEMBERS.set(self.was.0);
+        RESHAPED_MEMBERS.set(self.was.1);
     }
 }
 
@@ -1448,13 +1464,12 @@ fn painted_in(doc: Option<&Document>, n: &Node, depth: usize, budget: &mut u64, 
     }
 }
 
-/// The glyph outlines of type `t` in text space with its underline and strikethrough bars: one
-/// path per run, and all of them as one.
-pub(crate) fn glyph_outlines(t: &vectorcraft_doc::TextObject) -> (Vec<kurbo::BezPath>, kurbo::BezPath) {
+/// The glyph outlines of type `t` in text space with its underline and strikethrough bars, as one
+/// path of the contours of its fonts.
+pub(crate) fn glyph_outlines(t: &vectorcraft_doc::TextObject) -> kurbo::BezPath {
     let db = vectorcraft_text::FontDb::global();
     let layout = vectorcraft_text::layout(db, t);
-    let unstroked = (|_: &vectorcraft_doc::CharStyle| false, false);
-    collect_glyph_outlines(t, db, &layout, unstroked, &|_| Ok::<_, std::convert::Infallible>(())).unwrap_or_else(|never| match never {})
+    whole_type_outline(&layout, &vectorcraft_text::decorations(&layout, db, t), &[]).into_fill()
 }
 
 /// Same-direction contours can overlap inside the ink. Ignore ordinary counters and separated
@@ -1494,8 +1509,8 @@ pub fn stroke_boundary(glyph: &kurbo::BezPath) -> Option<kurbo::BezPath> {
 }
 
 /// `glyph`, a glyph or bar of laid-out type, as the outline to paint it on. A `stroked` one whose
-/// contours overlap is its [`stroke_boundary`], as the canvas strokes it. A nonzero fill covers the
-/// same area on both, so a path that holds a fill and a stroke takes this outline too.
+/// contours overlap is its [`stroke_boundary`], as the canvas strokes it. A nonzero fill of the glyph
+/// alone covers the same area on both. [`TypePaths`] tells whether that holds for several glyphs.
 pub fn type_outline(glyph: &kurbo::BezPath, stroked: bool) -> Cow<'_, kurbo::BezPath> {
     if !stroked || glyph.iter().filter(|el| matches!(el, kurbo::PathEl::MoveTo(_))).nth(1).is_none() {
         return Cow::Borrowed(glyph);
@@ -1505,12 +1520,12 @@ pub fn type_outline(glyph: &kurbo::BezPath, stroked: bool) -> Cow<'_, kurbo::Bez
 
 /// The whole outline of type laid out as `layout`, in text space, that the object's own fills and
 /// strokes `items` paint: every glyph, ruby glyph and underline and strikethrough bar in `bars`
-/// ([`vectorcraft_text::decorations`]), each as its [`type_outline`].
-pub fn whole_type_outline(layout: &vectorcraft_text::TextLayout, bars: &[(usize, kurbo::BezPath)], items: &[AppearanceItem]) -> kurbo::BezPath {
+/// ([`vectorcraft_text::decorations`]).
+pub fn whole_type_outline(layout: &vectorcraft_text::TextLayout, bars: &[(usize, kurbo::BezPath)], items: &[AppearanceItem]) -> TypePaths {
     let stroked = paints_a_stroke(items);
-    let mut all = kurbo::BezPath::new();
+    let mut all = TypePaths::default();
     for outline in layout.glyphs.iter().chain(&layout.ruby).map(|g| &g.outline).chain(bars.iter().map(|(_, bar)| bar)) {
-        all.extend(type_outline(outline, stroked).iter());
+        all.push(outline, stroked);
     }
     all
 }
@@ -1520,29 +1535,30 @@ fn paints_a_stroke(items: &[AppearanceItem]) -> bool {
     items.iter().any(|i| !i.is_fill() && crate::paints(i))
 }
 
-/// Collect one path per painted run, reserving it when its first contour is encountered, and one
-/// path of all runs. The paths of the runs whose style `run_stroked` is true for take the outlines
-/// of stroked glyphs ([`type_outline`]), and so does the path of all runs when `all_stroked`.
+/// Collect the paths of each painted run, reserving one when its first contour is encountered, and
+/// those of all runs. Strokes paint on the runs whose style `run_stroked` is true for, and on all
+/// runs together when `all_stroked`.
 fn collect_glyph_outlines<E>(
     t: &TextObject,
     db: &vectorcraft_text::FontDb,
     layout: &vectorcraft_text::TextLayout,
     (run_stroked, all_stroked): (impl Fn(&vectorcraft_doc::CharStyle) -> bool, bool),
     reserve: &impl Fn(usize) -> Result<(), E>,
-) -> Result<(Vec<kurbo::BezPath>, kurbo::BezPath), E> {
+) -> Result<(Vec<TypePaths>, TypePaths), E> {
     let stroked_runs: Vec<bool> = t.runs.iter().map(|r| run_stroked(&r.style)).collect();
-    let mut runs = vec![kurbo::BezPath::new(); t.runs.len()];
-    let mut all = kurbo::BezPath::new();
+    let mut runs = vec![TypePaths::default(); t.runs.len()];
+    let mut all = TypePaths::default();
     let mut append = |run: usize, path: &kurbo::BezPath| -> Result<(), E> {
         let stroked = stroked_runs.get(run).copied().unwrap_or(false);
         let outline = type_outline(path, stroked || all_stroked);
+        let plain = Cow::Borrowed(path);
         if let Some(r) = runs.get_mut(run).filter(|_| !path.elements().is_empty()) {
-            if r.elements().is_empty() {
+            if r.is_empty() {
                 reserve(1)?;
             }
-            r.extend(if stroked { outline.iter() } else { path.iter() });
+            r.push_outline(path, if stroked { &outline } else { &plain });
         }
-        all.extend(if all_stroked { outline.iter() } else { path.iter() });
+        all.push_outline(path, if all_stroked { &outline } else { &plain });
         Ok(())
     };
     // Ruby (furigana) glyphs are painted with their base text's run, as the renderer paints them.
@@ -1690,10 +1706,11 @@ fn filled_stroke<E>(piece: &Node, ap: &mut Appearance, xf: Affine, reserve: &imp
     Ok(Some(Node::path(piece.id, region, Appearance { items: vec![AppearanceItem::Fill(fill)], ..Default::default() })))
 }
 
-/// Type as glyph outlines in document space: one path per run with the run's fill and stroke,
+/// Type as glyph outlines in document space: paths for each run's fill and stroke,
 /// over its colour glyphs (images, art), and (when the object has its own fills/strokes) the whole
 /// outline with the object's items below the characters under them and the others over them, as
-/// the renderer paints them. Each run's path is placed by the type's transform, which also scales its stroke
+/// the renderer paints them. A fill and stroke can use separate contours unless an effect needs
+/// both on one path. Each run's paths are placed by the type's transform, which also scales its stroke
 /// weights and dashes and transforms its pattern tiles (a transform that is not a similarity puts
 /// the run's stroke on a filled path over it, [`paint_type_piece`]); its unplaced gradients are first fixed to
 /// the layout's bounds in text space. The object's own unplaced gradients are fixed to the
@@ -2454,6 +2471,30 @@ pub fn outline_text_with_inlines<E>(
     outline_text_art(Some(symbols), n, &bounds.resolve(t), (true, true), rows, reserve, |symbol, placement| place_inline(&symbol.art, placement))
 }
 
+/// Split `piece` into paths for [`TypePaths::rows`], placed by `xf`, when its fills need their own
+/// contours. Keep the stroke path and all its rows together when an effect of one reads the others.
+/// `reserve` is charged for the paths past the first.
+fn row_pieces<E>(piece: Node, paths: &TypePaths, xf: Affine, reserve: &impl Fn(usize) -> Result<(), E>) -> Result<Vec<Arc<Node>>, E> {
+    if reads_sibling_rows(&piece.appearance.items) {
+        return Ok(vec![Arc::new(piece)]);
+    }
+    let rows = paths.rows(&piece.appearance.items);
+    if matches!(rows.as_slice(), [(path, _)] if std::ptr::eq(*path, paths.stroke())) {
+        drop(rows);
+        return Ok(vec![Arc::new(piece)]);
+    }
+    if rows.len() > 1 {
+        reserve(rows.len() - 1)?;
+    }
+    let part = |(path, items): (&kurbo::BezPath, &[AppearanceItem])| {
+        let appearance = Appearance { items: items.to_vec(), ..Default::default() };
+        let mut part = Node::path(piece.id, PathData::from_bezpath(path).transformed(xf), appearance);
+        keep_source(&mut part, None, !paints_a_fill(items));
+        Arc::new(part)
+    };
+    Ok(rows.into_iter().map(part).collect())
+}
+
 /// The outlines of type `n`, laid out as `t`, with its inline graphics from `place_inline` when
 /// their symbols are looked up in `symbols`. `drawn` adds what type draws beside its glyph outlines
 /// and does not clip by, its painted frame and the art of its colour glyphs. `print` (or a
@@ -2480,7 +2521,9 @@ fn outline_text_art<E>(
     let bounds = layout.bounds;
     let mut colours = if drawn { outline_colour_glyphs(&layout, t.xf, &reserve)? } else { Default::default() };
     let object = ShapeSources::next_object();
-    let path = |bp: &kurbo::BezPath| PathData::from_bezpath(bp).transformed(t.xf);
+    // An Outline Stroke effect takes a hidden stroke from the path that it reshapes.
+    let one_path = hidden || OutlinedMembers::reshaped() || crate::outlines_as_one_path(n);
+    let split = |piece: Node, paths: &TypePaths| if one_path { Ok(vec![Arc::new(piece)]) } else { row_pieces(piece, paths, t.xf, &reserve) };
     let mut children: Vec<Arc<Node>> = vec![];
     for (i, (bp, run)) in runs.iter().zip(&t.runs).enumerate() {
         children.extend(colours.remove(&i).into_iter().flatten().map(|mut piece| {
@@ -2490,10 +2533,10 @@ fn outline_text_art<E>(
             }
             Arc::new(piece)
         }));
-        if bp.elements().is_empty() {
+        if bp.is_empty() {
             continue;
         }
-        let mut piece = Node::path(n.id, PathData::from_bezpath(bp), Appearance::default());
+        let mut piece = Node::path(n.id, PathData::from_bezpath(bp.stroke()), Appearance::default());
         let mut stroke = try_paint_run_piece(n, &mut piece, &run.style, bounds, t.xf, &reserve)?;
         for item in piece.appearance.items.iter_mut().filter(|item| crate::paints(item)) {
             let row = if matches!(item, AppearanceItem::Fill(_)) { &rows.fill } else { &rows.stroke };
@@ -2510,20 +2553,20 @@ fn outline_text_art<E>(
                 item.effects_mut().extend_from_slice(&rows.stroke);
             }
         }
-        children.push(Arc::new(piece));
+        children.extend(split(piece, bp)?);
         children.extend(stroke.map(Arc::new));
     }
     let (below, above) = n.appearance.split_contents();
     let glyphs = |items: &[AppearanceItem]| {
         let mut ap = Appearance { items: items.to_vec(), ..Default::default() };
         ap.pin_gradients(t.xf.transform_rect_bbox(bounds));
-        let mut piece = Node::path(n.id, path(&all), ap);
+        let mut piece = Node::path(n.id, PathData::from_bezpath(all.stroke()).transformed(t.xf), ap);
         keep_source(&mut piece, None, !paints_a_fill(items));
-        Arc::new(piece)
+        split(piece, &all)
     };
-    if !all.elements().is_empty() && !below.is_empty() {
+    if !all.is_empty() && !below.is_empty() {
         reserve(1)?;
-        children.insert(0, glyphs(below));
+        children.splice(0..0, glyphs(below)?);
     }
     if let Some(symbols) = symbols {
         let doc = symbols.document();
@@ -2536,9 +2579,9 @@ fn outline_text_art<E>(
             children.extend(place_inline(symbol, placement)?);
         }
     }
-    if !all.elements().is_empty() && !above.is_empty() {
+    if !all.is_empty() && !above.is_empty() {
         reserve(1)?;
-        children.push(glyphs(above));
+        children.extend(glyphs(above)?);
     }
     // Shared outline consumers include 3D profiles: nondrawing frames supply no geometry.
     if drawn && n.extras().perspective.is_none() && t.type_path_appearance().is_some_and(|ap| ap.items.iter().any(crate::paints)) {

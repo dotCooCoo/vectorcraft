@@ -267,7 +267,7 @@ pub fn type_beside_text(
     if !own.is_empty() {
         let mut all = whole_type_outline(layout, &all_bars, &own);
         all.apply_affine(t.xf);
-        placed.extend(piece(&all, own));
+        placed.extend(all.rows(&own).into_iter().filter_map(|(outlines, items)| piece(outlines, items.to_vec())));
     }
     TypePieces { placed: Node::group(n.id, placed), in_type: (!in_type.is_empty()).then(|| Node::group(n.id, in_type)) }
 }

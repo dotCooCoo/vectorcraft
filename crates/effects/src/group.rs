@@ -2188,7 +2188,7 @@ pub fn member_shapes(doc: Option<&Document>, n: &Node) -> Vec<(PathData, FillRul
                 }
             }
             NodeKind::Text(t) => {
-                let (_, all) = crate::reshape::glyph_outlines(t);
+                let all = crate::reshape::glyph_outlines(t);
                 if !all.elements().is_empty() {
                     out.push((PathData::from_bezpath(&all).transformed(t.xf), FillRule::NonZero));
                 }

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use craft_geom::{Affine, Point, Rect, shapes};
 use serde_json::json;
 use vectorcraft_color::{Color, Paint};
-use vectorcraft_doc::{Appearance, AppearanceItem, CharStyle, Document, FillLayer, Node, NodeKind, StrokeLayer};
+use vectorcraft_doc::{Appearance, AppearanceItem, CharStyle, Document, FillLayer, Node, NodeKind, StrokeLayer, TextObject};
 use vectorcraft_engine_test_support::adding_fonts;
 use vectorcraft_testkit::raster::render_artboard;
 
@@ -23,15 +23,34 @@ fn fill() -> Paint {
     Paint::solid(Color::rgb(1.0, 0.8, 0.2))
 }
 
-/// A session with the selected letter H of [`vectorcraft_text::test_fonts::overlap_type`] over a
-/// white page, 120 pt in size, `stretch` times as wide, with an orange fill and a black stroke 3 pt
-/// wide.
-fn letter(stroke_of: StrokeOf, stretch: f64) -> Session {
-    let characters = stroke_of == StrokeOf::Characters;
+/// Where the type of the tests starts.
+const ORIGIN: Point = Point::new(40.0, 150.0);
+
+/// Characters of 120 pt, with the paint of [`placed`] when `stroke_of` is the characters.
+fn style(stroke_of: StrokeOf) -> CharStyle {
     let style = CharStyle { size: 120.0, stroke_width: 3.0, ..CharStyle::default() };
-    let style =
-        if characters { CharStyle { fill: fill(), stroke: Paint::solid(Color::BLACK), ..style } } else { CharStyle { fill: Paint::None, ..style } };
-    let mut text = vectorcraft_text::test_fonts::overlap_type(Point::new(40.0, 150.0), "H", style).unwrap();
+    match stroke_of {
+        StrokeOf::Characters => CharStyle { fill: fill(), stroke: Paint::solid(Color::BLACK), ..style },
+        StrokeOf::Object => CharStyle { fill: Paint::None, ..style },
+    }
+}
+
+/// A session with the selected letter H of [`vectorcraft_text::test_fonts::overlap_type`],
+/// [`placed`].
+fn letter(stroke_of: StrokeOf, stretch: f64) -> Session {
+    placed(vectorcraft_text::test_fonts::overlap_type(ORIGIN, "H", style(stroke_of)).unwrap(), stroke_of, stretch)
+}
+
+/// A session with the selected type of [`vectorcraft_text::test_fonts::crossed_type`], [`placed`]:
+/// in one font when its characters are painted, and in two under paint of the object's own.
+fn crossed(stroke_of: StrokeOf, stretch: f64) -> Session {
+    let text = vectorcraft_text::test_fonts::crossed_type(ORIGIN, stroke_of == StrokeOf::Object, style(stroke_of)).unwrap();
+    placed(text, stroke_of, stretch)
+}
+
+/// A session with `text` selected over a white page, `stretch` times as wide, with an orange fill
+/// and a black stroke 3 pt wide.
+fn placed(mut text: TextObject, stroke_of: StrokeOf, stretch: f64) -> Session {
     text.xf *= Affine::scale_non_uniform(stretch, 1.0);
     let mut s = Session::new();
     s.execute("file.new", &json!({"width": 200, "height": 200})).unwrap();
@@ -39,7 +58,7 @@ fn letter(stroke_of: StrokeOf, stretch: f64) -> Session {
     let white = Appearance::basic(Paint::solid(Color::WHITE), Paint::None, 0.0);
     let page = Node::path(d.alloc_id(), shapes::rectangle(Rect::new(0.0, 0.0, 200.0, 200.0)), white);
     let mut n = Node::new(d.alloc_id(), NodeKind::Text(Box::new(text)));
-    if !characters {
+    if stroke_of == StrokeOf::Object {
         let stroke = StrokeLayer::new(Paint::solid(Color::BLACK), 3.0);
         n.appearance.items = vec![AppearanceItem::Fill(FillLayer::new(fill())), AppearanceItem::Stroke(stroke)];
     }
@@ -118,6 +137,48 @@ fn outlined_type_is_stroked_around_the_outside_of_overlapping_contours() {
                 d.walk(|n| types += usize::from(matches!(n.kind, NodeKind::Text(_))));
                 assert_eq!(types, 0, "{}", what(command));
                 assert_shows(d, inside, edge, &what(command));
+            }
+        }
+    }
+}
+
+/// Fails unless `d` shows the fill at `filled` and the white page at `open`.
+#[track_caller]
+fn assert_crossed(d: &Document, filled: u32, open: u32, what: &str) {
+    let image = render_artboard(d);
+    let [red, _, blue] = image.over_white(filled, 108);
+    assert!(red > 200 && blue < 150, "{what}: two contours of the letter show the fill at {filled}: red {red}, blue {blue}");
+    let blue = image.over_white(open, 108)[2];
+    assert!(blue > 200, "{what}: one contour of the letter shows the page at {open}: blue {blue}");
+}
+
+/// A bar that runs against the letter crosses its left stem and its crossbar. On the canvas, a
+/// nonzero fill of the two shows where both contours of the letter lie under the bar, and is open
+/// where one does. Files and outlined type show the same.
+#[test]
+fn a_letter_crossed_by_one_that_runs_against_it_fills_as_on_the_canvas() {
+    let _adding = adding_fonts();
+    for stroke_of in [StrokeOf::Characters, StrokeOf::Object] {
+        // The end of the crossbar in the stem, and the crossbar beside the stem.
+        for (stretch, filled, open) in [(1.0, 63, 73), (1.2, 67, 80)] {
+            let what = |route: &str| format!("{stroke_of:?}, {stretch}, {route}");
+            let live = crossed(stroke_of, stretch).doc().unwrap().doc.clone();
+            assert_crossed(&live, filled, open, &what("the canvas"));
+            for (format, read) in files(&live) {
+                assert_crossed(&read, filled, open, &what(format));
+            }
+            if stroke_of == StrokeOf::Characters {
+                assert_crossed(&legacy_ai(&live), filled, open, &what("legacy .ai"));
+                continue;
+            }
+            for (command, params) in [
+                ("type.createOutlines", json!({})),
+                ("object.flattenTransparency", json!({"textToOutlines": true})),
+                ("effect.expandAppearance", json!({})),
+            ] {
+                let mut s = crossed(stroke_of, stretch);
+                s.execute(command, &params).unwrap();
+                assert_crossed(&s.doc().unwrap().doc, filled, open, &what(command));
             }
         }
     }

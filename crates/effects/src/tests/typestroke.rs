@@ -328,6 +328,155 @@ fn stroked_letters_with_counters_and_separate_parts_keep_their_contours() {
     }
 }
 
+/// Of each path of outlined type: how many contours it has, and which of its rows are fills.
+type Painted = Vec<(usize, Vec<bool>)>;
+
+fn painted(pieces: &[std::sync::Arc<Node>]) -> Painted {
+    let rows = |piece: &Node| piece.appearance.items.iter().map(AppearanceItem::is_fill).collect();
+    pieces.iter().map(|piece| (piece.path_data().unwrap().subpaths.len(), rows(piece))).collect()
+}
+
+/// The `x` of the test font runs against the letter it crosses, so the fill keeps the contours of
+/// the font on a path of its own and the stroke follows the outside on another.
+#[test]
+fn a_fill_keeps_its_contours_where_opposite_letters_overlap() {
+    let size = |style: CharStyle| CharStyle { size: 100.0, ..style };
+    let t = vectorcraft_text::test_fonts::crossed_type(kurbo::Point::ZERO, false, size(style(4.0))).unwrap();
+    let mut n = Node::new(NodeId(7), NodeKind::Text(Box::new(t)));
+    let art = outline_text(&n).unwrap();
+    assert_eq!(painted(art.children().unwrap()), [(4, vec![true]), (2, vec![false])]);
+    // An effect that reshapes the type reshapes one path with both, and a solid is made from one.
+    for id in ["path.outlineStroke", solids::EXTRUDE] {
+        n.appearance.effects = vec![Effect { id: id.into(), params: serde_json::json!({}), visible: true }];
+        let art = outline_text(&n).unwrap();
+        assert_eq!(painted(art.children().unwrap()), [(2, vec![true, false])], "{id}");
+    }
+    assert_eq!(solids::solid_paints(&n).len(), 2, "the fill and the stroke of the characters");
+    n.appearance.effects.clear();
+    // An effect on a group around the type reshapes one path, from which Outline Stroke takes the
+    // stroke of the letters.
+    let mut group = Node::group(NodeId(8), vec![std::sync::Arc::new(n.clone())]);
+    let widths = |group: &Node| {
+        let later = raster::LaterGroups::enter(group);
+        let art = outline_text(&group.children().unwrap()[0]).unwrap();
+        drop(later);
+        art.children().unwrap().iter().map(|piece| GeomContext::of(piece).stroke.map(|stroke| stroke.width)).collect::<Vec<_>>()
+    };
+    assert_eq!(widths(&group), [None, Some(4.0)]);
+    for id in ["path.outlineStroke", "path.outlineObject"] {
+        group.appearance.effects = vec![Effect { id: id.into(), params: serde_json::json!({}), visible: true }];
+        assert_eq!(widths(&group), [Some(4.0)], "{id}");
+    }
+    let mut hidden = FillLayer::new(Paint::solid(red()));
+    hidden.visible = false;
+    hidden.effects.push(Effect { id: solids::EXTRUDE.into(), params: serde_json::json!({}), visible: true });
+    n.appearance.items.push(AppearanceItem::Fill(hidden));
+    let art = outline_text(&n).unwrap();
+    let visible: Vec<_> = art.children().unwrap().iter().filter(|piece| piece.appearance.items.iter().any(crate::paints)).cloned().collect();
+    assert_eq!(painted(&visible), [(4, vec![true]), (2, vec![false])]);
+
+    // Two fonts under fills and strokes of the object's own, in their order.
+    let plain = size(CharStyle { fill: Paint::solid(Color::BLACK), ..CharStyle::default() });
+    let t = vectorcraft_text::test_fonts::crossed_type(kurbo::Point::ZERO, true, plain).unwrap();
+    let mut n = Node::new(NodeId(7), NodeKind::Text(Box::new(t)));
+    let stroke = || AppearanceItem::Stroke(StrokeLayer::new(Paint::solid(red()), 4.0));
+    let fill = || AppearanceItem::Fill(FillLayer::new(Paint::solid(red())));
+    n.appearance.items = vec![stroke(), fill(), fill(), stroke()];
+    let art = outline_text(&n).unwrap();
+    let pieces = art.children().unwrap();
+    let characters = [(3, vec![true]), (1, vec![true])];
+    assert_eq!(painted(pieces), [&characters[..], &[(2, vec![false]), (4, vec![true, true]), (2, vec![false])]].concat());
+    assert_eq!(pieces_of_rows(pieces, &n.appearance.items), 3);
+    // The art drawn beside type that a file keeps as text holds the same rows.
+    let NodeKind::Text(t) = &n.kind else { panic!("type") };
+    let layout = vectorcraft_text::layout(vectorcraft_text::FontDb::global(), t);
+    let beside = type_beside_text(&n, t, &layout, &n.appearance.items, &mut |_, _, _| true);
+    assert_eq!(painted(beside.placed.children().unwrap()), [(2, vec![false]), (4, vec![true, true]), (2, vec![false])]);
+
+    // Outline Stroke on the object's fill reads the neighboring stroke's settings.
+    n.appearance.items = vec![fill(), stroke()];
+    n.appearance.items[0].effects_mut().push(Effect { id: "path.outlineStroke".into(), params: serde_json::json!({}), visible: true });
+    let art = outline_text(&n).unwrap();
+    let pieces = art.children().unwrap();
+    assert_eq!(painted(pieces), [&characters[..], &[(2, vec![true, false])]].concat());
+    let piece = pieces.last().unwrap();
+    let ctx = GeomContext::of(piece).item(&piece.appearance.items[0]);
+    assert_eq!(ctx.stroke.map(|stroke| stroke.width), Some(4.0));
+    // A plug-in on one of the rows is given all of them.
+    n.appearance.items = vec![fill(), stroke()];
+    n.appearance.items[1].effects_mut().push(Effect { id: "plugin.test".into(), params: serde_json::json!({}), visible: true });
+    let art = outline_text(&n).unwrap();
+    assert_eq!(painted(art.children().unwrap()), [&characters[..], &[(2, vec![true, false])]].concat());
+}
+
+/// Letters of one font run one way and overlap without a hole: a fill and a stroke stay one path.
+#[test]
+fn overlapping_letters_of_one_font_stay_one_path() {
+    let tight = CharStyle { size: 100.0, tracking: -600.0, ..style(4.0) };
+    let t = vectorcraft_text::test_fonts::overlap_type(kurbo::Point::ZERO, "HH", tight).unwrap();
+    let layout = vectorcraft_text::layout(vectorcraft_text::FontDb::global(), &t);
+    let [first, second] = [0, 1].map(|i| layout.glyphs[i].outline.bounding_box());
+    assert!(second.x0 < first.x1, "the letters overlap: {first:?}, {second:?}");
+    let mut n = Node::new(NodeId(7), NodeKind::Text(Box::new(t)));
+    let stroke = AppearanceItem::Stroke(StrokeLayer::new(Paint::solid(red()), 4.0));
+    n.appearance.items = vec![AppearanceItem::Fill(FillLayer::new(Paint::solid(red()))), stroke];
+    let art = outline_text(&n).unwrap();
+    assert_eq!(painted(art.children().unwrap()), [(2, vec![true, false]), (2, vec![true, false])]);
+    assert_eq!(pieces_of_rows(art.children().unwrap(), &n.appearance.items), 1);
+}
+
+/// A fill needs a path of its own only beside a letter that a stroke draws as its outside, and
+/// only where the boxes of letters that run against each other, or of one with parts that do, meet.
+#[test]
+fn letters_fill_alike_unless_opposite_ones_meet() {
+    let bars = |rects: &[Rect]| -> kurbo::BezPath { rects.iter().flat_map(|r| r.to_path(0.1)).collect() };
+    let letter = bars(&[Rect::new(0.0, 0.0, 10.0, 40.0), Rect::new(5.0, 10.0, 30.0, 20.0)]);
+    let bar = |x: f64| bars(&[Rect::new(x, 0.0, x + 4.0, 40.0)]);
+    let ring = |x: f64| {
+        let mut ring = bars(&[Rect::new(x, 0.0, x + 20.0, 40.0)]);
+        ring.extend(bars(&[Rect::new(x + 5.0, 5.0, x + 15.0, 35.0)]).reverse_subpaths());
+        ring
+    };
+    let mut parts = bar(20.0);
+    parts.extend(bars(&[Rect::new(20.0, 50.0, 23.0, 60.0)]).reverse_subpaths());
+    // A bracket open to the left, with a part in its opening that runs against it.
+    let corners = [(8.0, 0.0), (30.0, 0.0), (30.0, 40.0), (8.0, 40.0), (8.0, 35.0), (25.0, 35.0), (25.0, 5.0), (8.0, 5.0)];
+    let mut bracket = kurbo::BezPath::new();
+    bracket.move_to(corners[0]);
+    corners[1..].iter().for_each(|&corner| bracket.line_to(corner));
+    bracket.close_path();
+    assert!(bracket.area() > 0.0);
+    let mut notched = bracket.clone();
+    notched.extend(bars(&[Rect::new(9.0, 12.0, 20.0, 18.0)]).reverse_subpaths());
+    let mut twice = ring(6.0);
+    twice.extend(bars(&[Rect::new(12.0, 6.0, 20.0, 34.0)]).reverse_subpaths());
+    // Two lobes that wind both ways and cancel out.
+    let mut crossed = bar(6.0);
+    crossed.extend(kurbo::BezPath::from_svg("M6 5 L14 15 L14 5 L6 15 Z").unwrap());
+    let unequal = kurbo::BezPath::from_svg("M6 5 L14 15 L14 5 L6 19 Z").unwrap();
+    assert!(unequal.area() > 0.0);
+    let curved = kurbo::BezPath::from_svg("M6 0 Q14 20 6 40 L2 40 L2 0 L6 0 L6 0 Z").unwrap();
+    let alike = |outlines: [&kurbo::BezPath; 2], stroked: bool| {
+        let mut paths = TypePaths::default();
+        outlines.iter().for_each(|outline| paths.push(outline, stroked));
+        paths.fills_alike()
+    };
+    assert!(alike([&letter, &bar(6.0)], true), "one way");
+    assert!(alike([&letter, &curved], true), "a simple curve with duplicate closing points");
+    assert!(alike([&letter, &ring(6.0)], true), "a counter");
+    assert!(alike([&letter, &bar(40.0).reverse_subpaths()], true), "apart");
+    assert!(alike([&bar(0.0), &bar(2.0).reverse_subpaths()], true), "neither has an outside");
+    assert!(alike([&letter, &bar(6.0).reverse_subpaths()], false), "no stroke");
+    assert!(!alike([&letter, &bar(6.0).reverse_subpaths()], true), "opposite");
+    assert!(!alike([&letter.reverse_subpaths(), &bar(6.0)], true), "opposite, the letter backward");
+    assert!(!alike([&letter, &parts], true), "a part runs against the rest");
+    assert!(alike([&letter, &bracket], true), "a bracket");
+    assert!(!alike([&letter, &notched], true), "a part in the opening of a bracket");
+    assert!(!alike([&letter, &twice], true), "counters that overlap");
+    assert!(!alike([&letter, &crossed], true), "lobes that cancel out");
+    assert!(!alike([&letter, &unequal], true), "lobes of unequal area");
+}
+
 #[test]
 fn a_gradient_on_the_stroke_stays_where_the_stroke_had_it() {
     let stops = vec![GradientStop::new(0.0, red()), GradientStop::new(1.0, Color::BLACK)];
