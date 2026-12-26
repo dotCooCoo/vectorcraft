@@ -9,7 +9,7 @@ use craft_geom::{Affine, Rect, shapes};
 use serde_json::{Value, json};
 use vectorcraft_color::cms::{self, Cms, ColorSettings, DEVICE_CMYK, GENERIC_CMYK, SRGB};
 use vectorcraft_color::{Color, Gradient, GradientKind, GradientMethod, GradientPaint, GradientSpread, GradientStop, Paint, Swatch};
-use vectorcraft_doc::{Appearance, ColorMode, Document, ImageBlob, ImageObject, Node, NodeKind};
+use vectorcraft_doc::{Appearance, ColorMode, Document, ImageBlob, ImageObject, Node, NodeKind, OpacityMask};
 
 use crate::*;
 
@@ -813,6 +813,40 @@ fn an_rgb_stop_beside_lost_spot_inks_is_reported_as_converted() {
         let report = standard_pdf(&d, json!({"standard": "pdfA2b"}));
         let reported = report.warnings.iter().any(|w| w.contains("1 RGB colour") && w.contains("converted to CMYK"));
         assert!(reported, "{spread:?}: {:?}", report.warnings);
+    }
+}
+
+/// An RGB stop of a conic gradient whose long spot overlaps make it an image is reported as converted
+/// to CMYK: with the overlaps separated for the CMYK document, and in opacity mask art, which shows
+/// them in RGB, only where a CMYK destination converts the image.
+#[test]
+fn an_rgb_stop_of_a_conic_image_is_reported_only_when_the_image_is_converted() {
+    let inks: Vec<_> = (0..17).map(|i| (format!("Spot{i}"), ORANGE)).collect();
+    let mut d = spot_ramp_doc(ColorMode::Cmyk, &inks, Some(Color::rgb(0.2, 0.3, 0.9)));
+    let n = &mut Arc::make_mut(&mut d.layers[0]).children_mut().unwrap()[0];
+    let Paint::Gradient(g) = Arc::make_mut(n).appearance.items[0].paint_mut() else { panic!("a gradient fill") };
+    g.gradient.kind = GradientKind::Conic;
+    let mut masked = d.clone();
+    let art = Arc::make_mut(&mut masked.layers[0]).children_mut().unwrap().remove(0);
+    let black = Appearance::basic(Paint::solid(Color::cmyk(0.0, 0.0, 0.0, 1.0)), Paint::None, 0.0);
+    let mut under = Node::path(masked.alloc_id(), shapes::rectangle(Rect::new(10.0, 10.0, 110.0, 30.0)), black);
+    under.extras_mut().mask = Some(Box::new(OpacityMask::new((*art).clone(), true)));
+    masked.insert(Some(masked.layers[0].id), 0, under).unwrap();
+    let to_cmyk = json!({"compatibility": "1.4", "output": {"conversion": "destination", "destination": GENERIC_CMYK}});
+    let to_rgb = json!({"compatibility": "1.4", "output": {"conversion": "destination", "destination": SRGB}});
+    let as_is = json!({"compatibility": "1.4"});
+    for (what, d, settings, converted) in [
+        ("CMYK destination", &d, &to_cmyk, true),
+        ("sRGB destination", &d, &to_rgb, false),
+        ("no conversion", &d, &as_is, true),
+        ("mask art, CMYK destination", &masked, &to_cmyk, true),
+        ("mask art, no conversion", &masked, &as_is, false),
+    ] {
+        let report = pdf(d, settings.clone());
+        let text = String::from_utf8_lossy(&report.bytes);
+        assert!(text.contains("/Subtype/Image") && !text.contains("/ShadingType"), "{what}: an image: {text}");
+        let reported = report.warnings.iter().any(|w| w.contains("1 RGB colour") && w.contains("converted to CMYK"));
+        assert_eq!(reported, converted, "{what}: {:?}", report.warnings);
     }
 }
 

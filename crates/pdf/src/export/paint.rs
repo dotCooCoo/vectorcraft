@@ -382,6 +382,26 @@ impl Exporter<'_> {
         }
     }
 
+    /// [`Self::count_rgb_stops`] of `g`, a conic gradient drawn as an image in process colors only
+    /// because a sweep shading can't hold it, where [`Self::process_image`] writes the image in CMYK:
+    /// a CMYK destination converts its pixels, or outside opacity mask art the stops that show two
+    /// spot inks overlapping are separated and stay in CMYK. An image written in RGB counts none.
+    fn count_sweep_image_stops(&mut self, g: &vectorcraft_color::GradientPaint, fill: bool) {
+        let rgb = |s: &vectorcraft_color::GradientStop| matches!(s.color, Color::Rgb { .. });
+        if g.gradient.kind != GradientKind::Conic || g.draws_as_pixels(fill) || !g.gradient.stops.iter().any(rgb) {
+            return;
+        }
+        let separated = || {
+            self.image_left_out.is_none()
+                && self.prints_spot(&g.gradient)
+                && self.out.cmyk_pixels().is_none_or(|p| p.cmyk)
+                && self.shown_gradient(&g.gradient).is_some()
+        };
+        if matches!(self.out.pixels(), Some(crate::output::Pixels::Cmyk(_))) || separated() {
+            self.count_rgb_stops(&g.gradient);
+        }
+    }
+
     /// [`Self::written_color`] without counting it.
     fn output_color(&self, c: &Color) -> Color {
         let cmyk_doc = self.doc.color_mode == vectorcraft_doc::ColorMode::Cmyk;
@@ -1467,6 +1487,7 @@ impl Exporter<'_> {
         let spot_image = self.spot_image(g, b, area, (cols, rows), fill);
         if spot_image.is_none() {
             self.warn_spot_image(g);
+            self.count_sweep_image_stops(g, fill);
         }
         if g.gradient.kind == GradientKind::Conic {
             self.warn("conic gradients drawn as pixels (dithered fills, ones mixed around the hue wheel, and Perceptual ones other than spot ink shadings), in a PDF/A file or with more than 97 stops are exported as images");
