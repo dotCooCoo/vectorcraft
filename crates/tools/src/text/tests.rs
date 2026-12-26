@@ -143,10 +143,13 @@ fn no_smart_guides_show_over_edited_type_behind_a_shape() {
     let over = PointerEvent::new(PointerKind::Move, 151.0, 150.0);
     let mut tool = TypeTool::new("type");
     tool.pointer(&c, &over);
-    assert!(!tool.snap.guides().is_empty(), "a click there makes new type");
+    assert_ne!(tool.overlays(&c), [], "a click there makes new type");
     tool.start_editing(id, 0);
     tool.pointer(&c, &over);
-    assert!(tool.snap.guides().is_empty(), "{:?}", tool.snap.guides());
+    // Only what editing draws without the pointer, such as the caret.
+    let mut away = TypeTool::new("type");
+    away.start_editing(id, 0);
+    assert_eq!(tool.overlays(&c), away.overlays(&c));
 }
 
 /// Smart Guides show where a click would put new type. They go when the pointer comes over type
