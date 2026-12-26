@@ -96,10 +96,8 @@ fn registration_tint(s: &vectorcraft_color::GradientStop) -> Option<f32> {
 /// Returns whether the image includes every Registration plate, counting opacity in its budget.
 /// Returns `None` when the gradient uses process colors.
 pub(crate) fn registration_image_plates(prints_spot: bool, colorants: Option<usize>, pixels: usize, limit: u64) -> Option<bool> {
-    let every_plate = colorants
-        .and_then(|n| n.checked_add(1)?.checked_mul(pixels))
-        .and_then(|bytes| u64::try_from(bytes).ok())
-        .is_some_and(|bytes| bytes <= limit);
+    let every_plate =
+        colorants.and_then(|n| n.checked_add(1)?.checked_mul(pixels)).and_then(|bytes| u64::try_from(bytes).ok()).is_some_and(|bytes| bytes <= limit);
     (every_plate || prints_spot).then_some(every_plate)
 }
 
