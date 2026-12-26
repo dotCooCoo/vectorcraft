@@ -171,10 +171,8 @@ struct Outer {
 /// counters. A self-crossing contour can wind both ways even when its area is nonzero. Returns
 /// `None` when a single direction cannot be established within `checks` box and segment pairs.
 fn direction(contours: &[PathEl], checks: &mut usize) -> Option<bool> {
-    let contours: Vec<(f64, BezPath)> = contours
-        .chunk_by(|_, next| !matches!(next, PathEl::MoveTo(_)))
-        .map(|contour| (contour.area(), contour.iter().copied().collect()))
-        .collect();
+    let contours: Vec<(f64, BezPath)> =
+        contours.chunk_by(|_, next| !matches!(next, PathEl::MoveTo(_))).map(|contour| (contour.area(), contour.iter().copied().collect())).collect();
     let total: f64 = contours.iter().map(|(area, _)| area).sum();
     if total == 0.0 {
         return None;
