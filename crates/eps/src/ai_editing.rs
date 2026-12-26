@@ -942,6 +942,8 @@ impl Templates<'_> {
 /// sublayers of `full`, which is `doc` baked with their art, in their places. Of the copies that an
 /// effect makes of a template layer, the lowest one is kept: the farthest from the original.
 fn with_template_sublayers(mut full: Document, mut printed: Document, doc: &Document) -> Document {
+    // The template sublayers left out of a symbol's art count in the size that type gives the symbol.
+    full.keep_inline_sizes_of(doc);
     // `full` has the resources of all the placed art; the art of `printed` can add images.
     for (key, image) in std::mem::take(&mut printed.images) {
         full.images.entry(key).or_insert(image);

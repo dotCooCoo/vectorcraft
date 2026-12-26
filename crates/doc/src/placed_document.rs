@@ -2377,6 +2377,7 @@ fn add_resources(d: &mut Document, src: &Document, key: &str, prefix: &str) {
             let mut copy = Symbol { name: copy, ..s.clone() };
             point_at_unsliced(Arc::make_mut(&mut copy.art), &sliced, prefix);
             d.copy_symbol_natural_size(src, &s.name, &copy.name);
+            d.copy_kept_inline_size(src, &s.name, &copy.name);
             Arc::make_mut(&mut d.placed_reads.unsliced_symbols).insert(copy.name.clone());
             Arc::make_mut(&mut d.placed_reads.mounted).symbols.insert(copy.name.clone());
             d.symbols.push(copy);
@@ -2458,6 +2459,27 @@ mod tests {
         want.extend((0..NEW).map(|i| swatch(&format!("Ink {i}"), 0.5)));
         assert_eq!(d.swatches.to_vec(), want);
         assert_eq!(d.swatch_groups[0].swatches, [swatch("Grouped", 0.2)]);
+    }
+
+    /// The symbols of a file whose inline graphics keep their size keep it in the document that the
+    /// file is mounted in, and so do their copies without 9-slice guides.
+    #[test]
+    fn mounted_symbols_keep_the_inline_sizes_of_their_file() {
+        let square = |r: Rect| Arc::new(Node::path(NodeId(41), craft_geom::shapes::rectangle(r), crate::Appearance::default()));
+        let (whole, emptied) = (Rect::new(0.0, 0.0, 30.0, 10.0), Rect::new(0.0, 0.0, 10.0, 10.0));
+        let mut file = Document::new(40.0, 20.0);
+        file.symbols.push(Symbol { name: "Panel".into(), art: square(whole), dynamic: false });
+        file.set_symbol_nine_slice("Panel", Some(SymbolNineSlice::new(0.1, 0.2, 0.3, 0.4).unwrap()));
+        let mut read = file.clone();
+        read.keep_inline_sizes_of(&file);
+        read.symbols[0].art = square(emptied);
+
+        let mut host = Document::new(100.0, 100.0);
+        add_resources(&mut host, &read, "kept", &prefix("kept"));
+        for name in ["placed:kept.unsliced/Panel", "placed:kept/Panel"] {
+            assert_eq!(host.symbol_art_bounds(name), Some(emptied), "{name}");
+            assert_eq!(host.inline_art_bounds(name), Some(whole), "{name}");
+        }
     }
 
     /// The swatches of the placed files, one placed in another included, are those that mounting the
