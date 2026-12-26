@@ -10038,6 +10038,80 @@ fn text_or_fill(n: &Node) -> String {
     named.map_or_else(|| format!("{color:?}"), |(name, _)| name.to_owned())
 }
 
+/// Whether what `clip` clips to covers the points at each of `xs` across, in the middle of the paths of [`filled_clip`].
+fn clips_at<const N: usize>(clip: &Node, xs: [f64; N]) -> [bool; N] {
+    let area = vectorcraft_effects::clip_outline(clip);
+    xs.map(|x| covers(&area, Point::new(x, 50.0)))
+}
+
+/// A compound path directly in another one is part of it: its paths clip and paint with the others, with its transparency
+/// and fill rule. Paint that has an opacity mask of its own there loses it, with a warning.
+#[test]
+fn a_compound_path_in_another_clips_and_paints_with_it() {
+    let (red, green, blue) = (filled_clip("1 0 0", 5.0), filled_clip("0 1 0", 25.0), filled_clip("0 0 1", 45.0));
+    let square = format!("1 1 0 Xa\n{}f\n", rect_path(0.0, 0.0, 100.0, 100.0));
+    let nested = |parts: &str| format!("*u\n{parts}*U\n");
+    // The clipping path keeps a fill that all its paths have.
+    for parts in [nested(&green), nested(&nested(&green)), format!("u\n{}U\n", nested(&green))] {
+        let doc = legacy_read(&format!("q\n*u\n{parts}*U\n{square}Q\n")).doc;
+        let a = art(&doc);
+        let (clip, clipped) = clip_and_art(&a[0]);
+        assert_eq!((text_or_fill(clip), clips_at(clip, [30.0, 50.0])), ("green".to_owned(), [true, false]), "{parts}");
+        assert_eq!(clipped.iter().map(|n| text_or_fill(n)).collect::<Vec<_>>(), ["yellow"], "{parts}");
+    }
+    // Paths that paint differently have one fill of their own, in the last one's color. That includes a path that is no
+    // clipping path itself in a compound clipping path.
+    let plain = |path: &str| path.replace("W\nf\n", "f\n");
+    for first in [nested(&green), nested(&format!("{green}{}", plain(&green)))] {
+        let doc = legacy_read(&format!("q\n*u\n{first}{red}*U\n{square}Q\n")).doc;
+        let a = art(&doc);
+        let (clip, clipped) = clip_and_art(&a[0]);
+        assert_eq!((clips_at(clip, [10.0, 30.0, 50.0]), fill(clip)), ([true, true, false], Paint::None), "{first}");
+        assert_eq!(clipped.iter().map(|n| text_or_fill(n)).collect::<Vec<_>>(), ["red", "yellow"], "{first}");
+    }
+    // Nothing clips here. The compound path in the other one is written last, so its look and fill rule count.
+    let last = format!("*u\n1 XR\n0 0.5 0 0 0 Xy\n{}{}*U\n", plain(&blue), plain(&green));
+    let doc = legacy_read(&format!("*u\n{}{last}*U\n", plain(&red))).doc;
+    let a = art(&doc);
+    let NodeKind::Compound { children, rule } = &a[0].kind else { panic!("{:?}", a[0].kind) };
+    assert_eq!((children.len(), *rule), (3, craft_geom::FillRule::EvenOdd));
+    assert!(children.iter().all(|c| matches!(c.kind, NodeKind::Path { .. })), "{children:?}");
+    assert_eq!((text_or_fill(&a[0]), a[0].opacity), ("green".to_owned(), 0.5));
+    let mask = |art: &str| format!("/ArtDictionary :\n/Mask :\nX=\n{art}X+\n(Art) ,\n; (AI9_Mask) ,\n;\n");
+    let square_mask = mask(&square);
+    let hidden_mask = on_hidden_lines(&square_mask);
+    let unpainted = green.replace("W\nf\n", "W\nn\n");
+    assert!(crate::is_loss(NESTED_MASK_LEFT_OUT));
+    for (path, warned) in [(&green, true), (&unpainted, false)] {
+        let r = legacy_read(&format!("q\n*u\n{}{hidden_mask}*U\n{square}Q\n", nested(path)));
+        assert_eq!(r.warnings.iter().any(|w| w == NESTED_MASK_LEFT_OUT), warned, "{:?}", r.warnings);
+    }
+    let masked_compound = nested(&format!("{}{square_mask}", nested(&plain(&green))));
+    for (body, warned) in [(mask(&masked_compound), true), (masked_compound, false)] {
+        let r = legacy_read(&format!("{square}{}", on_hidden_lines(&body)));
+        assert_eq!(r.warnings.iter().any(|w| w == NESTED_MASK_LEFT_OUT), warned, "{:?}", r.warnings);
+    }
+}
+
+/// A compound clipping path that is a drawn look clips with the paths of a compound path in it.
+#[test]
+fn a_look_in_a_compound_path_clips_with_a_nested_compound_path() {
+    let (red, green) = (filled_clip("1 0 0", 5.0), filled_clip("0 1 0", 25.0));
+    let square = rect_path(0.0, 0.0, 100.0, 100.0);
+    let look = format!("u\n0 0 1 Xa\n{square}f\n1 1 0 Xa\n{square}f\nU\n9 () XW\n");
+    let doc = legacy_read(&format!("q\n*u\n*u\n{green}*U\n{red}{look}*U\n1 1 0 Xa\n{square}f\nQ\n")).doc;
+    let a = art(&doc);
+    let mut clips = vec![];
+    a[0].walk(&mut |n| {
+        if let NodeKind::Compound { children, .. } = &n.kind
+            && children.len() == 2
+        {
+            clips.push(clips_at(n, [10.0, 30.0, 50.0]));
+        }
+    });
+    assert_eq!(clips, [[true, true, false]]);
+}
+
 /// The paths of a compound clipping path that paint differently have their fills in a compound path of their own, in the
 /// last one's color. It keeps its place in the file where that clipping path is in another compound path with type or other
 /// paths, and where it is in a group.
@@ -10057,6 +10131,8 @@ fn the_fills_of_a_compound_clipping_path_in_another_keep_their_place() {
         ("a path, two fills", in_middle(&format!("{red}{two_fills}")), &["red", "green", "yellow"]),
         ("two fills, a path", in_middle(&format!("{two_fills}{red}")), &["green", "red", "yellow"]),
         ("two fills in a group", format!("u\n{two_fills}U\n{red}"), &["green", "red", "yellow"]),
+        ("two fills in a group alone", format!("u\n{two_fills}U\n"), &["green", "yellow"]),
+        ("two fills in a group in a middle compound path", in_middle(&format!("u\n{two_fills}U\n")), &["green", "yellow"]),
         // A filled copy on `%_` lines has no part in the paths' color, so it doesn't give their fill its place.
         ("a copy on comment lines first", format!("{copy}*u\n{green}{beside}*U\n{red}"), &["green", "Hi", "red", "yellow"]),
     ];
@@ -10064,8 +10140,13 @@ fn the_fills_of_a_compound_clipping_path_in_another_keep_their_place() {
         for mask_type in ["", mask.as_str()] {
             let doc = legacy_read(&format!("q\n*u\n{mask_type}{parts}*U\n{square}Q\n")).doc;
             let a = art(&doc);
-            let painted: Vec<_> = clip_and_art(&a[0]).1.iter().map(|n| text_or_fill(n)).collect();
+            let (clip, clipped) = clip_and_art(&a[0]);
+            let painted: Vec<_> = clipped.iter().map(|n| text_or_fill(n)).collect();
             assert_eq!(painted, expected, "{name}, with mask type: {}", !mask_type.is_empty());
+            if mask_type.is_empty() {
+                // The green path, the blue one, and a point that no path is over.
+                assert_eq!(clips_at(clip, [30.0, 50.0, 70.0]), [true, true, false], "{name}");
+            }
         }
     }
     // Where only paths on `%_` lines paint, the last of them sets the fill rule.
@@ -10234,7 +10315,8 @@ fn a_group_mask_applies_to_fills_read_apart_from_a_compound_clipping_path() {
         let r = legacy_read(&format!("q\n*u\nu\n*u\n{paths}*U\nU\n{mask}*U\n1 1 0 Xa\n{square}f\nQ\n"));
         assert_eq!(r.warnings.as_slice(), expected_warnings);
         let a = art(&r.doc);
-        let (_, clipped) = clip_and_art(&a[0]);
+        let (clip, clipped) = clip_and_art(&a[0]);
+        assert_eq!(clips_at(clip, [10.0, 30.0, 50.0]), [true, true, false]);
         let fills: Vec<_> = clipped.iter().map(|n| (text_or_fill(n), n.extras().mask.as_ref().and_then(|m| fill(&m.art).color()))).collect();
         assert_eq!(fills, [("green".to_owned(), Some(Color::rgb(1.0, 1.0, 1.0))), ("yellow".to_owned(), None)]);
     }
