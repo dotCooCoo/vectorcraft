@@ -845,6 +845,84 @@ fn blob_brush_size_follows_the_pen_pressure() {
     assert!(inside(&s, drawn, 290.0, 707.0) && !inside(&s, drawn, 110.0, 703.0), "the tool's stroke follows the pen");
 }
 
+/// Gives path `id` 1,100 bars across and 1,100 down, half a point apart from the origin on, and a small
+/// square to the right of them. The 4,840,000 pairs of edges of the bars that can cross are more than a
+/// boolean takes.
+fn make_too_complex(s: &mut Session, id: NodeId) {
+    use craft_geom::{Rect, shapes::rectangle};
+
+    let bar = |i: u32| {
+        let at = f64::from(i) * 0.5;
+        let across = rectangle(Rect::new(0.0, at, 550.0, at + 0.25));
+        across.subpaths.into_iter().chain(rectangle(Rect::new(at, 0.0, at + 0.25, 550.0)).subpaths)
+    };
+    let mut bars = PathData::new((0..1100).flat_map(bar).collect());
+    bars.subpaths.extend(rectangle(Rect::new(740.0, 300.0, 750.0, 310.0)).subpaths);
+    s.edit("bars", |d, _| {
+        let NodeKind::Path { path, .. } = &mut d.node_mut(id).unwrap().kind else { panic!("expected a path") };
+        *path = bars;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// `cmd` with `p` fails because the art is too complex to combine, and leaves the document and its
+/// history as they were.
+fn refuses_too_complex(s: &mut Session, cmd: &str, p: serde_json::Value) {
+    let (before, undo) = (s.doc().unwrap().doc.clone(), s.doc().unwrap().history.undo.len());
+    let error = s.execute(cmd, &p).unwrap_err().to_string();
+    assert_eq!(error, "the shapes cross themselves and each other too often to combine", "{p}");
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &before), "{p}");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo, "{p}");
+}
+
+/// The Eraser over a path too complex to cut is an error that changes nothing: with a plain tip, one
+/// that varies, and the marquee. Between that path's contours it still erases other art.
+#[test]
+fn eraser_reports_a_path_too_complex_to_cut() {
+    let mut s = session();
+    let bars = rect(&mut s, 0.0, 0.0, 10.0, 10.0);
+    make_too_complex(&mut s, bars);
+    let square = rect(&mut s, 640.0, 100.0, 20.0, 20.0);
+    s.execute("select.set", &json!({"ids": [bars.0, square.0]})).unwrap();
+    let stroke = json!([[100, 100], [140, 100]]);
+    for p in [
+        json!({"points": stroke, "size": 10}),
+        json!({"points": stroke, "size": 10, "angleMode": "pressure", "angleVariation": 30}),
+        json!({"rect": [100, 100, 40, 40]}),
+    ] {
+        refuses_too_complex(&mut s, "path.eraseRegion", p);
+    }
+    let whole = path(&s, bars);
+    s.execute("path.eraseRegion", &json!({"rect": [630, 90, 40, 20]})).unwrap();
+    assert_eq!(path(&s, bars), whole);
+    let left: Vec<_> = paths(&s).into_iter().filter(|(id, _)| *id != bars).filter_map(|(_, p)| p.bounds()).collect();
+    let [left] = left[..] else { panic!("one piece of the square is left: {left:?}") };
+    assert!((left.y0 - 110.0).abs() < 1e-6 && (left.y1 - 120.0).abs() < 1e-6, "{left:?}");
+}
+
+/// A Blob Brush stroke over a path of its color too complex to combine is an error that changes nothing.
+/// Between that path's contours, or without merging, the stroke is an object of its own. A path on the
+/// layer above that the stroke also crosses takes the stroke, and the one below plays no part.
+#[test]
+fn blob_brush_reports_a_path_too_complex_to_merge_with() {
+    let mut s = session();
+    let blob = |s: &mut Session, p: serde_json::Value| NodeId(s.execute("path.blob", &p).unwrap()["id"].as_u64().unwrap());
+    let bars = blob(&mut s, json!({"points": [[10, 10], [20, 10]], "size": 10}));
+    make_too_complex(&mut s, bars);
+    refuses_too_complex(&mut s, "path.blob", json!({"points": [[100, 100], [140, 100]], "size": 10}));
+    let whole = path(&s, bars);
+    let between = blob(&mut s, json!({"points": [[640, 100], [660, 100]], "size": 10}));
+    let over = blob(&mut s, json!({"points": [[100, 100], [140, 100]], "size": 10, "merge": false}));
+    s.execute("layer.new", &json!({})).unwrap();
+    let above = blob(&mut s, json!({"points": [[300, 100], [340, 100]], "size": 10, "merge": false}));
+    let merged = blob(&mut s, json!({"points": [[320, 80], [320, 120]], "size": 10}));
+    assert_eq!(paths(&s).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [bars, between, over, merged]);
+    let merged = path(&s, merged).bounds().unwrap();
+    assert!(merged.width() > 40.0 && merged.height() > 40.0, "the stroke and the path {above:?} above: {merged:?}");
+    assert_eq!(path(&s, bars), whole);
+}
+
 /// The pressure-sized Blob Brush keeps the swept tip of a tight gesture regardless of stroke trimming.
 #[test]
 fn blob_brush_pressure_fill_ignores_stroke_trimming() {

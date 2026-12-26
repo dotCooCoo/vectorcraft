@@ -738,6 +738,31 @@ pub(super) fn has_painted_ancestor_stroke(doc: &Document, id: NodeId) -> bool {
         .any(|node| matches!(node.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) && has_painted_stroke(node))
 }
 
+/// Keep the contours of `pd` whose bounds meet those of `region`. Contours outside those bounds
+/// cannot affect the fill inside them. Return `None` when all contours meet the region.
+pub(super) fn contours_near(pd: &PathData, region: &PathData) -> Option<PathData> {
+    let within = region.bounds();
+    let meets = |sp: &&SubPath| PathData::single((*sp).clone()).bounds().zip(within).is_some_and(|(b, within)| b.overlaps(within));
+    let near: Vec<SubPath> = pd.subpaths.iter().filter(meets).cloned().collect();
+    (near.len() < pd.subpaths.len()).then(|| PathData::new(near))
+}
+
+/// Whether the area that `pd` fills by `rule` overlaps `region`, a nonzero path. If the full path
+/// is refused, retry with the contours that meet the region's bounds. A refusal there is an error.
+pub(super) fn fills_part_of(pd: &PathData, rule: FillRule, region: &PathData) -> Result<bool> {
+    let covered = |pd: &PathData| {
+        let hit = po::try_boolean(pd, rule, region, FillRule::NonZero, po::BoolOp::Intersect, po::DEFAULT_PRECISION)?;
+        po::try_area(&hit, FillRule::NonZero)
+    };
+    let area = covered(pd).or_else(|e| contours_near(pd, region).map_or(Err(e), |near| covered(&near)));
+    area.map(|area| area > 1e-6).map_err(refused)
+}
+
+/// The error for shapes that a boolean operation refuses.
+pub(super) fn refused(e: po::PathOpsError) -> EngineError {
+    EngineError::Other(e.to_string())
+}
+
 /// [`target_paths`] of the selection for the tools that cut fills, with each target's geometry and
 /// fill rule: the members of a compound path whose members are all closed paths give the compound
 /// path itself, once, so its fill (holes included) is cut as one shape under its own fill rule.
