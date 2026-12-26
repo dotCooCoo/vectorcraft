@@ -3424,6 +3424,30 @@ fn exports_note_a_missing_image_only_when_it_shows() {
     assert_eq!(preview_notes(&mut s, &json!({"format": "ai", "aiVersion": "7"})), 1, "a legacy .ai file holds template layers");
 }
 
+/// A PSD layer record holds the pixels of an object at no opacity, so an image without its file that is a
+/// layer of its own gives its note. In the pixels of the layer it is on, and in a flat file, it doesn't show.
+#[test]
+fn a_psd_notes_a_missing_image_at_no_opacity_in_a_layer_of_its_own() {
+    let dir = Folder::new("export-psd-opacity-link");
+    let (photo, saved) = (dir.file("photo.png"), dir.file("art.vectorcraft"));
+    write(&photo, &png(350, 160, RED));
+    let mut s = session();
+    let id = place(&mut s, &photo);
+    s.execute("shape.rectangle", &json!({"x": 10, "y": 10, "width": 50, "height": 20})).unwrap();
+    s.execute("transparency.set", &json!({"ids": [id.0], "opacity": 0})).unwrap();
+    save(&mut s, &saved);
+    std::fs::remove_file(&photo).unwrap();
+    open(&mut s, &saved);
+    assert_eq!(s.doc().unwrap().doc.node(id).unwrap().opacity, 0.0);
+    for (p, noted) in [
+        (json!({"format": "psd", "maxEditability": true}), 1),
+        (json!({"format": "psd"}), 0),
+        (json!({"format": "psd", "layers": false}), 0),
+    ] {
+        assert_eq!(preview_notes(&mut s, &p), noted, "{p}");
+    }
+}
+
 /// A linked image without its file gives no note in the export of an artboard it is not on.
 #[test]
 fn an_export_of_one_artboard_notes_no_missing_image_of_another() {

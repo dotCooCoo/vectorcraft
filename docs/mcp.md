@@ -20102,7 +20102,8 @@ Placed documents (a `.vectorcraft` file, a PDF or `.ai` page, or an EPS or PostS
 work the same way: the document keeps the file's bytes and a preview (JPEG or PNG, 1 px per point, at most 1024 px
 a side), and a save writes the preview (Include Linked Files: the file); output reads the file again, or uses the
 preview with a warning when it is gone or changed. The warnings count the previews that the output draws, not those of
-hidden objects or of art outside the artboards it writes.
+hidden objects or of art outside the artboards it writes. A PSD layer holds its object's pixels at full opacity, so with
+`maxEditability` an image at 0% opacity counts too.
 `links.list` and `links.info` give them `document: true`, the file's `format` (`VectorCraft`, `PDF`,
 `PDF-compatible .ai`, `EPS`, `PostScript`) and the artboard's or page's `pageWidth` and `pageHeight` (pt). A relinked
 PDF shows the same page and box of the new file. File › Package copies a placed PDF, `.ai` or EPS file as it is. For a `.ai` file read from
