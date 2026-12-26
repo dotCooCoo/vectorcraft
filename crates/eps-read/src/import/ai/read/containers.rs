@@ -5386,12 +5386,7 @@ mod tests {
         (shape.opacity, shape.isolate) = (0.5, true);
         reader.type_paints.insert(
             shape.id,
-            TypePaint {
-                under: vec![fill],
-                before: Some(transparency_of(&shape)),
-                own_fills: HashSet::from([fill_id]),
-                ..TypePaint::default()
-            },
+            TypePaint { under: vec![fill], before: Some(transparency_of(&shape)), own_fills: HashSet::from([fill_id]), ..TypePaint::default() },
         );
 
         reader.mask_part(&mut shape, &mask, false).expect("within the limits");

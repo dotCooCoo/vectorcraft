@@ -9590,9 +9590,8 @@ fn a_drawn_path_sets_the_fill_rule_of_a_clipping_path_with_type_before_hidden_co
     assert_eq!(r.warnings, Vec::<String>::new());
     let a = art(&r.doc);
     let (clip, _) = clip_and_art(&a[0]);
-    let counts = check_clip_area(clip, |lettered, p| {
-        lettered || ((5.0..20.0).contains(&p.x) || (25.0..35.0).contains(&p.x)) && (45.0..55.0).contains(&p.y)
-    });
+    let counts =
+        check_clip_area(clip, |lettered, p| lettered || ((5.0..20.0).contains(&p.x) || (25.0..35.0).contains(&p.x)) && (45.0..55.0).contains(&p.y));
     assert_eq!(counts.map(|n| n > 0), [true, false, true, true]);
 }
 
@@ -10223,10 +10222,9 @@ fn a_compound_clipping_path_in_another_paints_in_the_files_order() {
         assert_eq!(clip_and_art(&a[0]).1.iter().map(|n| shown(n)).collect::<Vec<_>>(), expected, "{name}");
     }
     let nested = format!("*u\n{green}*U\n");
-    for (parts, expected, fill_at) in [
-        (format!("{nested}{beside}"), ["green", "Hi", "yellow"], 0),
-        (format!("{beside}{nested}"), ["Hi", "green", "yellow"], 1),
-    ] {
+    for (parts, expected, fill_at) in
+        [(format!("{nested}{beside}"), ["green", "Hi", "yellow"], 0), (format!("{beside}{nested}"), ["Hi", "green", "yellow"], 1)]
+    {
         let doc = legacy_read(&format!("q\n*u\n{mask}*u\n{parts}*U\n*U\n{square}Q\n")).doc;
         let a = art(&doc);
         let (_, clipped) = clip_and_art(&a[0]);
@@ -10266,11 +10264,9 @@ fn a_compound_clipping_path_in_another_paints_in_the_files_order() {
     // The last filled path sets the fill rule when an unpainted path follows it.
     let fill_first = format!("*u\n1 XR\n{green}{beside}*U\n");
     let type_first = format!("*u\n1 XR\n{beside}{green}*U\n");
-    for (name, parts) in [
-        ("fill before type", fill_first.clone()),
-        ("type before fill", type_first.clone()),
-        ("both orders", format!("{fill_first}{type_first}")),
-    ] {
+    for (name, parts) in
+        [("fill before type", fill_first.clone()), ("type before fill", type_first.clone()), ("both orders", format!("{fill_first}{type_first}"))]
+    {
         let doc = legacy_read(&format!("q\n*u\n{parts}0 XR\n{plain}*U\n{square}Q\n")).doc;
         let a = art(&doc);
         let clip = clip_and_art(&a[0]).0;
