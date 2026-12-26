@@ -717,7 +717,8 @@ fn the_eraser_keeps_the_order_of_the_subpaths_of_a_mixed_path() {
     let [(path, true, true)] = &found[..] else { panic!("{found:?}") };
     let [flat, cut, square] = &path.subpaths[..] else { panic!("{path:?}") };
     assert_eq!((flat, square), (&before.subpaths[0], &before.subpaths[2]));
-    assert!(!cut.closed && cut.anchors.iter().all(|a| a.p.x < 81.0), "{cut:?}");
+    assert!(!cut.closed && !cut.anchors.is_empty(), "{cut:?}");
+    assert!(cut.anchors.iter().all(|a| a.p.x < 81.0), "{cut:?}");
 }
 
 /// Beside an open subpath, the Eraser leaves closed subpaths whose fills cancel each other whole, also with a
