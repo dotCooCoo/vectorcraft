@@ -205,9 +205,10 @@ impl BrushedStrokes<'_> {
 
     /// Whether one of `items` paints with a brush that has art of its own.
     fn draws_art(&self, items: &[AppearanceItem]) -> bool {
-        items.iter().filter(|i| paints(i)).any(|i| {
-            matches!(i, AppearanceItem::Stroke(s) if s.width > 0.0 && self.brushes.stroke(self.doc, s).is_some_and(|brush| brush.has_art()))
-        })
+        items
+            .iter()
+            .filter(|i| paints(i))
+            .any(|i| matches!(i, AppearanceItem::Stroke(s) if s.width > 0.0 && self.brushes.stroke(self.doc, s).is_some_and(|brush| brush.has_art())))
     }
 
     /// The strokes of `n` in the art of its 3D effect. False when it has none, or one that builds
