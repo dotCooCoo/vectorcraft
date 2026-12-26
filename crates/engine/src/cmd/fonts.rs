@@ -10,6 +10,7 @@ use craft_geom::{Rect, Vec2};
 use serde_json::{Value, json};
 use vectorcraft_color::Paint;
 use vectorcraft_doc::{AppearanceItem, CharStyle, Document, Effect, ImageBlob, ImageObject, Node, NodeId, NodeKind, TextKind, TextObject, TextRun};
+use vectorcraft_text::TextLayout;
 
 use super::fileio::HiddenArtwork;
 use super::panelcmds::listed_artboards;
@@ -213,7 +214,7 @@ fn paint_patterns(n: &Node) -> Vec<&str> {
         && t.runs.iter().flat_map(run_paints).any(|p| pattern_name(p).is_some())
     {
         let ruby = ruby_runs(t);
-        out.extend(drawn_runs(t, false).0.into_iter().flat_map(|r| drawn_run_paints(t, &ruby, r)).filter_map(pattern_name));
+        out.extend(drawn_runs(t).into_iter().flat_map(|r| drawn_run_paints(t, &ruby, r)).filter_map(pattern_name));
     }
     out
 }
@@ -223,7 +224,7 @@ fn paint_patterns(n: &Node) -> Vec<&str> {
 fn inline_symbols(n: &Node) -> Vec<&str> {
     match &n.kind {
         NodeKind::Text(t) if t.runs.iter().any(draws_inline) => {
-            drawn_runs(t, false).0.into_iter().filter(|r| draws_inline(r)).filter_map(|r| r.inline.as_ref().map(|art| art.symbol.as_str())).collect()
+            drawn_runs(t).into_iter().filter(|r| draws_inline(r)).filter_map(|r| r.inline.as_ref().map(|art| art.symbol.as_str())).collect()
         }
         _ => vec![],
     }
@@ -721,8 +722,9 @@ impl PaintArt<'_> {
 
 /// What the walk of a resource's art depends on besides the art: whether it paints, whether it
 /// only shapes a mask, whether it is in a raster effect, whether overprinting images are omitted,
-/// whether it only shapes a clipping region, and which images draw their pixels.
-type WalkState = (bool, bool, bool, bool, bool, ImagePixels);
+/// whether it only shapes a clipping region, which images draw their pixels, and whether a solid
+/// draws its strokes without brushes.
+type WalkState = (bool, bool, bool, bool, bool, ImagePixels, bool);
 
 /// [`Printed::in_effect`] and [`Printed::skip_overprints`] around an object.
 #[derive(Clone, Copy, Default)]
@@ -783,6 +785,9 @@ struct Printed<'a> {
     owner: Option<NodeId>,
     /// The hidden objects the output writes, walked as if they were visible.
     hidden: HiddenArtwork,
+    /// Whether the object walked next is a member of a group or layer whose 3D effect draws the strokes
+    /// of its members without their brushes ([`vectorcraft_render::solid_hides_brushes`]).
+    in_solid: bool,
 }
 
 /// Intersect a query with the sheet, clip bounds and lower knockout art only as needed. Each
@@ -982,11 +987,12 @@ impl<'a> Printed<'a> {
             raster_inputs: None,
             owner: None,
             hidden: HiddenArtwork::Omitted,
+            in_solid: false,
         }
     }
 
     fn state(&self) -> WalkState {
-        (self.painting, self.mask_only, self.in_effect, self.skip_overprints.is_some(), self.region_only, self.pixels)
+        (self.painting, self.mask_only, self.in_effect, self.skip_overprints.is_some(), self.region_only, self.pixels, self.in_solid)
     }
 
     /// Adds the fonts of `n` and its descendants that print, and the ids of those that don't fit
@@ -1023,7 +1029,9 @@ impl<'a> Printed<'a> {
         self.knockout = n.knocks_out(knockout);
         self.painting &= self.fallbacks.is_none() || n.opacity > 0.0;
         if self.painting || self.preflight.is_some() {
+            let in_solid = self.in_solid;
             self.visible_contents(n, areas);
+            self.in_solid = in_solid;
         }
         self.painting = painting;
         self.knockout = knockout;
@@ -1100,6 +1108,8 @@ impl<'a> Printed<'a> {
     }
 
     fn visible_contents(&mut self, n: &Node, areas: Option<&PrintAreas<'_>>) {
+        // Masks and paint resources walk in their own context.
+        let in_solid = std::mem::take(&mut self.in_solid);
         // Separations hide inkless images along with their opacity masks.
         if self.separations
             && self.skip_overprints.is_some()
@@ -1133,20 +1143,29 @@ impl<'a> Printed<'a> {
         }
         // The art that its opacity mask, pattern paints and brushed strokes draw.
         let mask = n.extras().mask.as_deref().filter(|m| !m.disabled);
-        let (runs, overflows, ruby_omitted) = match &n.kind {
-            NodeKind::Text(t) => drawn_runs(t, (self.preflight.is_some() || self.check_ruby) && !t.ruby.is_empty()),
-            _ => (vec![], false, false),
+        let DrawnRuns { runs, overflows, layout } = match &n.kind {
+            NodeKind::Text(t) => laid_out_runs(t, (self.preflight.is_some() || self.check_ruby) && !t.ruby.is_empty()),
+            _ => DrawnRuns::default(),
         };
+        let ruby_omitted = layout.as_ref().is_some_and(|l| l.ruby_omitted);
         let own_paint = n.appearance.items.iter().any(|i| paints(i) && !i.paint().is_none());
         let paint = PaintArt {
             patterns: printed_patterns(n, &runs),
             graphics: vectorcraft_render::effects::shown_graphic_symbols(self.d, n),
-            brushed: vectorcraft_brush::has_brush(n),
+            brushed: !in_solid && vectorcraft_brush::has_brush(n),
         };
-        let frame = PaintArt { patterns: type_path_patterns(n), graphics: type_path_graphic_symbols(self.d, n), brushed: type_path_has_brush(n) };
+        let frame = PaintArt {
+            patterns: type_path_patterns(n),
+            graphics: type_path_graphic_symbols(self.d, n),
+            brushed: !in_solid && type_path_has_brush(n),
+        };
         let draws_art = !self.region_only && (mask.is_some() || !paint.is_empty() || !frame.is_empty());
         if draws_art && areas.is_none_or(|a| !open || self.meets(n, a)) {
-            self.drawn_art(n, mask.map(|m| &*m.art), &paint, &frame, areas);
+            let clipped = (container_clip == Some(true) && paint.brushed)
+                .then(|| Self::own_paint_clip(n))
+                .flatten()
+                .map(|bounds| PrintAreas::Clip(bounds, areas));
+            self.drawn_art(n, mask.map(|m| &*m.art), (&paint, &frame), layout.as_ref(), clipped.as_ref().or(areas));
         }
         match &n.kind {
             NodeKind::Text(t) => {
@@ -1185,6 +1204,7 @@ impl<'a> Printed<'a> {
             NodeKind::Image(im) => self.record_image(n, &self.d.shown_image(n, im)),
             // An instance whose overrides change its symbol's art draws that changed art.
             NodeKind::SymbolInstance { symbol, .. } if !n.extras().symbol_overrides.is_empty() => {
+                self.in_solid = in_solid || vectorcraft_render::solid_hides_brushes(self.d, n);
                 // Each set of overrides of a symbol is walked once, so nested instances stay bounded.
                 let overrides = format!("{:?} {:?}", n.extras().symbol_overrides, n.extras().repeater_color);
                 if self.overridden.insert((symbol.clone(), overrides, self.state()))
@@ -1196,7 +1216,10 @@ impl<'a> Printed<'a> {
                     self.own = own;
                 }
             }
-            NodeKind::SymbolInstance { symbol, .. } => self.symbol(symbol),
+            NodeKind::SymbolInstance { symbol, .. } => {
+                self.in_solid = in_solid || vectorcraft_render::solid_hides_brushes(self.d, n);
+                self.symbol(symbol);
+            }
             // A clipping path takes only its frame.
             NodeKind::PlacedDocument(_) if self.region_only => {}
             NodeKind::PlacedDocument(p) => {
@@ -1220,6 +1243,7 @@ impl<'a> Printed<'a> {
                 self.own = own;
             }
             NodeKind::Blend { children, spec } => {
+                self.in_solid = in_solid;
                 // The steps can draw type of hidden keys and of hidden objects in the keys.
                 if self.hidden != HiddenArtwork::Included {
                     let own = std::mem::replace(&mut self.own, false);
@@ -1241,6 +1265,7 @@ impl<'a> Printed<'a> {
                         (None, Some(c)) if *clip => self.template_clip_fonts(c, false, None),
                         _ => {}
                     }
+                    self.in_solid = in_solid || vectorcraft_render::solid_hides_brushes(self.d, n);
                     self.children(children, None);
                     return;
                 }
@@ -1250,6 +1275,7 @@ impl<'a> Printed<'a> {
                 // so the clip is intersected before the query is translated to its parent.
                 let clipped = bounds.filter(|_| *clip).map(|bounds| PrintAreas::Clip(bounds + -offset.unwrap_or(Vec2::ZERO), areas));
                 let areas = clipped.as_ref().or(areas);
+                self.in_solid = in_solid;
                 if *clip && let Some((mask, rest)) = children.split_first() {
                     match hidden_clip {
                         Some(c) => self.clip_fonts(c),
@@ -1264,6 +1290,9 @@ impl<'a> Printed<'a> {
                 }
             }
             _ => {
+                if matches!(n.kind, NodeKind::Envelope { .. } | NodeKind::Repeat(_) | NodeKind::Intertwine { .. }) {
+                    self.in_solid = in_solid;
+                }
                 self.children(n.children().map(Vec::as_slice).unwrap_or_default(), None);
             }
         }
@@ -1392,8 +1421,16 @@ impl<'a> Printed<'a> {
     }
 
     /// Adds the fonts of the art `n` draws besides its own shapes: its opacity mask, and the art of
-    /// its paints and brushes and of those of its frame or path of type.
-    fn drawn_art(&mut self, n: &Node, mask: Option<&Node>, paint: &PaintArt<'_>, frame: &PaintArt<'_>, areas: Option<&PrintAreas<'_>>) {
+    /// its paints and brushes and of those of its frame or path of type. `layout` is that of type `n`
+    /// when it is at hand.
+    fn drawn_art(
+        &mut self,
+        n: &Node,
+        mask: Option<&Node>,
+        (paint, frame): (&PaintArt<'_>, &PaintArt<'_>),
+        layout: Option<&TextLayout>,
+        areas: Option<&PrintAreas<'_>>,
+    ) {
         if let Some(m) = mask {
             let own = std::mem::replace(&mut self.own, false);
             let overprints = self.skip_overprints.take();
@@ -1410,22 +1447,26 @@ impl<'a> Printed<'a> {
             self.paint_art(frame);
             if let Some(shape) = shape.filter(|_| frame.brushed) {
                 // The type object's rows paint its characters. Its object effects also affect the path.
-                self.brush_art(n, &shape, areas.filter(|_| !has_visible_effects(&n.appearance.effects)), around);
+                let areas = areas.filter(|_| !has_visible_effects(&n.appearance.effects));
+                let bare = paint.brushed.then(|| without_brush_art(n, false));
+                self.brush_art(bare.as_ref().unwrap_or(n), &shape, layout, areas, around);
             }
             self.in_effect = around.in_effect;
         }
-        if paint.brushed && matches!(n.kind, NodeKind::Path { .. } | NodeKind::Compound { .. }) {
-            self.brush_art(n, n, areas, self.around);
+        if paint.brushed {
+            let bare = frame.brushed.then(|| without_brush_art(n, true));
+            let n = bare.as_ref().unwrap_or(n);
+            self.brush_art(n, n, layout, areas, self.around);
         }
     }
 
     /// Adds the art of the pieces that the brushes of `path` draw (art and pattern brushes leave type
-    /// out): path `n` itself, or the type path of type `n`, with `around` what applies around it. The
-    /// pieces are made as the effects leave the path ([`vectorcraft_render::each_brushed_stroke`]). Only
+    /// out): object `n` itself, or the type path of type `n`, with `around` what applies around it. The
+    /// pieces are made where the output draws them ([`vectorcraft_render::each_brushed_stroke`]). Only
     /// those that meet one of `areas` count, when the output draws the stroke where the document has it:
     /// the random values of a brush follow the place of its path, so the pieces of a stroke that is
     /// moved or changed can land elsewhere.
-    fn brush_art(&mut self, n: &Node, path: &Node, areas: Option<&PrintAreas<'_>>, around: Around<'a>) {
+    fn brush_art(&mut self, n: &Node, path: &Node, layout: Option<&TextLayout>, areas: Option<&PrintAreas<'_>>, around: Around<'a>) {
         use vectorcraft_render::effects;
         let object = &path.appearance.effects;
         // Whether effects make other art of the path, whose strokes don't carry all of theirs.
@@ -1433,11 +1474,13 @@ impl<'a> Printed<'a> {
         let areas = areas.filter(|a| self.own && !a.is_moved());
         // On plates, every image that a brush draws counts.
         let skips = around.skip_overprints.filter(|_| !self.separations && object_draws_art_as_is(path));
-        // The raster effects of a fill or stroke draw it alone where the output draws each on its own.
-        let apart = !other_art && super::rasterfx::splits_items(path) && object.iter().all(|e| !e.visible || effects::is_geometry(&e.id));
+        // The raster effects of a fill or stroke draw it alone where the output draws each on its own. The
+        // own fills and strokes of a group or layer are objects of their own beside its members.
+        let split = matches!(path.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) || super::rasterfx::splits_items(path);
+        let apart = !other_art && split && object.iter().all(|e| !e.visible || effects::is_geometry(&e.id));
         let (in_effect, overprints) = (self.in_effect, self.skip_overprints);
         let (brushes, d) = (self.brushes.clone(), self.d);
-        vectorcraft_render::each_brushed_stroke(&brushes, d, n, &mut |stroke, changed, pieces| {
+        vectorcraft_render::each_brushed_stroke(&brushes, d, n, layout, &mut |stroke, changed, pieces| {
             self.in_effect = in_effect && (!apart || around.in_effect || !effects::raster_effects(&stroke.effects).is_empty());
             self.skip_overprints = skips.filter(|_| only_reshapes(&stroke.effects));
             let areas = areas.filter(|_| !changed);
@@ -1593,7 +1636,7 @@ impl<'a> Printed<'a> {
             return;
         }
         let file = in_file_fonts(t);
-        let (runs, ..) = drawn_runs(t, false);
+        let runs = drawn_runs(t);
         let fonts: Vec<UsedFont> =
             runs.into_iter().filter(|r| !file.contains(&(r.style.font_family.as_str(), r.style.font_style.as_str()))).flat_map(run_fonts).collect();
         if let (Some(p), Some(owner)) = (&mut self.preflight, self.owner) {
@@ -1622,6 +1665,12 @@ impl<'a> Printed<'a> {
         self.own = own;
     }
 
+    /// The bounds of the outline that clips the own fills and strokes of `n` after the clipping
+    /// path's effects. With no outline bounds, the caller keeps the existing page query.
+    fn own_paint_clip(n: &Node) -> Option<Rect> {
+        vectorcraft_render::effects::preview::clip_region_box(n.children()?.first()?)
+    }
+
     /// Whether what `n` paints, its effects applied, meets one of `areas`.
     fn meets(&self, n: &Node, areas: &PrintAreas<'_>) -> bool {
         vectorcraft_render::painted_bounds_with(&self.boxes.unmeasured(), n).is_some_and(|b| areas.meets(b))
@@ -1648,18 +1697,50 @@ fn type_path_graphic_symbols(d: &Document, n: &Node) -> Vec<String> {
     n.type_path_shape().filter(|_| named).map_or_else(Vec::new, |frame| shown_graphic_symbols(d, &frame))
 }
 
-/// The runs of `t` that print, and whether its text doesn't fit: all of them, or of area type and
-/// type on a path that don't fit, the runs that their layout draws glyphs or inline graphics of.
-fn drawn_runs(t: &vectorcraft_doc::TextObject, check_ruby: bool) -> (Vec<&TextRun>, bool, bool) {
+/// Type `n` whose own strokes, or with `frame` those of its type path, have a brush that the document
+/// lacks in place of theirs. The strokes stay brushed ones, which some effects draw in another way.
+fn without_brush_art(n: &Node, frame: bool) -> Node {
+    let mut bare = n.clone();
+    let items = match &mut bare.kind {
+        NodeKind::Text(t) if frame => t.type_path_paint.as_deref_mut().map(|paint| &mut paint.items),
+        _ => Some(&mut bare.appearance.items),
+    };
+    for item in items.into_iter().flatten() {
+        if let AppearanceItem::Stroke(stroke) = item
+            && let Some(brush) = &mut stroke.brush
+        {
+            *brush = Default::default();
+        }
+    }
+    bare
+}
+
+/// The runs of `t` that print: all of them, or of area type and type on a path that don't fit, the
+/// runs that their layout draws glyphs or inline graphics of.
+fn drawn_runs(t: &vectorcraft_doc::TextObject) -> Vec<&TextRun> {
+    laid_out_runs(t, false).runs
+}
+
+/// What [`laid_out_runs`] finds of type.
+#[derive(Default)]
+struct DrawnRuns<'a> {
+    runs: Vec<&'a TextRun>,
+    /// Whether the text of area type or type on a path doesn't fit.
+    overflows: bool,
+    layout: Option<TextLayout>,
+}
+
+/// [`drawn_runs`], whether the text of `t` doesn't fit, and its layout, which point type has only with
+/// `check_ruby`.
+fn laid_out_runs(t: &vectorcraft_doc::TextObject, check_ruby: bool) -> DrawnRuns<'_> {
     if matches!(t.kind, TextKind::Point) && !check_ruby {
-        return (t.runs.iter().collect(), false, false);
+        return DrawnRuns { runs: t.runs.iter().collect(), ..Default::default() };
     }
     let layout = vectorcraft_text::layout(vectorcraft_text::FontDb::global(), t);
-    let ruby_omitted = layout.ruby_omitted;
     let drawn: Option<BTreeSet<usize>> = (!matches!(t.kind, TextKind::Point) && layout.overflow)
         .then(|| layout.glyphs.iter().map(|g| g.run).chain(layout.inlines.iter().map(|i| i.run)).collect());
     let runs = t.runs.iter().enumerate().filter(|(i, _)| drawn.as_ref().is_none_or(|d| d.contains(i))).map(|(_, r)| r).collect();
-    (runs, drawn.is_some(), ruby_omitted)
+    DrawnRuns { runs, overflows: drawn.is_some(), layout: Some(layout) }
 }
 
 /// What an export that draws type (as outlines, embedded fonts or pixels) says when `d` uses font
