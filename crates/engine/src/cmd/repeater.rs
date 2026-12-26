@@ -1166,17 +1166,16 @@ fn make_plan(s: &Session, p: &Value) -> Result<(Vec<NodeId>, NodeId, RepeaterGri
     let st = s.doc()?;
     let doc = &st.doc;
     let root_ids: HashSet<_> = roots.iter().copied().collect();
-    // A named member also needs to be editable when its compound path is a root.
-    let mut checked = super::ids_param(p, "ids", C)?.unwrap_or_default();
-    checked.extend(id_param(p, "boundary"));
-    checked.retain(|id| {
+    let ids: HashSet<_> = super::ids_param(p, "ids", C)?.unwrap_or_default().into_iter().collect();
+    let boundary_id = id_param(p, "boundary");
+    // Check a member when it supplies a compound root or names that root as the boundary.
+    let checked = ids.iter().copied().chain(boundary_id).filter(|id| {
         let compound = super::path::compound_or_self(doc, *id);
-        compound != *id && root_ids.contains(&compound)
+        compound != *id && root_ids.contains(&compound) && (Some(*id) == boundary_id || !ids.contains(&compound))
     });
-    checked.extend(&roots);
     let all_editable = {
         let editable = doc.editable();
-        checked.iter().all(|id| editable(*id))
+        checked.chain(roots.iter().copied()).all(editable)
     };
     if !all_editable {
         return Err(bad(C, "each object must be editable"));

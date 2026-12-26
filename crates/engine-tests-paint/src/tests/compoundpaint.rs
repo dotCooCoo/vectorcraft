@@ -1913,6 +1913,19 @@ fn a_repeater_accepts_a_group_named_with_its_hidden_compound_path_member() {
     assert_eq!(held, [group, loose]);
 }
 
+/// Make Repeater given a compound path and a hidden path of it takes the compound path.
+#[test]
+fn a_repeater_accepts_a_compound_path_named_with_its_hidden_member() {
+    let (mut s, compound, members, loose) = compound();
+    let member = members[1];
+    Arc::make_mut(&mut s.doc_mut().unwrap().doc).node_mut(member).unwrap().visible = false;
+    let params = json!({"ids": [compound.0, member.0, loose.0]});
+    let repeater = NodeId(run(&mut s, "object.repeater.make", params)["id"].as_u64().unwrap());
+    let d = &s.doc().unwrap().doc;
+    let held: Vec<NodeId> = d.node(repeater).unwrap().children().unwrap().iter().map(|c| c.id).collect();
+    assert_eq!(held, [loose, compound]);
+}
+
 /// A blend counts a compound path's anchors through all of its paths, so a start for one of its paths
 /// is refused and nothing changes.
 #[test]
