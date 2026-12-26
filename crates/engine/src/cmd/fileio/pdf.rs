@@ -776,7 +776,7 @@ fn encode_carrying_at(
         }
     }
     let uncut_in_copy = vectorcraft_render::addons::halftone::uncut_strokes() != before_copy;
-    let set = &opts.settings;
+    let set = opts.settings.clone();
     if set.pdf13() {
         vectorcraft_doc::cancel::progress(0, 0, "Flattening transparency");
     }
@@ -788,7 +788,7 @@ fn encode_carrying_at(
         .filter(|(i, _)| opts.artboards.as_ref().is_none_or(|boards| boards.contains(i)))
         .map(|(_, a)| craft_geom::Rect::new(a.rect.x0 - left, a.rect.y0 - top, a.rect.x1 + right, a.rect.y1 + bottom))
         .collect();
-    let art = pdf_art(doc, set);
+    let art = pdf_art(doc, &set);
     let hidden = if vectorcraft_pdf::writes_hidden_layers(doc, &opts).map_err(|e| pdf_error(cmd, e))? {
         super::export::HiddenArtwork::PdfLayers
     } else {
@@ -805,10 +805,10 @@ fn encode_carrying_at(
         &art,
         &shown,
         hidden,
-        || write_pages(cmd, &art, &opts, p, &regions),
+        || write_pages(cmd, &art, opts, p, &regions),
         |written| written.as_ref().ok().and_then(|(_, options, ..)| options.as_ref().map(|o| o.line_art_ppi.min(o.gradient_ppi))),
         |art| {
-            let (flat, ..) = flatten_for(cmd, art, &opts.settings, p, &regions).ok()?;
+            let (flat, ..) = flatten_for(cmd, art, &set, p, &regions).ok()?;
             // As in write_pages, crop the art to the exact page areas before preparing raster effects.
             let prepared = {
                 let source = flat.as_ref().unwrap_or(art);
@@ -876,13 +876,13 @@ fn encode_carrying_at(
 
 /// The PDF pages `opts` export of `doc`, the art they draw ([`pdf_art`]), over `regions`: its
 /// transparency flattened when the file needs that ([`flatten_for`]), then its raster effects drawn
-/// and the pages written. → the written file, the flattener's options when it flattened, what the
-/// flattening reports ([`OutputNotes`]), and whether the flattening drew a complex stroke without
-/// trimming it.
+/// and the pages written, with the links of the objects as they are before flattening. → the written
+/// file, the flattener's options when it flattened, what the flattening reports ([`OutputNotes`]),
+/// and whether the flattening drew a complex stroke without trimming it.
 fn write_pages(
     cmd: &str,
     doc: &Document,
-    opts: &PdfOptions,
+    mut opts: PdfOptions,
     p: &Value,
     regions: &[craft_geom::Rect],
 ) -> Result<(vectorcraft_pdf::ExportReport, Option<FlattenOptions>, OutputNotes, bool)> {
@@ -894,7 +894,11 @@ fn write_pages(
     let (flat, flattened, flat_notes) = flat?;
     vectorcraft_doc::cancel::check()?;
     let artwork = super::export::trim_raster_export_source(flat.as_ref().unwrap_or(doc), regions);
-    let r = super::super::rasterfx::export_pdf_with_report(&artwork, opts).map_err(|e| pdf_error(cmd, e))?;
+    // Flattened art takes the place of linked objects: the links cover the objects `doc` holds.
+    if flat.is_some() {
+        opts.links_from = Some(doc.clone());
+    }
+    let r = super::super::rasterfx::export_pdf_with_report(&artwork, &opts).map_err(|e| pdf_error(cmd, e))?;
     Ok((r, flattened, flat_notes, fallback))
 }
 

@@ -16,7 +16,7 @@ use vectorcraft_doc::{
 use super::edit::selected_roots;
 use super::flatten::Clips;
 use super::oncanvas::{holding, on_canvas, stored_offset};
-use super::pathops::{length_given, number_given, shape_node, with_trim_param};
+use super::pathops::{drop_copied_attributes, length_given, number_given, shape_node, stand_in_once, with_trim_param};
 use super::{
     CommandSpec, EngineError, Result, Session, bad, check_numbers, cmd, color_value, f64_req, has_doc, has_selection, index, index_opt, number_or,
     object_param, ok, switch_or, targets, text_param,
@@ -1232,12 +1232,21 @@ fn outline_selected_texts(s: &mut Session, roots: Vec<NodeId>, texts: Vec<NodeId
                     (clip.appearance.items, clip.appearance.effects) = (items, effects);
                     *d.node_mut(parts.id).ok_or(EngineError::NoNode(tid))? = clip;
                 }
+                // One piece has the type's attributes: its characters' fills, before their strokes, or
+                // the clipping region when nothing paints.
+                let characters = parts.painted.iter().find(|p| matches!(p.kind, NodeKind::Text(_)));
+                let owner = characters.or(parts.painted.last()).map_or(parts.id, |p| p.id);
                 for id in parts.painted.iter().map(|p| p.id).chain([parts.id]).rev() {
                     if selected.contains(&tid) {
                         selected.insert(id);
                     }
                     pieces.insert(id);
                     let piece = d.node_mut(id).ok_or(EngineError::NoNode(id))?;
+                    if id == owner {
+                        stand_in_once(piece, &n);
+                    } else {
+                        drop_copied_attributes(piece, &n);
+                    }
                     if matches!(piece.kind, NodeKind::Text(_)) {
                         queue.push_front((id, seed, if id == parts.id { runs.take() } else { None }));
                     } else {
@@ -1282,6 +1291,7 @@ fn outline_selected_texts(s: &mut Session, roots: Vec<NodeId>, texts: Vec<NodeId
                     (empty.name, empty.visible, empty.locked) = (n.name.clone(), n.visible, n.locked);
                     empty.appearance.effects = n.appearance.effects.clone();
                     empty.take_text_wrap(&n);
+                    empty.stand_in_for(&n);
                     d.insert(par, idx, empty)?;
                     out.push(tid);
                     if selected.contains(&tid) {
@@ -1307,6 +1317,7 @@ fn outline_selected_texts(s: &mut Session, roots: Vec<NodeId>, texts: Vec<NodeId
             };
             (g.visible, g.locked) = (n.visible, n.locked);
             g.take_text_wrap(&n);
+            g.stand_in_for(&n);
             if !clipping && pieces.contains(&tid) {
                 g.id = tid;
             }

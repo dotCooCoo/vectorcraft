@@ -189,6 +189,31 @@ fn each_page_links_its_own_artboard_objects() {
     assert!(near(*rect, [10.0, 60.0, 30.0, 80.0]), "{rect:?}");
 }
 
+/// The links cover the objects of `links_from` where their live effects draw them, also when the exported
+/// document holds other art in their place, and the objects' own page has them.
+#[test]
+fn links_cover_the_objects_of_another_document() {
+    let mut from = doc(200.0, 100.0);
+    let mut moved = linked(Rect::new(10.0, 40.0, 20.0, 50.0), "https://example.com/moved");
+    let effect = vectorcraft_doc::Effect { id: "distort.transform".into(), params: serde_json::json!({"moveH": 100.0}), visible: true };
+    moved.appearance.effects.push(effect);
+    add(&mut from, moved);
+    let mut flat = doc(200.0, 100.0);
+    add(&mut flat, linked(Rect::new(110.0, 40.0, 115.0, 50.0), "https://example.com/piece"));
+    let mut o = PdfOptions { links_from: Some(from), ..Default::default() };
+    let pages = links(&export(&flat, &o).unwrap());
+    let [(uri, rect)] = pages[0].as_slice() else { panic!("one link: {pages:?}") };
+    assert_eq!(uri, "https://example.com/moved");
+    assert!(near(*rect, [110.0, 50.0, 120.0, 60.0]), "{rect:?}");
+
+    // A PDF/X file warns about the links of those objects.
+    (o.settings.standard, o.settings.compatibility) = (Standard::PdfX4, Standard::PdfX4.version());
+    o.created = Some(1_700_000_000);
+    let report = export_with_report(&doc(200.0, 100.0), &o).unwrap();
+    assert_eq!(links(&report.bytes), vec![Vec::<(String, [f32; 4])>::new()]);
+    assert!(report.warnings.iter().any(|w| w.contains("URLs aren't clickable")), "{:?}", report.warnings);
+}
+
 #[test]
 fn pdfx_files_have_no_links() {
     let mut d: Document = doc(200.0, 100.0);
