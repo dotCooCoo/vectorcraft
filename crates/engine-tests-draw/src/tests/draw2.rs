@@ -901,6 +901,66 @@ fn eraser_reports_a_path_too_complex_to_cut() {
     assert!((left.y0 - 110.0).abs() < 1e-6 && (left.y1 - 120.0).abs() < 1e-6, "{left:?}");
 }
 
+/// The Eraser over an open path with a fill and a painted stroke, too complex to cut, is an error that
+/// changes nothing, also where contours that run both ways cancel the fill under the Eraser and only the
+/// stroke shows. Between that path's contours it erases nothing.
+#[test]
+fn eraser_reports_an_open_stroked_path_too_complex_to_cut() {
+    let refuses = |s: &mut Session| {
+        for p in [json!({"points": [[100, 100], [140, 100]], "size": 10}), json!({"rect": [100, 100, 40, 40]})] {
+            refuses_too_complex(s, "path.eraseRegion", p);
+        }
+    };
+    let mut s = session();
+    s.execute("paint.setFill", &json!({"color": "#ff0000"})).unwrap();
+    s.execute("paint.setStroke", &json!({"color": "#000000"})).unwrap();
+    let bars = rect(&mut s, 0.0, 0.0, 10.0, 10.0);
+    make_too_complex(&mut s, bars);
+    s.edit("open", |d, _| {
+        let NodeKind::Path { path, .. } = &mut d.node_mut(bars).unwrap().kind else { panic!("expected a path") };
+        path.subpaths.iter_mut().for_each(|sp| sp.closed = false);
+        Ok(())
+    })
+    .unwrap();
+    let appearance = &s.doc().unwrap().doc.node(bars).unwrap().appearance;
+    assert!(!appearance.fill_paint().is_none() && !appearance.stroke_paint().is_none());
+    s.execute("select.set", &json!({"ids": [bars.0]})).unwrap();
+    refuses(&mut s);
+    let whole = path(&s, bars);
+    assert_eq!(s.execute("path.eraseRegion", &json!({"rect": [600, 90, 100, 20]})).unwrap(), json!({"ids": []}));
+    assert_eq!(path(&s, bars), whole);
+    s.edit("cancel", |d, _| {
+        let NodeKind::Path { path, .. } = &mut d.node_mut(bars).unwrap().kind else { panic!("expected a path") };
+        let mut back = path.clone();
+        back.reverse();
+        path.subpaths.extend(back.subpaths);
+        Ok(())
+    })
+    .unwrap();
+    refuses(&mut s);
+}
+
+/// The Blob Brush stroke meets all the bars of a path of its color, and its bounds miss the square.
+/// The merge retries with the bars alone, but those contours are still too complex to combine, so
+/// the command returns an error and changes nothing. The same stroke merges with a path on the layer
+/// above when it also crosses that path, and the path below stays as it is.
+#[test]
+fn blob_brush_across_all_bars_still_too_complex_to_merge() {
+    let mut s = session();
+    let blob = |s: &mut Session, p: serde_json::Value| NodeId(s.execute("path.blob", &p).unwrap()["id"].as_u64().unwrap());
+    let bars = blob(&mut s, json!({"points": [[10, 10], [20, 10]], "size": 10}));
+    make_too_complex(&mut s, bars);
+    let whole = path(&s, bars);
+    let across = json!({"points": [[0, 0], [550, 550]], "size": 10});
+    refuses_too_complex(&mut s, "path.blob", across.clone());
+    s.execute("layer.new", &json!({})).unwrap();
+    let above = blob(&mut s, json!({"points": [[80, 100], [120, 100]], "size": 10, "merge": false}));
+    assert_eq!(blob(&mut s, across), above);
+    assert_eq!(paths(&s).iter().map(|(id, _)| *id).collect::<Vec<_>>(), [bars, above]);
+    assert!(path(&s, above).bounds().unwrap().width() > 540.0);
+    assert_eq!(path(&s, bars), whole);
+}
+
 /// A Blob Brush stroke over a path of its color too complex to combine is an error that changes nothing.
 /// Between that path's contours, or without merging, the stroke is an object of its own. A path on the
 /// layer above that the stroke also crosses takes the stroke, and the one below plays no part.

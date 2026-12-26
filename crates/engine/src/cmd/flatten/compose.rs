@@ -1720,12 +1720,37 @@ mod tests {
         }
     }
 
-    /// Bars that cancel where they cross are clipped as whole bars, which covers the crossings.
+    /// Bars that cancel where they cross are clipped as whole bars, which covers the crossings, when
+    /// 1,080 bars each way meet the clipping path: 4 * 1,080 * 1,080 crossing segment pairs are past
+    /// the intersection budget too.
     #[test]
     fn a_silhouette_that_covers_gaps_reports_its_bounds() {
-        let (outline, loose) = clipped_silhouette(shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)), crossing_bars(true));
+        use craft_geom::{Point, Shape};
+
+        let (outline, loose) = clipped_silhouette(shapes::rectangle(Rect::new(10.0, 10.0, 1090.0, 1090.0)), crossing_bars(true));
         assert_eq!(loose.len(), 1);
         assert_eq!(loose[0].bounds(), outline.bounds());
+        assert_ne!(outline.to_bezpath().winding(Point::new(150.25, 150.25)), 0, "where two bars cross");
+    }
+
+    /// Bars that cancel where they cross leave the crossings open in a clipping path that few of the
+    /// bars meet, and nothing is reported as covering more than the bars paint.
+    #[test]
+    fn a_silhouette_in_a_small_clipping_path_leaves_the_crossings_open() {
+        use craft_geom::{Point, Shape};
+
+        let (outline, loose) = clipped_silhouette(shapes::rectangle(Rect::new(100.0, 100.0, 200.0, 200.0)), crossing_bars(true));
+        assert!(loose.is_empty());
+        let outline = outline.to_bezpath();
+        for (x, y, painted, what) in [
+            (150.25, 150.75, true, "a bar down"),
+            (150.75, 150.25, true, "a bar across"),
+            (150.25, 150.25, false, "where two bars cross"),
+            (150.75, 150.75, false, "the gap between the bars"),
+            (250.25, 250.75, false, "a bar outside the clipping path"),
+        ] {
+            assert_eq!(outline.winding(Point::new(x, y)) != 0, painted, "{what}");
+        }
     }
 
     /// A clipping path too complex to intersect with even one contour clips by each of its own.
@@ -1839,7 +1864,7 @@ mod tests {
         assert!(builder.elem(&group).is_some());
         let art = (0..builder.shapes.len()).find(|&i| builder.clip_of[i].is_some()).unwrap();
         let outline = builder.clipped_path(art).to_bezpath();
-        let winding =|x: f64, y: f64| outline.winding(Point::new(x, y));
+        let winding = |x: f64, y: f64| outline.winding(Point::new(x, y));
         assert_ne!(winding(500.25, 500.75), 0, "a bar inside the clipping path");
         assert_eq!(winding(500.75, 500.75), 0, "a gap between bars");
         assert_eq!(winding(50.25, 500.75), 0, "a bar outside the clipping path");
