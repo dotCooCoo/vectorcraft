@@ -666,11 +666,14 @@ fn add_instance_rows(n: &Node, art: &mut Node, transfer: RowTransfer<'_>) -> Opt
         return Some(InstanceRowEffects::default());
     }
     let rows = InstanceRowEffects { symbol: Some(symbol.clone()), fill, stroke };
-    add_row_effects(symbol, art, &rows.fill, &rows.stroke, transfer).then_some(rows)
+    apply_rows(art, &rows, transfer).then_some(rows)
 }
 
+/// Applies the instance's row effects. On the canvas, the live objects in its art share one limit on generated objects.
 fn apply_rows(art: &mut Node, rows: &InstanceRowEffects, transfer: RowTransfer<'_>) -> bool {
-    rows.symbol.as_deref().is_none_or(|symbol| add_row_effects(symbol, art, &rows.fill, &rows.stroke, transfer))
+    let Some(symbol) = rows.symbol.as_deref() else { return true };
+    let live = transfer.print.is_none() && transfer.live && vectorcraft_doc::live::subtree_has_live(art);
+    sharing_generation(live, || add_row_effects(symbol, art, &rows.fill, &rows.stroke, transfer))
 }
 
 /// `n`, a live object in an instance's art, evaluated so that the instance's fill and stroke effects
@@ -776,7 +779,7 @@ fn printed_own_effects(n: &Node, transfer: RowTransfer<'_>, reserve: ReserveArtw
 /// `n`, a live object in the art of an instance of the symbol named `outer`, as the art it draws with its
 /// own effects ([`live_member_art`], and in print [`printed_own_effects`]), for the effects of the
 /// instance's fill and stroke to run after them. Evaluated as [`evaluate_row_art`] does, with the same
-/// marks. `None` when print refuses it.
+/// marks. `None` when print or the generation budget refuses it.
 fn live_row_art(outer: &str, n: &Node, transfer: RowTransfer<'_>) -> Option<Node> {
     if !n.appearance.effects.iter().any(|e| e.visible) {
         let _boundary = boundary_later_effects(n);
@@ -789,9 +792,14 @@ fn live_row_art(outer: &str, n: &Node, transfer: RowTransfer<'_>) -> Option<Node
         }
         let marked = MarkedStrokes::enter();
         let within = (&SymbolNodes::default(), &[] as &[String], None);
+        let left = vectorcraft_doc::live::generation_left().unwrap_or(0);
         let mut art = live_member_art(transfer.doc, transfer.doc, n, &outline_text, within, None);
         if let Some(art) = &mut art {
             outline_nested_text(transfer.doc, art, false);
+            let charged = left.saturating_sub(vectorcraft_doc::live::generation_left().unwrap_or(0));
+            if !vectorcraft_doc::live::charge_generated_only(art.count().saturating_sub(charged)) {
+                return None;
+            }
         }
         drop(marked);
         art.or_else(|| evaluate_row_art(n, transfer))
@@ -2699,8 +2707,9 @@ fn live_members_replaced(n: &Node, evaluate: &dyn Fn(&Arc<Node>, bool) -> Option
 /// `c`, a clipping path or a member of one, with its live objects evaluated for [`live_members_replaced`].
 /// The operands of a compound shape or a Pathfinder effect in it stay for that operation to take, and the
 /// members beside it are evaluated one by one. Without such an operation, `c` is evaluated whole, as in a
-/// group with the same effect. That includes the art that a nested clip group clips, which takes the effect
-/// too and shows with it once the clipping path is released.
+/// group with the same effect. A nested clip group evaluates its clipping path and clipped art separately
+/// when it holds such an operation. Its clipped art takes the effect too and shows with it once the
+/// clipping path is released.
 fn clipping_member_replaced(c: &Arc<Node>, evaluate: &dyn Fn(&Arc<Node>, bool) -> Option<Arc<Node>>) -> Option<Arc<Node>> {
     if !vectorcraft_doc::live::subtree_has_live(c) {
         return None;
@@ -2710,6 +2719,10 @@ fn clipping_member_replaced(c: &Arc<Node>, evaluate: &dyn Fn(&Arc<Node>, bool) -
     }
     if crate::group::cuts_members(c) || !geometry_effects(c).is_empty() {
         return None;
+    }
+    // For a group with a 3D effect, live_members_replaced returns None and the loop below evaluates only the clipping path.
+    if matches!(c.kind, NodeKind::Group { clip: true, .. }) && !crate::has_solid(c) && !crate::has_revolve(c) {
+        return live_members_replaced(c, evaluate).map(Arc::new);
     }
     let _entered = enter_member(c);
     let mut out: Option<Node> = None;
@@ -2729,8 +2742,8 @@ fn holds_operation(n: &Node) -> bool {
     crate::group::cuts_members(n) || children.iter().any(|c| holds_operation(c))
 }
 
-/// Run `f`, which reshapes the art of a symbol instance. When that art holds live objects (`live`), they
-/// share one [`vectorcraft_doc::live::MAX_GENERATED`], those in its Intertwine groups included.
+/// Runs `f` with a shared generation budget when `live` is true.
+/// Keeps an active budget or starts one with [`vectorcraft_doc::live::MAX_GENERATED`].
 fn sharing_generation<T>(live: bool, f: impl FnOnce() -> T) -> T {
     if live {
         vectorcraft_doc::live::with_generation_budget(vectorcraft_doc::live::MAX_GENERATED, f)

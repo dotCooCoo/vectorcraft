@@ -3292,6 +3292,22 @@ fn a_compound_clip_under_an_instances_effect_keeps_its_subtracting_blend() {
     assert!(contains(170.0), "the gap before the middle step stays inside");
 }
 
+/// A blend clipped by a nested clip group takes the instance's Offset Path even when the nested group's
+/// clipping path is a compound shape.
+#[test]
+fn a_blend_inside_a_nested_clip_group_takes_an_instances_effect() {
+    let left = Node::path(NodeId(21), shapes::rectangle(Rect::new(80.0, 280.0, 250.0, 360.0)), black());
+    let right = Node::path(NodeId(22), shapes::rectangle(Rect::new(200.0, 280.0, 360.0, 360.0)), black());
+    let shape = compound_of(23, vec![Arc::new(left), Arc::new(right)]);
+    let nested = Node::new(NodeId(24), NodeKind::Group { children: vec![Arc::new(shape), Arc::new(squares_blend(30))], clip: true });
+    let under = Node::path(NodeId(25), shapes::rectangle(Rect::new(60.0, 260.0, 380.0, 380.0)), black());
+    let clipped = Node::new(NodeId(20), NodeKind::Group { children: vec![Arc::new(nested), Arc::new(under)], clip: true });
+    let art = drawn_instance_of(&clipped, &with_effect(instance_of(6, "s"), offset_10()));
+    assert_eq!(live_objects(&art), 0);
+    let paths = paths_and_rest(&art).0;
+    assert_eq!(paths.iter().filter(|p| (p.width() - 60.0).abs() < 1e-6).count(), 3, "{paths:?}");
+}
+
 /// Under an instance's own effect and those of its fill and stroke, the stroke that an envelope with
 /// Distort Appearance outlines takes the effect of the stroke, also in an Intertwine group, and a repeat
 /// keeps its URL.
@@ -3510,6 +3526,31 @@ fn expanding_keeps_an_instance_whose_fill_effect_a_refused_blend_would_lose() {
             assert!(near(bounds, Rect::new(x, 300.0, x + 40.0, 340.0)), "{bounds:?}");
         }
     }
+}
+
+/// A blend's own Transform copies count against the generation budget when an instance's fill takes its art.
+#[test]
+fn a_blends_own_copies_count_toward_the_budget_under_an_instances_fill_effect() {
+    use vectorcraft_doc::live::{MAX_GENERATED, generation_left, with_generation_budget};
+
+    let mut instance = instance_of(6, "s");
+    let mut fill = FillLayer::new(Paint::None);
+    fill.effects.push(effect("distort.transform", serde_json::json!({"moveH": 30})));
+    instance.appearance.items.push(AppearanceItem::Fill(fill));
+    let blend = squares_blend(30);
+    let one_blend = with_generation_budget(MAX_GENERATED, || {
+        drawn_instance_of(&blend, &instance);
+        MAX_GENERATED - generation_left().unwrap()
+    });
+
+    let copying = with_effect(blend, effect("distort.transform", serde_json::json!({"moveV": 100, "copies": 5})));
+    let art = with_generation_budget(one_blend, || drawn_instance_of(&copying, &instance));
+    assert_eq!(live_objects(&art), 1);
+
+    let art = with_generation_budget(MAX_GENERATED, || drawn_instance_of(&copying, &instance));
+    assert_eq!(live_objects(&art), 0);
+    let paths = paths_and_rest(&art).0;
+    assert!(paths.len() > 3, "{paths:?}");
 }
 
 /// Instances nested in symbols count toward the same total, so symbols that each show the one before
