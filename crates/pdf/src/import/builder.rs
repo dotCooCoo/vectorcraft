@@ -834,42 +834,49 @@ impl<'p> Builder<'p> {
         }
     }
 
-    /// Warns when a form that knocks out because its only group does (`lone`) keeps a soft mask inside, over
-    /// other art of its knockout group. `children`: the elements of the form. One with a soft mask leaves
-    /// the form later, unless the form has a mask (`masked`) or the form and the element both blend
-    /// ([`Self::elements_of`]). A mask further inside an element stays there.
-    fn note_lone_form_masks(&mut self, lone: bool, children: &[Arc<Node>], masked: bool, isolate: bool, blend: BlendMode) {
-        if !lone {
+    /// Warns when a form that knocks out and has a transparency of its own keeps a soft mask inside, over
+    /// other art of the knockout group round it. `children`: the elements of the form, within the clips
+    /// `within`. One with a soft mask can leave the form unless the form has a mask (`masked`) or the form and
+    /// the element both blend ([`Self::elements_of`]). A mask further inside an element stays there.
+    fn note_knockout_form_masks(&mut self, children: &[Arc<Node>], within: Option<Rect>, masked: bool, isolate: bool, blend: BlendMode) {
+        let mut kept = vec![];
+        for n in children {
+            if !self.has_soft_mask(n) {
+                self.masked_inside(n, within, 0, &mut kept);
+            } else if masked || (!isolate && blend != BlendMode::Normal && n.blend != BlendMode::Normal) {
+                self.painted_areas(n, within, &mut kept);
+            }
+        }
+        // Without such a mask there is no look at the art below, which [`MAX_BELOW_FRAMES`] limits.
+        if kept.is_empty() {
             return;
         }
         let below = self.art_below();
-        let shows = children.iter().any(|n| {
-            if self.has_soft_mask(n) {
-                let stays = masked || (!isolate && blend != BlendMode::Normal && n.blend != BlendMode::Normal);
-                stays && self.any_painted_object(std::slice::from_ref(n), None, 0, true, &mut |_, r| below.meets(r))
-            } else {
-                self.masked_inside_meets(n, &below, None, 0)
-            }
-        });
-        if shows {
+        if kept.iter().any(|r| below.meets(*r)) {
             self.warn(MASKS_SHOW_BELOW);
         }
     }
 
-    /// May an object with a soft mask inside `n` paint over art of `below`? `within`: the clips round `n`.
+    /// Adds where the objects with a soft mask inside `n` paint to `out`. `within`: the clips round `n`.
     /// `depth`: the groups it is in.
-    fn masked_inside_meets(&self, n: &Node, below: &Painted, within: Option<Rect>, depth: usize) -> bool {
-        let Some(children) = n.children().filter(|_| depth < vectorcraft_doc::MAX_DEPTH) else { return false };
-        // The first child of a clip group is its clip.
-        let clip = children.first().filter(|c| matches!(c.kind, NodeKind::Path { clipping: true, .. })).and_then(|c| c.geometric_bounds());
-        let within = clip.map(|r| within.map_or(r, |w| w.intersect(r))).or(within);
-        children.iter().any(|c| {
+    fn masked_inside(&self, n: &Node, within: Option<Rect>, depth: usize, out: &mut Vec<Rect>) {
+        let Some(children) = n.children().filter(|_| depth < vectorcraft_doc::MAX_DEPTH) else { return };
+        let within = clip_bounds(n, within);
+        for c in children {
             if self.has_soft_mask(c) {
-                self.any_painted_object(std::slice::from_ref(c), within, 0, true, &mut |_, r| below.meets(r))
+                self.painted_areas(c, within, out);
             } else {
-                self.masked_inside_meets(c, below, within, depth + 1)
+                self.masked_inside(c, within, depth + 1, out);
             }
-        })
+        }
+    }
+
+    /// Adds where `n`, or each object in it when it is a group, paints within the clips `within` to `out`.
+    fn painted_areas(&self, n: &Arc<Node>, within: Option<Rect>, out: &mut Vec<Rect>) {
+        self.any_painted_object(std::slice::from_ref(n), within, 0, true, &mut |_, r| {
+            out.push(r);
+            false
+        });
     }
 
     /// May an object of `art`, drawn now, or one in a group of it, be over other art of the knockout groups
@@ -1180,7 +1187,10 @@ impl<'p> Builder<'p> {
                 if knockout {
                     self.keep_groups(&children);
                     children = self.knockout_elements(children, 0);
-                    self.note_lone_form_masks(lone, &children, mask.is_some(), isolate, blend);
+                }
+                if knockout && composited {
+                    let within = clips.iter().fold(None, |within, clip| clip_bounds(clip, within));
+                    self.note_knockout_form_masks(&children, within, mask.is_some(), isolate, blend);
                 }
                 let plain = opacity >= 0.999 && blend == BlendMode::Normal && mask.is_none() && !isolate && !knockout;
                 let node = if children.is_empty() {
@@ -3876,6 +3886,13 @@ fn composites_art(n: &Node) -> bool {
         && n.knockout != Knockout::On
         && !n.passes_knockout_through()
         && !blended_shading(n)
+}
+
+/// The clips `within` with the clip of `n`, when `n` is a clip group.
+fn clip_bounds(n: &Node, within: Option<Rect>) -> Option<Rect> {
+    // The first child of a clip group is its clip.
+    let clip = n.children().and_then(|c| c.first()).filter(|c| matches!(c.kind, NodeKind::Path { clipping: true, .. }));
+    clip.and_then(|c| c.geometric_bounds()).map(|r| within.map_or(r, |w| w.intersect(r))).or(within)
 }
 
 /// Is `n` a clip group or a plain neutral group, whose objects are drawn as those of the group round it?

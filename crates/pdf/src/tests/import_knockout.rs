@@ -411,6 +411,17 @@ fn the_objects_of_a_see_through_form_in_another_form_hide_the_art_of_a_knockout_
 #[test]
 fn a_masked_object_beside_another_in_a_see_through_form_hides_the_art_of_a_knockout_group_below_it() {
     let art = "q /B gs 0 0 1 rg 50 40 20 20 re f Q 1 0 0 rg 80 40 10 20 re f";
+    let above = "0 g 85 90 5 5 re f";
+    // Right of the box of the form, under the part of the masked object that the box cuts off.
+    let cut = "q /B gs 0 0 1 rg 50 40 20 20 re f Q 1 0 0 rg 10 40 10 20 re f";
+    let r = page("", true, "0 g 62 45 5 10 re f", "/S gs /X1 Do", ("/K true", 60, cut));
+    assert!(!masks_apart(&r), "{:?}", r.warnings);
+    for flags in ["", "/K true"] {
+        for (other, ops, warns) in [(UNDER, "/S gs /X1 Do", true), (above, "/S gs /X1 Do", false), (UNDER, "/H gs /X1 Do", false)] {
+            let r = page("", true, other, ops, (flags, 100, art));
+            assert_eq!(masks_apart(&r), warns, "{flags} {other} {ops}: {:?}", r.warnings);
+        }
+    }
     let d = drawn_after(UNDER, "/H gs /X1 Do", ("", 100, art));
     assert_colors(&d, &[(30, GREEN), (55, [128, 128, 255]), (65, WHITE), (85, [255, 128, 128]), (95, GREEN)]);
     assert_eq!((groups(&d, Knockout::On), masks(&d)), ((vec![3], 0), 1));
