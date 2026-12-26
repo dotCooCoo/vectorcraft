@@ -478,8 +478,11 @@ impl Placed {
 /// goes in its place without areas and with the group's text wrap options, and an empty one is removed.
 /// A group with one member and something of its own ([`bare`]) becomes a plain group of that member
 /// instead, keeping its id and all it has but its visible Pathfinder effects, which do nothing on an
-/// Intertwine group. The other members keep their areas.
+/// Intertwine group. The other members keep their areas. An error, before anything is settled, when
+/// the opacity masks for the paths that left compound paths would hold too many objects.
 pub(crate) fn settle_members(d: &mut Document, placed: &[Placed], left: &[NodeId]) -> Result<()> {
+    let taken_out = placed.iter().filter_map(|p| p.from.filter(|_| !super::object::in_compound(d, p.id)));
+    super::object::check_mask_copies(d, taken_out)?;
     for Placed { id, from, wrap } in placed {
         if d.node(*id).is_some_and(|n| n.extras().intertwine.is_some() || !n.extras().intertwine_tiers.is_empty())
             && from.is_none_or(|f| d.parent_of(*id) != Some(f))

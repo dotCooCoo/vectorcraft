@@ -716,6 +716,29 @@ mod tests {
         assert_eq!((above_type(&s).1, lines(&s, t)), (vec![], plain));
     }
 
+    /// A path in an envelope inside another envelope takes the outer one's text wrap options when it
+    /// leaves both, unless the inner envelope is hidden. A hidden one gives the path options of its own.
+    #[test]
+    fn a_path_in_a_hidden_live_object_takes_no_text_wrap_from_around_it() {
+        for (visible, inner_wrap, taken) in
+            [(true, None, Some(WRAP)), (false, None, None), (true, Some(OTHER), Some(OTHER)), (false, Some(OTHER), Some(OTHER))]
+        {
+            let name = format!("shown {visible}, inner options {inner_wrap:?}");
+            let (mut s, _, _) = type_page();
+            let sources = [ellipse(&mut s), square(&mut s)];
+            let warp = json!({"style": "arc", "bend": 20});
+            let inner = apply(&mut s, &sources, "object.envelope.makeWithWarp", &warp).unwrap();
+            let outer = apply(&mut s, &[inner], "object.envelope.makeWithWarp", &warp).unwrap();
+            wrap_each(&mut s, &[(outer, Some(WRAP)), (inner, inner_wrap)]);
+            run(&mut s, "object.setProps", json!({"ids": [inner], "visible": visible}));
+            assert_eq!([outer, inner, sources[1]].map(|id| wrap_of(&s, id)), [Some(WRAP), inner_wrap, None], "{name}: before");
+
+            run(&mut s, "layer.move", json!({"ids": [sources[1]], "target": outer, "place": "above"}));
+            assert_eq!(above_type(&s).0, [outer, sources[1]], "{name}");
+            assert_eq!([outer, inner, sources[1]].map(|id| wrap_of(&s, id)), [Some(WRAP), inner_wrap, taken], "{name}");
+        }
+    }
+
     /// A member of an Intertwine group that a command combines with an object outside the group takes the
     /// group's text wrap options along, so what the command makes has them: on itself, or on the objects
     /// in the group that Make Opacity Mask makes.
@@ -883,6 +906,23 @@ mod tests {
             let copied: Vec<_> = s.clipboard.nodes.iter().map(|n| n.extras().wrap).collect();
             assert_eq!(copied, [wrap], "object {id}");
         }
+    }
+
+    /// Release Text Wrap on a Live Paint group takes the options off its paths and the art drawn in it,
+    /// and leaves a face the ones it has of its own.
+    #[test]
+    fn a_live_paint_face_keeps_its_text_wrap_when_the_groups_is_released() {
+        let (mut s, _, _) = type_page();
+        let path = ellipse(&mut s);
+        let group = apply(&mut s, &[path], "livePaint.make", &json!({})).unwrap();
+        run(&mut s, "object.isolate", json!({"id": group}));
+        let drawn = square(&mut s);
+        let face = vectorcraft_tools::builder::faces(s.doc().unwrap().doc.node(NodeId(group)).unwrap())[0].id.0;
+        wrap_each(&mut s, &[(group, Some(WRAP)), (path, Some(WRAP)), (drawn, Some(WRAP)), (face, Some(OTHER))]);
+        let wraps = |s: &Session| [group, path, drawn, face].map(|id| wrap_of(s, id));
+        assert_eq!(wraps(&s), [Some(WRAP), Some(WRAP), Some(WRAP), Some(OTHER)]);
+        run(&mut s, "object.textWrap.release", json!({"ids": [group]}));
+        assert_eq!(wraps(&s), [None, None, None, Some(OTHER)]);
     }
 
     /// Release Compound Shape gives the members the options set on the shape, and leaves them theirs

@@ -122,7 +122,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Rows",
             [],
             None,
-            "{ids|id, target, place?: \"above\"|\"below\"|\"inside\" (default inside), copy?: bool} drag rows in the Layers panel: above or below the target row (beside it, in its layer or group), or inside a layer, group or Intertwine group (on top of its contents). Layers go only in layers or at the top level, objects in layers, groups and Intertwine groups; an object placed beside a top-level layer goes inside it. An object placed in an Intertwine group becomes a member drawn in its row's order, with no arranged areas, and one placed in a group that is a member becomes part of that member; one that is or holds an Intertwine group, a Repeat, a graph or a Live Paint group is refused. A member moved out of its Intertwine group drops its arranged areas, and a group left with one member is replaced by that member, or becomes a plain group of it when the group has an opacity, blending, appearance, mask, lock or hidden state of its own (with no member, it is removed). A path moved or copied out of a compound path takes its paint, fill rule, transparency and pixel alignment. A row never goes into itself; a locked layer or group takes nothing; the sources group of a Live Paint group or a Shaper Group stays in the group. `copy` (Alt-drag) moves copies, which may also go above or below a row they copy (the target among `ids`). A row that goes into a Live Paint group from elsewhere joins its paths as livePaint.merge adds them, and the group is selected (paths, compound paths, groups of them and Live Paint groups; anything else is refused and nothing moves); a row that goes into or leaves a Live Paint group's paths makes the group's faces and edges again, keeping the paint of those that stay. Every selected object left hidden or locked, such as one moved into a hidden layer or group, is deselected (the key object too). One undo step → {ids} (a row that joined a Live Paint group is listed as the group)",
+            "{ids|id, target, place?: \"above\"|\"below\"|\"inside\" (default inside), copy?: bool} drag rows in the Layers panel: above or below the target row (beside it, in its layer or group), or inside a layer, group or Intertwine group (on top of its contents). Layers go only in layers or at the top level, objects in layers, groups and Intertwine groups; an object placed beside a top-level layer goes inside it. An object placed in an Intertwine group becomes a member drawn in its row's order, with no arranged areas, and one placed in a group that is a member becomes part of that member; one that is or holds an Intertwine group, a Repeat, a graph or a Live Paint group is refused. A member moved out of its Intertwine group drops its arranged areas, and a group left with one member is replaced by that member, or becomes a plain group of it when the group has an opacity, blending, appearance, mask, lock or hidden state of its own (with no member, it is removed). A path moved or copied out of a compound path takes its paint, fill rule, transparency and pixel alignment; refused when the copies of the opacity mask for the paths would hold more than 250,000 objects. A row never goes into itself; a locked layer or group takes nothing; the sources group of a Live Paint group or a Shaper Group stays in the group. `copy` (Alt-drag) moves copies, which may also go above or below a row they copy (the target among `ids`). A row that goes into a Live Paint group from elsewhere joins its paths as livePaint.merge adds them, and the group is selected (paths, compound paths, groups of them and Live Paint groups; anything else is refused and nothing moves); a row that goes into or leaves a Live Paint group's paths makes the group's faces and edges again, keeping the paint of those that stay. Every selected object left hidden or locked, such as one moved into a hidden layer or group, is deselected (the key object too). One undo step → {ids} (a row that joined a Live Paint group is listed as the group)",
             has_doc,
             move_rows
         ),
@@ -921,7 +921,9 @@ fn find_can_collect(st: &crate::DocState, ids: &[NodeId]) -> bool {
 /// plain groups give up any row. For a row inside another kind of object, such as a Repeater, `leave`
 /// is tried on a copy of the document. So it is for a row inside a Shaper Group or a Live Paint group
 /// that may have nothing left to be made again from ([`draws_without`]). A Shaper Group left with no
-/// original shape is removed there too, which can take a Template Repeater's last source.
+/// original shape is removed there too, which can take a Template Repeater's last source. The copy has
+/// none of the opacity masks that paths take from a compound path they leave: their size is
+/// checked, and the masks are not copied.
 pub(super) fn can_leave<T>(d: &Document, roots: &[NodeId], leave: impl FnOnce(&mut Document) -> Result<T>) -> bool {
     let moved: HashSet<NodeId> = roots.iter().copied().collect();
     let gives_up =
@@ -931,8 +933,12 @@ pub(super) fn can_leave<T>(d: &Document, roots: &[NodeId], leave: impl FnOnce(&m
     if above.iter().all(gives_up) {
         return true;
     }
+    if super::object::check_mask_copies(d, roots.iter().filter_map(|id| d.parent_of(*id))).is_err() {
+        return false;
+    }
     let mut copy = d.clone();
     copy.clear_checked_templates();
+    super::object::drop_masks_around(&mut copy, roots);
     leave(&mut copy).is_ok() && super::shaper::refresh(d, &mut copy).is_ok() && copy.recheck_template_sources().is_ok()
 }
 
@@ -1064,6 +1070,17 @@ enum Place {
     Inside,
 }
 
+/// An error when the rows `ids` include the sources group of a Live Paint group or a Shaper Group, which
+/// does not leave it, or, for a `copy` of them, when the opacity masks that copies of paths take from
+/// their compound paths would hold too many objects ([`super::object::check_mask_copies`]).
+fn check_rows_leave(d: &Document, ids: &[NodeId], copy: bool) -> Result<()> {
+    if copy {
+        super::object::check_mask_copies(d, ids.iter().filter_map(|id| d.parent_of(*id)))
+    } else {
+        super::shaper::keep_source_groups(d, ids)
+    }
+}
+
 /// Drag rows in the Layers panel.
 fn move_rows(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "layer.move";
@@ -1118,9 +1135,7 @@ fn move_rows(s: &mut Session, p: &Value) -> Result<Value> {
     if parent.is_some_and(|p| locked_within(d, p)) {
         return Err(EngineError::Other("the layer or group is locked".into()));
     }
-    if !copy {
-        super::shaper::keep_source_groups(d, &ids)?;
-    }
+    check_rows_leave(d, &ids, copy)?;
     // Rows that go into a Live Paint group join its paths, as Live Paint › Merge adds them.
     let live_paint = LivePaintMove::plan(d, &ids, parent, copy)?;
     let label = if live_paint.joins() {

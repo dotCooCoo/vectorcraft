@@ -5966,7 +5966,10 @@ through `$`:
   gives up its own paint (a clip group's or clipping layer's clipping path is refused until its mask is released), and an empty compound path takes the paint the first path that goes in was drawn with. A
   path that `node.move` takes out of a compound path into a layer or a group takes the compound path's paint, fill rule,
   transparency (opacity, blend mode and opacity mask among it) and pixel alignment, as one does that
-  `layer.move`, `layer.merge` or `layer.collectInNew` takes out. A pixel-aligned compound path snaps a path it takes to
+  `layer.move`, `layer.merge` or `layer.collectInNew` takes out. Each path has a copy of the compound path's opacity mask. When the
+  copies of it that one command makes for the paths would hold more than 250,000 objects in all, the command is refused and
+  changes nothing, and the Layers panel turns Merge Selected and Collect in New Layer off; `object.compoundPath.release`
+  has the same limit. A pixel-aligned compound path snaps a path it takes to
   the pixel grid. `node.move` leaves the
   clipping path of a clip group or clipping layer at its bottom: it refuses to move the clipping path until the mask
   is released, and puts a row given index 0 there directly above the clipping path.
@@ -23563,9 +23566,9 @@ of them. When the options differ, or one of the objects has none, the new object
 keep theirs. Release gives the object's options to every shown object it gives back, with any change made to them since;
 when it has none, those objects have the ones they kept. `object.textWrap.release` on an object that has a text wrap
 takes the options off the shown objects in it too, and off those in a live object or compound path among these. Hidden
-objects, and what a plain group in it holds, keep their own options. An object moved out of it in the Layers panel,
+objects, the faces and edges of a Live Paint group, and what a plain group in it holds, keep their own options. An object moved out of it in the Layers panel,
 copied out of it, or put in a new group or live object outside it, takes its options, unless the object already has
-options, which it keeps. Art drawn in a Live Paint group takes them too, and the group's faces and edges do not. The path on top in Make with Top Object, the boundary of a
+options, which it keeps, or was in a hidden live object or compound path inside it. Art drawn in a Live Paint group takes them too, and the group's faces and edges do not. The path on top in Make with Top Object, the boundary of a
 Repeater, the envelope's own shape and a blend's spine do not take part. A blend or Live Paint group that takes more
 objects keeps its own options. Release Compound Shape, and Release All Containers on a compound path, give the options
 to the members in the same way.
