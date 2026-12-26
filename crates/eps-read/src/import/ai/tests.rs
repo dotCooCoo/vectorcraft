@@ -10091,6 +10091,18 @@ fn a_compound_path_in_another_clips_and_paints_with_it() {
         let r = legacy_read(&format!("{square}{}", on_hidden_lines(&body)));
         assert_eq!(r.warnings.iter().any(|w| w == NESTED_MASK_LEFT_OUT), warned, "{:?}", r.warnings);
     }
+    // A drawn compound path uses paint from a copy only when no drawn member paints.
+    let copy = on_hidden_lines(&format!("{}{square_mask}", nested(&plain(&green))));
+    let drawn_red = plain(&red);
+    let drawn_unpainted = red.replace("W\nf\n", "n\n");
+    for (drawn, expected, warned) in [(drawn_unpainted, "green", true), (drawn_red, "red", false)] {
+        let r = legacy_read(&nested(&format!("{drawn}{copy}")));
+        let a = art(&r.doc);
+        let [compound] = a.as_slice() else { panic!("{a:?}") };
+        assert!(matches!(compound.kind, NodeKind::Compound { .. }));
+        assert_eq!(text_or_fill(compound), expected);
+        assert_eq!(r.warnings.iter().any(|w| w == NESTED_MASK_LEFT_OUT), warned, "{:?}", r.warnings);
+    }
 }
 
 /// A compound clipping path that is a drawn look clips with the paths of a compound path in it.
@@ -10158,15 +10170,18 @@ fn the_fills_of_a_compound_clipping_path_in_another_keep_their_place() {
     assert!(matches!(clip.kind, NodeKind::Compound { rule: craft_geom::FillRule::EvenOdd, .. }), "{:?}", clip.kind);
     // No path clips a symbol's own art: a stroke is there under what is written after it.
     let stroked = format!("0 0 1 XA\n1 w\n{}", plain.replace("W\nn\n", "W\nS\n"));
-    let doc = read_ok(&(symbols(&symbol("Mark", &format!("*u\n{stroked}{beside}{two_fills}*U\n"), 5)) + &layer(&square))).doc;
-    let mut painted = vec![];
-    doc.symbols[0].art.walk(&mut |n| match &n.kind {
-        NodeKind::Compound { .. } if n.appearance.stroke().is_some() => painted.push("stroke".to_owned()),
-        NodeKind::Compound { .. } | NodeKind::Text(_) => painted.push(text_or_fill(n)),
-        _ => {}
-    });
-    painted.retain(|p| p != "None");
-    assert_eq!(painted, ["stroke", "Hi", "green"]);
+    let plain_stroked = stroked.replace("W\nS\n", "S\n");
+    for (name, parts) in [("separate", format!("{stroked}{beside}")), ("grouped", format!("u\n{plain_stroked}{beside}U\n"))] {
+        let doc = read_ok(&(symbols(&symbol("Mark", &format!("*u\n{parts}{two_fills}*U\n"), 5)) + &layer(&square))).doc;
+        let mut painted = vec![];
+        doc.symbols[0].art.walk(&mut |n| match &n.kind {
+            NodeKind::Compound { .. } if n.appearance.stroke().is_some() => painted.push("stroke".to_owned()),
+            NodeKind::Compound { .. } | NodeKind::Text(_) => painted.push(text_or_fill(n)),
+            _ => {}
+        });
+        painted.retain(|p| p != "None");
+        assert_eq!(painted, ["stroke", "Hi", "green"], "{name}");
+    }
 }
 
 /// What a compound clipping path in a compound path paints is painted in the file's order: type beside its path is over the

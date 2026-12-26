@@ -567,8 +567,9 @@ impl<'a> Reader<'a> {
                 *last_rule = Some((!paint.is_empty()).then(|| path_rule(&k)));
             }
             let shares_paint = drawn || !drawn_fill;
-            painted |= in_definition && shares_paint && paints(&k);
-            let starts_paths = !has_apart || (shares_paint && paint.is_empty() && has_fill(&k));
+            let paints_in_definition = in_definition && shares_paint && paints(&k);
+            painted |= paints_in_definition;
+            let starts_paths = !has_apart || paints_in_definition || (shares_paint && paint.is_empty() && has_fill(&k));
             let to = if after_paths { &mut beside.over } else { &mut beside.under };
             to.append(&mut paint);
             let (mut own, mut type_after) = (vec![], vec![]);
@@ -737,6 +738,8 @@ impl<'a> Reader<'a> {
     /// compound has effects, save the path's own effects in `nested_paths` before replacing its appearance.
     /// Warn when paint loses an opacity mask. `hidden`: the compound path is on `%_` lines.
     fn without_nested_compounds(&mut self, kids: Vec<Node>, hidden: bool, nested_paths: &mut NestedPathEffects) -> (Vec<Node>, Vec<Arc<Node>>) {
+        // Paint on `%_` lines counts when no drawn member paints.
+        let has_drawn_paint = kids.iter().any(|k| !self.hidden_ids.contains(&k.id) && !k.appearance.items.is_empty());
         let (mut out, mut slots) = (Vec::with_capacity(kids.len()), vec![]);
         for mut k in kids {
             let NodeKind::Compound { rule, .. } = k.kind else {
@@ -749,7 +752,7 @@ impl<'a> Reader<'a> {
             }
             let on_hidden_lines = self.hidden_ids.contains(&k.id);
             let masked = k.extras().mask.as_ref().is_some_and(|m| !m.disabled);
-            if masked && !k.appearance.items.is_empty() && (self.in_mask() || (!hidden && !on_hidden_lines)) {
+            if masked && !k.appearance.items.is_empty() && (self.in_mask() || (!hidden && (!on_hidden_lines || !has_drawn_paint))) {
                 self.warn(NESTED_MASK_LEFT_OUT);
             }
             let children = k.children_mut().map(std::mem::take).unwrap_or_default();
