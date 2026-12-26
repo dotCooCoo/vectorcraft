@@ -4241,7 +4241,7 @@ fn clip_paint_meets_flat_art<'a>(
             && paint
                 .get_or_insert_with(|| clip_paint_paths(d, layer.id))
                 .as_ref()
-                .is_none_or(|paint| filled_path_overlaps(path, rule, margin, paint))
+                .is_none_or(|painted| filled_path_overlaps(path, rule, margin, painted))
     };
     for (f, objects) in flat {
         // An image paints up to a pixel past its art.
