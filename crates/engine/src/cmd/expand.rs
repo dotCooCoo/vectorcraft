@@ -881,7 +881,7 @@ fn expand_gradient_fills(s: &mut Session, to: GradientTo, left: &mut bool) -> Re
         for r in &roots {
             let (id, n) = replace_leaves(d, *r, |d, l| {
                 let own_fill = l.appearance.items.iter().any(|i| gradient_fill(i).is_some());
-                if only_shapes(d, l) {
+                if (own_fill || vectorcraft_render::effects::has_painted_effects(l)) && only_shapes(d, l) {
                     return Ok(None);
                 }
                 Ok(with_whole_effects(left, own_fill, || expand_fills(d, l, to)))
@@ -1133,7 +1133,7 @@ fn expand_pattern_fills(s: &mut Session, left: &mut bool) -> Result<()> {
         for r in &roots {
             let (id, n) = replace_leaves(d, *r, |d, l| {
                 let own_fill = l.appearance.items.iter().any(|i| pattern_fill(d, i).is_some());
-                if only_shapes(d, l) {
+                if (own_fill || vectorcraft_render::effects::has_painted_effects(l)) && only_shapes(d, l) {
                     return Ok(None);
                 }
                 Ok(with_whole_effects(left, own_fill, || expand_patterns(d, l)))

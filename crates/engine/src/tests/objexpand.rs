@@ -218,6 +218,29 @@ fn outlined_strokes_keep_the_paths_link_and_compound_shape_mode_once() {
     }
 }
 
+/// Create Outlines of linked type set to Subtract in a compound shape makes one group with the link, the
+/// SVG id and the mode.
+#[test]
+fn outlined_type_keeps_its_link_and_compound_shape_mode() {
+    use vectorcraft_doc::ShapeMode;
+    let mut s = session();
+    let square = run(&mut s, "shape.rectangle", json!({"x": 0, "y": 0, "width": 150, "height": 80}))["id"].clone();
+    let text = NodeId(run(&mut s, "text.create", json!({"x": 10, "y": 50, "text": "bo", "size": 36}))["id"].as_u64().unwrap());
+    run(&mut s, "select.set", json!({"ids": [square, text.0]}));
+    run(&mut s, "object.compoundShape.make", json!({"mode": "subtract"}));
+    link(&mut s, text);
+    run(&mut s, "select.set", json!({"ids": [text.0]}));
+
+    let ids = run(&mut s, "type.createOutlines", json!({}))["ids"].clone();
+
+    assert_eq!(ids.as_array().unwrap().len(), 1, "{ids}");
+    let made = NodeId(ids[0].as_u64().unwrap());
+    let outlines = node(&s, made);
+    assert_eq!(links_in(&s.doc().unwrap().doc.layers[0]), [made]);
+    assert_eq!(outlines.extras().attrs.as_deref().and_then(|a| a.svg_id.as_deref()), Some("button"));
+    assert_eq!(outlines.extras().shape_mode, ShapeMode::Subtract);
+}
+
 /// Create Outlines of linked type that clips a square and paints a fill and a stroke makes art for each
 /// paint and for the clipping region. One of these objects has the link and the SVG id.
 #[test]
@@ -276,7 +299,10 @@ fn expand_counts_symbol_gradient_fills_only_outside_compound_shapes() {
     d.node_mut(NodeId(ids[1])).unwrap().appearance.fill_mut().unwrap().paint = gradient;
     run(&mut s, "select.set", json!({"ids": [ids[1]]}));
     let inside = run(&mut s, "symbol.new", json!({"name": "Box"}))["id"].as_u64().unwrap();
-    run(&mut s, "select.set", json!({"ids": [ids[0], inside]}));
+    // A compound shape takes an instance in a group.
+    run(&mut s, "select.set", json!({"ids": [inside]}));
+    let group = run(&mut s, "object.group", json!({}))["id"].as_u64().unwrap();
+    run(&mut s, "select.set", json!({"ids": [ids[0], group]}));
     run(&mut s, "object.compoundShape.make", json!({"mode": "subtract"}));
     run(&mut s, "select.set", json!({"ids": [inside]}));
     let info = run(&mut s, "object.expand.info", json!({}));
