@@ -1305,9 +1305,7 @@ impl Renderer {
                     r.draw_fx_art(c, fr, a, art);
                     r.fx_placed = None;
                 });
-                if f.opts.anti_alias == crate::AntiAlias::Type {
-                    self.keep_letters_grid(a, f.view, seen.get());
-                }
+                self.keep_letters_grid(a, (f.view, f.opts.anti_alias), seen.get());
                 ctx.set_transform(Affine::IDENTITY);
             }
             _ => self.draw_fx_art(ctx, f, a, art),
@@ -1773,7 +1771,8 @@ impl Renderer {
     }
 
     /// The silhouette of `content` with its type on whole pixels. Uses the recorded grid, the
-    /// expected Rasterize grid, or the supplied view and edge smoothing. `None` leaves [`Content::outline`].
+    /// expected Rasterize grid, or the supplied view and edge smoothing, and the grids kept for the
+    /// members of the content ([`Self::keep_letters_grid`]). `None` leaves [`Content::outline`].
     pub(super) fn letters_outline(
         &mut self,
         doc: &vectorcraft_doc::Document,
@@ -1781,11 +1780,11 @@ impl Renderer {
         drawn: LettersGrid,
     ) -> Option<Arc<(BezPath, FillRule)>> {
         let letters = content.letters?;
-        let (view, anti_alias) = letters.seen.get().or(letters.grid).unwrap_or(drawn);
-        if anti_alias != crate::AntiAlias::Type {
+        let grid = letters.seen.get().or(letters.grid).unwrap_or(drawn);
+        if grid.1 != crate::AntiAlias::Type && self.letters_grids.is_empty() {
             return None;
         }
-        self.clip_with_view(doc, letters.art, Some(view))
+        self.clip_on_grid(doc, letters.art, Some(grid))
     }
 
     /// Paint `content` with raster effects `rfx` (see the module docs): shadows and outer glows

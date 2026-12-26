@@ -8449,6 +8449,69 @@ fn inner_glow_on_a_group_clips_a_member_where_its_own_raster_drew_it() {
     assert!(apart > 0, "a raster puts the letter on another baseline than the frame's pixels do");
 }
 
+/// Inner Glow on a group ends at the baseline of a letter in it as drawn, when a Rasterize effect of
+/// the letter, or of a group around it, draws it on whole pixels of its image, whatever edge smoothing
+/// the frame has. A masked letter draws into a crop away from the page origin. A second frame at the
+/// same view keeps the region that the glow clips to.
+#[test]
+fn inner_glow_on_a_group_clips_a_member_where_its_rasterize_image_drew_it() {
+    let _fonts = fonts_steady();
+    let baseline = 40.61_f64;
+    let frames = [crate::AntiAlias::Type, crate::AntiAlias::Art];
+    let cases = [
+        ("type", false, false, vec![72, 54, 48, 40]),
+        ("masked type", false, true, vec![72, 54, 48, 40]),
+        ("a group of type", true, false, vec![72]),
+    ];
+    for (name, grouped, masked, resolutions) in cases {
+        let mut apart = 0;
+        for (resolution, anti_alias) in resolutions.iter().flat_map(|ppi| frames.map(|anti_alias| (ppi, anti_alias))) {
+            let image = ("rasterize", json!({"useDocumentResolution": false, "resolution": resolution, "antiAlias": "type"}));
+            let glow = ("stylize.innerGlow", json!({"color": "#ff0000", "mode": "normal", "opacity": 100, "blur": 3}));
+            let mut d = type_page(Point::new(10.37, baseline), "H", grouped, &[image]);
+            if masked {
+                let white = Node::path(
+                    d.alloc_id(),
+                    shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 60.0)),
+                    Appearance::basic(Paint::solid(Color::WHITE), Paint::None, 0.0),
+                );
+                let letter = &mut Arc::make_mut(&mut d.layers[0]).children_mut().unwrap()[0];
+                Arc::make_mut(letter).extras_mut().mask = Some(Box::new(vectorcraft_doc::OpacityMask::new(white, true)));
+            }
+            let d = in_group(d, glow);
+            let group = Arc::clone(&d.layers[0].children().unwrap()[0]);
+            let member = group.children().unwrap()[0].id;
+            let case = format!("{name} at {resolution} ppi in a frame with {anti_alias:?}");
+            let draw = |r: &mut Renderer| {
+                let pixels = r.render(&d, 480, 480, Affine::scale(8.0), &page_options(anti_alias)).pixels;
+                let made = r.snapped_clips.used_in(r.stamp).find(|(node, ..)| node.upgrade().is_some_and(|n| n.id == group.id));
+                let grid = r.letters_grids.used_in(r.stamp).find(|(node, _)| node.upgrade().is_some_and(|n| n.id == member));
+                if masked {
+                    assert!(
+                        made.zip(grid).is_some_and(|((.., members), (_, grid))| members.values().any(|found| found == grid)),
+                        "{case}: the group uses the grid from the masked member"
+                    );
+                }
+                (pixels, made.and_then(|(_, region, ..)| region.clone()), grid.map(|(_, grid)| *grid))
+            };
+            let ((first, made, grid), (second, kept, _)) = with_fonts_unchanged(|| {
+                let mut r = Renderer::new();
+                (draw(&mut r), draw(&mut r))
+            });
+            let (view, _) = grid.unwrap_or_else(|| panic!("{case}: the pixels that drew the letter are known"));
+            let drawn = 8.0 * (view.inverse() * Point::new(0.0, (view * Point::new(0.0, baseline)).y.round())).y;
+            // The rows above the square in the lower corner of the page.
+            let red = |row: &[u8; 1920]| row.as_chunks::<4>().0.iter().any(|p| p[0] > p[1].saturating_add(8));
+            let end = first.as_chunks::<1920>().0[..440].iter().rposition(red).unwrap() + 1;
+            assert!((end as f64 - drawn).abs() < 1.3, "{case}: the glow ends at {end}, the letter at {drawn}");
+            assert!(first == second, "{case}: the second frame draws the same glow");
+            assert!(Arc::ptr_eq(&made.unwrap(), &kept.unwrap()), "{case}: the second frame keeps the region");
+            apart += usize::from((drawn - 8.0 * baseline).abs() > 2.6);
+        }
+        assert!(apart > 0, "{name}: an image puts the letter on another baseline than the type has");
+    }
+}
+
 /// Exact-pan frames and screen frames share a filtered source raster on whole-pixel-aligned grids,
 /// in either draw order and after whole-pixel pans.
 #[test]

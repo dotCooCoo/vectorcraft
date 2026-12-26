@@ -211,9 +211,9 @@ pub struct Renderer {
     /// view's coefficients (see [`Self::drawn_clip_of`]).
     snapped_clips: FrameCache<frame::ArtInView, SnappedClipEntry>,
     /// The view and edge smoothing that the last raster of an object with raster effects drew its
-    /// type with, where they differ from those that the object is drawn with (see
-    /// [`Self::keep_letters_grid`]). The object is held weakly so its address cannot be reused.
-    letters_grids: FrameCache<frame::ArtInView, (std::sync::Weak<Node>, (Affine, AntiAlias))>,
+    /// type with, where they differ from those that the object is drawn with or a Rasterize effect of
+    /// the object made it (see [`Self::keep_letters_grid`]). The object is held weakly so its address cannot be reused.
+    letters_grids: FrameCache<frame::ArtInTypeGrid, (std::sync::Weak<Node>, (Affine, AntiAlias))>,
     /// Worker threads for the multithreaded rasterizer (0 = single-threaded).
     pub threads: u16,
     geom: PtrMap<usize, GeomEntry>,

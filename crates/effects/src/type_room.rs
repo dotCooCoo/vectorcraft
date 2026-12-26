@@ -29,7 +29,7 @@ pub fn draws_type_live(n: &Node) -> bool {
 }
 
 /// Do effects that reshape the type in `n`, or perspective, draw it as outlines?
-fn outlines_type(n: &Node) -> bool {
+pub fn outlines_type(n: &Node) -> bool {
     crate::has_geometry(&n.appearance.effects)
         || crate::has_item_geometry(n)
         || crate::has_pathfinder(n)
