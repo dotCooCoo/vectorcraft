@@ -98,12 +98,10 @@ fn more_options(app: &mut VectorcraftApp, ui: &mut Ui) {
     if clicked(&more.response) {
         open = !open;
     }
-    let prefs = &app.session.prefs;
-    let rows = [(tl!("Scale Corners"), "scaleCorners", prefs.scale_corners), (tl!("Scale Strokes & Effects"), "scaleStrokes", prefs.scale_strokes)];
     Popover::new(tl!("More Options"), Bind::bound(&mut open)).opened_by(&more.response).show(ui, |ui, _| {
-        for (label, key, on) in rows {
-            if let Some(on) = Checkbox::new(Bind::given(on)).label(label).show(ui).events.committed().copied() {
-                transform::set_pref(app, key, on);
+        for check in &transform::OPTION_CHECKS {
+            if let Some(on) = Checkbox::new(Bind::given(check.is_on(app))).label(check.text()).show(ui).events.committed().copied() {
+                transform::set_pref(app, check.key, on);
             }
         }
     });
