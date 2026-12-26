@@ -8,7 +8,7 @@ use crate::paint;
 use crate::text_geom::RunItems;
 use crate::{MAX_RASTER_SIDE, TypeAntiAlias, TypeEdgeEntry};
 use vectorcraft_doc::overprint::{DiscardWhite, is_white};
-use vectorcraft_doc::symbol_overrides::inline_art_in_images;
+use vectorcraft_doc::symbol_overrides::shared_art_in_images;
 
 impl Renderer {
     /// The type path of type `n` with its own fills and strokes ([`Node::type_path_shape`]), which
@@ -38,7 +38,7 @@ impl Renderer {
     /// Draw the inline graphics of type `t` (laid out in `g`): each symbol's art through the
     /// normal node path, placed by the layout (inside the text's own transparency group, so its
     /// opacity and blend mode apply). The images that the art places count those around the type `n`
-    /// ([`inline_art_in_images`]). A missing symbol draws nothing.
+    /// ([`shared_art_in_images`]). A missing symbol draws nothing.
     fn draw_inlines(&mut self, ctx: &mut RenderContext, f: &Frame, n: &Node, t: &TextObject, g: &TextGeom) {
         if g.inlines.is_empty() && !t.runs.iter().any(|r| r.inline.is_some()) {
             return;
@@ -56,7 +56,7 @@ impl Renderer {
             let Some(art) = t.runs.get(ig.run).and_then(|r| r.inline.as_ref()) else { continue };
             let Some(sym) = f.symbols.symbol(&art.symbol) else { continue };
             let placement = f.doc.inline_placement(&art.symbol, t.xf * ig.xf);
-            let (node, kept) = match inline_art_in_images(&sym.art, n) {
+            let (node, kept) = match shared_art_in_images(&sym.art, n) {
                 // The key of kept art does not tell the images around the type apart.
                 Some(counted) => (place(&counted, placement.xf, Some(placement.stroke_scale), None), false),
                 None => self.placed_art(&sym.art, placement.xf, Some(placement.stroke_scale), None),

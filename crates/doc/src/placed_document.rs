@@ -171,7 +171,7 @@ impl PlacedDocument {
             return None;
         }
         let around = n.extras().placed_around.as_deref().copied();
-        if let Some(mut g) = place.and_then(|place| place(&FileArt { placed: self, read: &read, xf, around, scoped_brushes })) {
+        if let Some(mut g) = place.and_then(|place| place(&FileArt { placed: self, shown_by: n, read: &read, xf, around, scoped_brushes })) {
             g.id = n.id;
             return Some(g);
         }
@@ -227,10 +227,12 @@ impl PlacedDocument {
     /// `prefix`. Its unlinked opacity masks move with it, and the strokes in the art of its symbols
     /// scale with it: the canvas draws the file's art, symbols and masks together, under the placement.
     /// Under a placement that scales, its symbols are shown without their 9-slice guides
-    /// ([`FileArt::show_unsliced`]).
+    /// ([`FileArt::show_unsliced`]). Its objects count the images around `n`
+    /// ([`crate::symbol_overrides::count_images_around`]).
     fn art_node(&self, n: &Node, e: &ReadDocument, m: Affine, prefix: &str, brush_owner: Option<&str>) -> Node {
         let mut g = e.expanded_art().clone();
         rename_resources(&mut g, prefix, brush_owner);
+        crate::symbol_overrides::count_images_around(&mut g, n);
         show_unsliced(&mut g, &e.doc, m, prefix);
         crate::pattern::place_art(&mut g, m, crate::Scaling { strokes: true, symbol_art_strokes: true, ..Default::default() });
         each_mut(&mut g, &mut |c| crate::pattern::transform_pattern_paints(c, m));
@@ -250,6 +252,8 @@ impl PlacedDocument {
 /// The art of a placed document as its file holds it, for a [`FileArtHook`].
 pub struct FileArt<'a> {
     pub placed: &'a PlacedDocument,
+    /// The object that shows [`Self::placed`].
+    shown_by: &'a Node,
     pub read: &'a Arc<ReadDocument>,
     /// The transform from the file's coordinates to those of the placed document.
     pub xf: Affine,
@@ -265,10 +269,12 @@ pub type FileArtHook<'a> = &'a dyn Fn(&FileArt<'_>) -> Option<Node>;
 
 impl FileArt<'_> {
     /// The art in the file's coordinates, its resources named as [`Document::with_placed_art`]
-    /// adds them.
+    /// adds them. Its objects count the images around the object that shows it
+    /// ([`crate::symbol_overrides::count_images_around`]).
     pub fn art(&self) -> Node {
         let mut art = self.read.expanded_art().clone();
         rename_resources(&mut art, &prefix(&self.placed.key), self.scoped_brushes.then_some(self.placed.key.as_str()));
+        crate::symbol_overrides::count_images_around(&mut art, self.shown_by);
         art
     }
 
@@ -820,31 +826,35 @@ pub struct ReadDocument {
     /// `art` with the swatch links it takes in the document that shows it, where they differ
     /// ([`PlacedSwatchLinks`]). `art` is drawn with the swatches of `doc`.
     linked: Option<Arc<Node>>,
-    named: NamedResources,
+    caches: ReadCaches,
 }
 
-/// The resources of a read file under the names its placed art asks for ([`RESOURCE_PREFIX`]), made
-/// the first time they are needed ([`ReadDocument::named_resources`]). They are made from the read's
-/// other fields: two reads are equal whether or not they are made, and a clone makes its own. The
-/// second are made while [`BrushOwners`] is alive: the brushed strokes in them name the file.
+/// Values derived from a read on demand. Equality ignores them, and each clone starts with empty caches.
 #[derive(Default)]
-struct NamedResources([OnceLock<Arc<Document>>; 2]);
+struct ReadCaches {
+    /// Resources under [`RESOURCE_PREFIX`]. The second entry gives brushed strokes their file owner.
+    named: [OnceLock<Arc<Document>>; 2],
+    image_places: OnceLock<bool>,
+}
 
-impl Clone for NamedResources {
+impl Clone for ReadCaches {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-impl PartialEq for NamedResources {
+impl PartialEq for ReadCaches {
     fn eq(&self, _: &Self) -> bool {
         true
     }
 }
 
-impl std::fmt::Debug for NamedResources {
+impl std::fmt::Debug for ReadCaches {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("NamedResources").field(&self.0.each_ref().map(|made| made.get().is_some())).finish()
+        f.debug_struct("ReadCaches")
+            .field("named", &self.named.each_ref().map(|made| made.get().is_some()))
+            .field("image_places", &self.image_places)
+            .finish()
     }
 }
 
@@ -861,7 +871,12 @@ impl ReadDocument {
             add_resources(&mut d, &self.doc, key, &prefix(key));
             Arc::new(d)
         };
-        if key == self.key { self.named.0[usize::from(names_brush_owners())].get_or_init(make).clone() } else { make() }
+        if key == self.key { self.caches.named[usize::from(names_brush_owners())].get_or_init(make).clone() } else { make() }
+    }
+
+    /// Whether the art, or that of a symbol it shows, holds objects that can place images of their own.
+    pub fn holds_image_places(&self) -> bool {
+        *self.caches.image_places.get_or_init(|| crate::symbol_overrides::shows_image_places(&self.doc, &self.art))
     }
 
     /// Whether this is the saved preview, one image, and not the file.
@@ -925,7 +940,7 @@ impl Document {
             art: Arc::new(art),
             doc: Arc::new(doc),
             linked: None,
-            named: Default::default(),
+            caches: Default::default(),
         };
         Arc::make_mut(&mut self.prepared_placed).insert(p.key.clone(), Arc::new(read));
     }
@@ -1296,7 +1311,7 @@ pub fn read(p: &PlacedDocument, bytes: &Arc<Vec<u8>>) -> Option<Arc<ReadDocument
         art: Arc::new(art),
         doc: Arc::new(doc),
         linked: None,
-        named: Default::default(),
+        caches: Default::default(),
     });
     let mut cache = cache();
     crate::cancel::check().ok()?;
@@ -1339,7 +1354,7 @@ fn read_preview(key: &str, frame: Rect, bytes: &Arc<Vec<u8>>) -> Option<Arc<Read
         art: Arc::new(art),
         doc: Arc::new(doc),
         linked: None,
-        named: Default::default(),
+        caches: Default::default(),
     });
     let mut cache = cache();
     crate::cancel::check().ok()?;
@@ -1449,7 +1464,7 @@ pub fn prime(p: &PlacedDocument, bytes: Arc<Vec<u8>>, (doc, art, frame): (Docume
         art: Arc::new(art),
         doc: Arc::new(doc),
         linked: None,
-        named: Default::default(),
+        caches: Default::default(),
     }));
 }
 
@@ -3179,7 +3194,7 @@ mod tests {
             art: art.clone(),
             doc: Arc::new(source),
             linked: None,
-            named: Default::default(),
+            caches: Default::default(),
         });
         let mut doc = Document::new(100.0, 100.0);
         Arc::make_mut(&mut doc.placed_reads.files).insert(placement.key.clone(), Some(read));
@@ -3231,6 +3246,71 @@ mod tests {
         }
     }
 
+    /// The objects in a file that can place images count the images around the placed document that shows
+    /// it, in art placed as the file has it and in art that a hook gives. Other objects have no count.
+    #[test]
+    fn placed_art_counts_the_images_around_the_placed_document() {
+        let placement = placed("images-around");
+        let square = |id| Node::path(NodeId(id), craft_geom::shapes::rectangle(Rect::new(5.0, 5.0, 15.0, 15.0)), crate::Appearance::default_art());
+        let mut image = square(2);
+        image.appearance.effects = vec![crate::Effect { id: "rasterize".into(), params: serde_json::json!({}), visible: true }];
+        let inner = Node::new(NodeId(3), NodeKind::PlacedDocument(Box::new(placed("images-around-inner"))));
+        let art = Node::group(NodeId(0), [square(1), image, inner].map(Arc::new).to_vec());
+        let mut doc = Document::new(100.0, 100.0);
+        doc.keep_placed_read(&placement, Arc::new(vec![]), (Document::new(40.0, 20.0), art, Rect::new(0.0, 0.0, 40.0, 20.0)));
+        let _reads = doc.use_prepared_placed_reads();
+
+        let hook = |file: &FileArt<'_>| Some(file.art());
+        for (around, counted) in [(None, None), (Some((6, 3)), Some((6, 3, 3)))] {
+            let mut n = Node::new(NodeId(9), NodeKind::PlacedDocument(Box::new(placement.clone())));
+            n.extras_mut().image_marks = around.map(|(draws, images)| Box::new(crate::ImageMarks { draws, images, ..Default::default() }));
+            for (what, place) in [("placed", None), ("from a hook", Some(&hook as FileArtHook<'_>))] {
+                let shown = placement.art_in_budget(&n, Some(&doc), None, place).expect("the file's art");
+                let marks = |i: usize| shown.children().unwrap()[i].extras().image_marks.as_ref().map(|m| (m.draws, m.images, m.symbol_images));
+                assert_eq!([0, 1, 2].map(marks), [None, counted, counted], "{what}, {around:?} around");
+            }
+        }
+    }
+
+    /// A file can place images when its art or the art of a symbol it shows has a Rasterize effect, or when
+    /// it places another file. Symbols of plain art, and symbols that the art does not show, do not count.
+    #[test]
+    fn a_read_file_places_images_only_through_art_that_rasterizes() {
+        let square = |rasterized: bool| {
+            let mut n = Node::path(NodeId(1), craft_geom::shapes::rectangle(Rect::new(0.0, 0.0, 5.0, 5.0)), crate::Appearance::default_art());
+            if rasterized {
+                n.appearance.effects = vec![crate::Effect { id: "rasterize".into(), params: serde_json::json!({}), visible: true }];
+            }
+            n
+        };
+        let instance = |symbol: &str| Node::new(NodeId(2), NodeKind::SymbolInstance { symbol: symbol.into(), xf: Affine::IDENTITY });
+        let inner = Node::new(NodeId(3), NodeKind::PlacedDocument(Box::new(placed("image-places-inner"))));
+        let cases = [
+            ("plain art", square(false), false),
+            ("rasterized art", square(true), true),
+            ("a symbol of plain art", instance("plain"), false),
+            ("a symbol in a symbol of rasterized art", instance("nested"), true),
+            ("a placed file", inner, true),
+        ];
+        for (what, art, places) in cases {
+            let mut file = Document::new(40.0, 20.0);
+            for (name, art) in [("plain", square(false)), ("image", square(true)), ("nested", instance("image"))] {
+                file.symbols.push(crate::Symbol { dynamic: false, name: name.into(), art: Arc::new(art) });
+            }
+            let read = ReadDocument {
+                key: "image-places".into(),
+                preview: false,
+                bytes: Arc::new(vec![]),
+                frame: Rect::new(0.0, 0.0, 40.0, 20.0),
+                art: Arc::new(Node::group(NodeId(0), vec![Arc::new(art)])),
+                doc: Arc::new(file),
+                linked: None,
+                caches: Default::default(),
+            };
+            assert_eq!(read.holds_image_places(), places, "{what}");
+        }
+    }
+
     /// Every opacity mask in the file's art, linked or not and at any depth, takes the placement once,
     /// its strokes and pattern tiles included.
     #[test]
@@ -3258,7 +3338,7 @@ mod tests {
                 art: Arc::new(Node::group(NodeId(0), vec![Arc::new(art)])),
                 doc: Arc::new(source),
                 linked: None,
-                named: Default::default(),
+                caches: Default::default(),
             });
             let mut doc = Document::new(100.0, 100.0);
             Arc::make_mut(&mut doc.placed_reads.files).insert(placement.key.clone(), Some(read));
@@ -3446,7 +3526,7 @@ mod tests {
             art: Arc::new(Node::group(NodeId(0), vec![])),
             doc: Arc::new(file),
             linked: None,
-            named: Default::default(),
+            caches: Default::default(),
         };
         let mut d = Document::new(200.0, 200.0);
         for (key, bytes) in [("kept", "kept"), ("clash", "other"), ("clash 2", "clash"), ("unused", "other"), ("photo", "photo")] {

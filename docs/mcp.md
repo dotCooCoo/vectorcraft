@@ -19940,8 +19940,8 @@ eight placed images are nested in the last one. When the images would pass 4,004
 Transform effects copy the art instead of an image, and the Rasterize after them makes its image of the copied art.
 As many of the later images as the limits allow stay nested. The images that objects in the art of a symbol instance
 place, the painted frame or path of type included, count toward the same limits on draws and nesting as the images of
-the instance, and those in an inline graphic count with the images around its type. There too, as many of the later
-images as fit are placed. When the copied art can't be painted as one path, as with both a fill and a stroke, Rasterize makes one image of all the copies. The number of anchors in its art
+the instance, those in an inline graphic count with the images around its type, and those in the file of a placed
+document count with the images around the placed document. There too, as many of the later images as fit are placed. When the copied art can't be painted as one path, as with both a fill and a stroke, Rasterize makes one image of all the copies. The number of anchors in its art
 does not limit how often an image is placed, but the copies stop before one would reach past 1,000,000,000 pt from
 the origin. Copies of the art stop there too, and at 2,000,000 anchors in all; the rest are left out. After a
 Rasterize with a transparent background, Feather, Inner Glow and `clippingMask` follow the outline of the art in the

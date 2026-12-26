@@ -1605,6 +1605,47 @@ fn images_of_a_type_frame_share_the_outer_image_limit() {
     }
 }
 
+/// The canvas keeps type whose own effects place an image of it as type in the art of an instance with a
+/// raster effect. It outlines the type when the instance reshapes or recolors the art, or passes an effect
+/// on to it, when a group in the art recolors it, when the type has a visible effect on a fill or
+/// stroke that paints, and when the type is a clipping path.
+#[test]
+fn the_canvas_keeps_type_with_an_image_of_its_own_in_an_instances_art() {
+    if !fonts() {
+        eprintln!("skipped: built without the default font");
+        return;
+    }
+    let recolor = || fx("adjust.brightnessContrast", json!({"brightness": 50}));
+    let effects = || vec![fx(crate::RASTERIZE, json!({})), transform(json!({"rotate": 30}))];
+    let member = |effects: Vec<Effect>| Arc::new(type_node(2, effects));
+    let art = Node::group(NodeId(1), vec![member(effects())]);
+    let fill_shadow = Node::group(NodeId(1), vec![Arc::new(with_row(type_node(2, effects()), false, vec![shadow(1.0, 1.0, 0.0)]))]);
+    let plain = Node::group(NodeId(1), vec![member(vec![shadow(1.0, 1.0, 0.0)])]);
+    let mut recolored = Node::group(NodeId(3), vec![Arc::new(art.clone())]);
+    Arc::make_mut(&mut recolored.children_mut().unwrap()[0]).appearance.effects = vec![recolor()];
+    let mut clipped = Node::group(NodeId(1), vec![member(effects()), member(effects())]);
+    let NodeKind::Group { clip, .. } = &mut clipped.kind else { panic!("a group") };
+    *clip = true;
+
+    let around = |effects: Vec<Effect>| instance(9, effects).0;
+    let shaded = || around(vec![shadow(1.0, 1.0, 0.0)]);
+    let cases = [
+        ("a shadow", shaded(), &art, 1),
+        ("a shadow around a clip group", shaded(), &clipped, 1),
+        ("a shadow around type without an image", shaded(), &plain, 0),
+        ("a shadow on the type's own fill", shaded(), &fill_shadow, 0),
+        ("a shadow around a recolored group", shaded(), &recolored, 0),
+        ("a color adjustment", around(vec![recolor()]), &art, 0),
+        ("a Transform effect", around(vec![transform(json!({"rotate": 30}))]), &art, 0),
+        ("an effect of the fill", with_row(shaded(), false, vec![shadow(1.0, 1.0, 0.0)]), &art, 0),
+    ];
+    for (what, n, art, kept) in cases {
+        let mut live = 0;
+        crate::canvas_art(None, &n, Some(art)).unwrap().walk(&mut |c| live += usize::from(matches!(c.kind, NodeKind::Text(_))));
+        assert_eq!(live, kept, "{what}");
+    }
+}
+
 /// Images from a nested instance's fill effects share the draw limit with the outer instance's images.
 #[test]
 fn images_from_a_nested_instances_fill_effects_share_the_outer_image_limit() {

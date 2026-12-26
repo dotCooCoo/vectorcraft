@@ -5,7 +5,7 @@
 //! applied wherever an instance is drawn or exported ([`dynamic_art`]), and an instance's fill
 //! stains the art after them ([`instance_art`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use craft_geom::{Affine, FillRule};
@@ -14,7 +14,9 @@ use vectorcraft_color::{BlendMode, Color, Paint};
 
 use crate::appearance::RASTERIZE;
 use crate::pattern::MaskScope;
-use crate::{Appearance, AppearanceItem, Effect, ImageMarks, Node, NodeKind};
+use crate::swatches::walk_with_masks;
+use crate::symbol_nine_slice::shown_symbols;
+use crate::{Appearance, AppearanceItem, Document, Effect, ImageMarks, Node, NodeKind};
 
 /// Deepest object an override may name: groups nested this deep in the symbol's art.
 pub const MAX_PATH_DEPTH: usize = 64;
@@ -432,17 +434,19 @@ fn images_around(n: &Node) -> Option<&ImageMarks> {
 }
 
 /// Count the images around `shown_by` for the objects of `art` that can place images of their own.
-/// `art` is a copy of the symbol art that `shown_by` shows: an instance, or type with an inline graphic
-/// of the symbol. Without such images, or such objects, `art` stays as it is.
+/// `art` is a copy of the art that `shown_by` shows: that of a symbol for an instance or for type with an
+/// inline graphic, or that of the file for a placed document. Without such images, or such objects, `art`
+/// stays as it is.
 pub fn count_images_around(art: &mut Node, shown_by: &Node) {
     if let Some(around) = images_around(shown_by).filter(|_| holds_image_places(art)) {
         count_images_in(art, around);
     }
 }
 
-/// A copy of `art`, the art of an inline graphic of type `n`, whose objects count the images around `n`
-/// ([`count_images_around`]). `None` when there is nothing to count: the type can then share the art.
-pub fn inline_art_in_images(art: &Node, n: &Node) -> Option<Node> {
+/// A copy of `art`, the art of an inline graphic of type `n` or of the file that placed document `n` shows,
+/// whose objects count the images around `n` ([`count_images_around`]). `None` when there is nothing to
+/// count: `n` can then share the art.
+pub fn shared_art_in_images(art: &Node, n: &Node) -> Option<Node> {
     let around = images_around(n).filter(|_| holds_image_places(art))?;
     let mut counted = art.clone();
     count_images_in(&mut counted, around);
@@ -475,31 +479,61 @@ fn has_rasterize(effects: &[Effect]) -> bool {
     effects.iter().any(|e| e.visible && e.id == RASTERIZE)
 }
 
-/// Can `n` place images through its instance art, the art of its inline graphics, or a visible Rasterize
+/// Can `n` place images through its instance art, the art of its inline graphics or placed file, or a visible Rasterize
 /// effect on the object, on any fill or stroke, or on the painted frame or path of type
 /// ([`Node::type_path_shape`])?
 fn places_images(n: &Node) -> bool {
-    let rasterizes = |a: &Appearance| has_rasterize(&a.effects) || a.items.iter().any(|item| has_rasterize(item.effects()));
-    rasterizes(&n.appearance)
+    places_own_images(n)
         || match &n.kind {
-            NodeKind::SymbolInstance { .. } => true,
-            // Type in perspective draws no frame.
-            NodeKind::Text(t) => {
-                t.runs.iter().any(|r| r.inline.is_some()) || (n.extras().perspective.is_none() && t.type_path_appearance().is_some_and(rasterizes))
-            }
+            NodeKind::SymbolInstance { .. } | NodeKind::PlacedDocument(_) => true,
+            NodeKind::Text(t) => t.runs.iter().any(|r| r.inline.is_some()),
             _ => false,
         }
 }
 
+/// [`places_images`] without the symbol art and the placed file that `n` shows.
+fn places_own_images(n: &Node) -> bool {
+    let rasterizes = |a: &Appearance| has_rasterize(&a.effects) || a.items.iter().any(|item| has_rasterize(item.effects()));
+    // Type in perspective draws no frame.
+    let frame = || match &n.kind {
+        NodeKind::Text(t) if n.extras().perspective.is_none() => t.type_path_appearance(),
+        _ => None,
+    };
+    rasterizes(&n.appearance) || frame().is_some_and(rasterizes)
+}
+
 /// Does `n` hold an object that can place images of its own, in it or in the opacity masks in it: one
-/// with a visible Rasterize effect, a symbol instance, or type with an inline graphic?
+/// with a visible Rasterize effect, a symbol instance, a placed document, or type with an inline graphic?
 pub fn holds_image_places(n: &Node) -> bool {
     places_images(n)
         || n.extras().mask.as_ref().is_some_and(|m| holds_image_places(&m.art))
         || n.children().is_some_and(|ch| ch.iter().any(|c| holds_image_places(c)))
 }
 
-/// Count the images around a symbol instance for an object in its art.
+/// [`holds_image_places`] of `art`, whose symbols are those of `doc`: an instance or an inline graphic
+/// counts only when its symbol's art holds such an object. A placed document always counts, as its file
+/// can be unread.
+pub(crate) fn shows_image_places(doc: &Document, art: &Node) -> bool {
+    let symbols = doc.symbol_boxes();
+    let mut seen = HashSet::new();
+    let mut left = vec![art];
+    while let Some(art) = left.pop() {
+        let mut found = false;
+        walk_with_masks(art, &mut |n| found |= places_own_images(n) || matches!(n.kind, NodeKind::PlacedDocument(_)));
+        if found {
+            return true;
+        }
+        shown_symbols(art, &mut |name| {
+            if seen.insert(name) {
+                left.extend(symbols.symbol(name).map(|s| &*s.art));
+            }
+        });
+    }
+    false
+}
+
+/// Count the images around a symbol instance, a placed document or type with an inline graphic for an
+/// object in the art that it shows.
 pub fn add_instance_image_marks(n: &mut Node, around: &ImageMarks) {
     let mut extras = n.extras_mut();
     let marks = extras.image_marks.get_or_insert_default();
@@ -919,13 +953,13 @@ mod tests {
         assert_eq!(marks(&shown), Some((5, 2, 2)));
 
         let art = Node::group(NodeId(1), vec![square(3), Arc::new(image)]);
-        assert!(inline_art_in_images(&art, &graphic).is_none(), "no image is around the type");
-        assert!(inline_art_in_images(&square(3), &shown).is_none(), "a path without effects places no image");
+        assert!(shared_art_in_images(&art, &graphic).is_none(), "no image is around the type");
+        assert!(shared_art_in_images(&square(3), &shown).is_none(), "a path without effects places no image");
         let mut offset = (*square(5)).clone();
         offset.appearance.effects.push(Effect { id: "path.offsetPath".into(), params: serde_json::json!({"offset": 3}), visible: true });
         let offset_art = Node::group(NodeId(6), vec![Arc::new(offset)]);
-        assert!(inline_art_in_images(&offset_art, &shown).is_none(), "art with only Offset Path shares the symbol's art");
-        let counted = inline_art_in_images(&art, &shown).expect("the graphic places an image in the images around the type");
+        assert!(shared_art_in_images(&offset_art, &shown).is_none(), "art with only Offset Path shares the symbol's art");
+        let counted = shared_art_in_images(&art, &shown).expect("the graphic places an image in the images around the type");
         let [plain, image] = &counted.children().unwrap()[..] else { panic!("two members") };
         assert_eq!([&counted, &**plain, &**image].map(marks), [None, None, Some((5, 2, 2))]);
     }

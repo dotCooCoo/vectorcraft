@@ -511,7 +511,11 @@ pub fn has_instance_row_raster(n: &Node) -> bool {
 /// The visible geometry and raster effects in `fx`, in order: those a symbol instance's active fill
 /// or stroke passes on to its art.
 fn row_effects_of(fx: &[Effect]) -> Vec<Effect> {
-    fx.iter().filter(|e| e.visible && (is_geometry(&e.id) || crate::is_raster(&e.id))).cloned().collect()
+    fx.iter().filter(|e| is_visible_row_effect(e)).cloned().collect()
+}
+
+fn is_visible_row_effect(e: &Effect) -> bool {
+    e.visible && (is_geometry(&e.id) || crate::is_raster(&e.id))
 }
 
 /// Effects an instance passes on to its artwork's fills and strokes, including outlined type,
@@ -2518,7 +2522,38 @@ fn set_outline_id(art: &mut Node, id: NodeId) {
 /// through the guides could hold more than [`vectorcraft_doc::MAX_SYMBOL_NODES`] objects. A Repeat counts the Repeats in the art of
 /// `doc`'s symbols that its instances show toward its instance budget.
 pub fn outline_art(doc: Option<&Document>, n: &Node, symbol_art: Option<&Node>) -> Option<Node> {
-    outline_art_with(doc, doc, n, symbol_art, &outline_text, (&SymbolNodes::default(), &[], None), false)
+    outline_art_with(doc, doc, n, symbol_art, &outline_text, (&SymbolNodes::default(), &[], None), ArtUse::Plain)
+}
+
+/// [`outline_art`] for the canvas, which draws the art's members with their own effects. In the art of a
+/// symbol instance that neither reshapes nor recolors it, type whose own effects place an image of it
+/// ([`places_own_image`]) stays live when its painted fills and strokes have no visible geometry or
+/// raster effects. Its Transform effects then move that image, as in a group. Clipping paths are outlined.
+pub fn canvas_art(doc: Option<&Document>, n: &Node, symbol_art: Option<&Node>) -> Option<Node> {
+    let to = if keeps_canvas_type(n) { ArtUse::Canvas } else { ArtUse::Plain };
+    outline_art_with(doc, doc, n, symbol_art, &outline_text, (&SymbolNodes::default(), &[], None), to)
+}
+
+/// Does the canvas art of `n` keep type whose own effects place an image of it?
+fn keeps_canvas_type(n: &Node) -> bool {
+    let passes = |fx: &[Effect]| fx.iter().any(is_visible_row_effect);
+    matches!(n.kind, NodeKind::SymbolInstance { .. })
+        && geometry_effects(n).is_empty()
+        && !crate::has_adjustment(n)
+        && n.projection().is_none()
+        && !active_fill(n).is_some_and(|f| passes(&f.effects))
+        && !active_stroke(n).is_some_and(|s| passes(&s.effects))
+}
+
+/// What the art that [`outline_art_with`] makes is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArtUse {
+    /// Art to reshape or write, all of its type outlined.
+    Plain,
+    /// The one piece that the copies of a path's Transform effect are made from.
+    Copies,
+    /// Art whose members are drawn with their own effects ([`canvas_art`]).
+    Canvas,
 }
 
 /// [`outline_art`], returning `None` if a limit left inline artwork out ([`placed_inline`]).
@@ -2573,9 +2608,8 @@ pub(crate) fn group_intertwines(doc: Option<&Document>, art: &mut Node) {
 
 /// [`outline_art`] with live objects evaluated through `outline` inside the art of the symbols
 /// named in `shown` ([`resolved`]), or given as `symbol_art` when `n` is a live object that is
-/// evaluated already; with
-/// `apart`, also a path or compound path whose Transform effect makes copies
-/// ([`has_transform_copies`]), as the one piece the copies are made from. `symbols` is the document
+/// evaluated already; for [`ArtUse::Copies`], also a path or compound path whose Transform effect makes
+/// copies ([`has_transform_copies`]), as the one piece the copies are made from. `symbols` is the document
 /// the symbols of the art come from; `paint_doc` is the one the swatches and patterns of painted
 /// pieces are looked up in. `reserve` is that of [`resolved`]; `None` once it refuses.
 fn outline_art_with(
@@ -2585,7 +2619,7 @@ fn outline_art_with(
     symbol_art: Option<&Node>,
     outline: OutlineHook,
     (nodes, shown, reserve): (&SymbolNodes, &[String], Option<ReserveArtwork<'_>>),
-    apart: bool,
+    to: ArtUse,
 ) -> Option<Node> {
     // Held until the type in the art is outlined, which places the inline graphics of that type.
     let inlines = match &n.kind {
@@ -2639,7 +2673,7 @@ fn outline_art_with(
             Node::group(n.id, vec![Arc::new(a)])
         }
         // The object as the one piece the copies of its Transform effect are made from.
-        _ if has_transform_art(n) || (apart && has_transform_copies(n)) => one_piece(n),
+        _ if has_transform_art(n) || (to == ArtUse::Copies && has_transform_copies(n)) => one_piece(n),
         _ if vectorcraft_doc::live::is_live(n) => match symbol_art {
             Some(evaluated) => evaluated.clone(),
             None => resolved(symbols, paint_doc, n, outline, nodes, shown, reserve),
@@ -2649,7 +2683,7 @@ fn outline_art_with(
     if reserve.is_some_and(|charge| !charge(0)) {
         return None;
     }
-    outline_nested_text(paint_doc, &mut art, false);
+    outline_type_in(paint_doc, &mut art, false, to == ArtUse::Canvas);
     // The boundary's effects are the ones that evaluating the art applies.
     drop(boundary);
     if matches!(&n.kind, NodeKind::Repeat(r) if r.distorted())
@@ -2925,7 +2959,7 @@ fn art_with_own_effects(
     let mut art = if !solid && needs_outline(n) && !geometry_effects(n).is_empty() {
         as_art_opts(symbols, paint_doc, n, evaluated, outline, within, (false, None))?
     } else if solid || matches!(&n.kind, NodeKind::Repeat(r) if r.distorted()) {
-        dressed(outline_art_with(symbols, paint_doc, n, evaluated, outline, within, false)?, n)
+        dressed(outline_art_with(symbols, paint_doc, n, evaluated, outline, within, ArtUse::Plain)?, n)
     } else {
         let (nodes, shown, reserve) = within;
         dressed(evaluated.cloned().unwrap_or_else(|| resolved(symbols, paint_doc, n, outline, nodes, shown, reserve)), n)
@@ -3690,6 +3724,13 @@ pub(crate) fn clip_bounds(doc: Option<&Document>, n: &Node) -> Option<Rect> {
 /// strokes become art of their own ([`paint_type_clip`]). The swatches and patterns that
 /// live-effect plug-ins painting their pieces name are looked up in `doc`.
 pub(crate) fn outline_nested_text(doc: Option<&Document>, n: &mut Node, clipping: bool) {
+    outline_type_in(doc, n, clipping, false);
+}
+
+/// [`outline_nested_text`]. With `keep_images`, type whose own effects place an image of it
+/// ([`places_own_image`]) stays live outside clipping paths and groups with color adjustments, provided
+/// its painted fills and strokes have no visible geometry or raster effects.
+fn outline_type_in(doc: Option<&Document>, n: &mut Node, clipping: bool, keep_images: bool) {
     if !clipping {
         paint_type_clip(doc, n);
     }
@@ -3699,6 +3740,13 @@ pub(crate) fn outline_nested_text(doc: Option<&Document>, n: &mut Node, clipping
         let clipping = clipping || (clips && i == 0);
         let art = match &c.kind {
             NodeKind::Text(_) if clipping => clipping_text_outline(c),
+            NodeKind::Text(_)
+                if keep_images
+                    && !c.appearance.items.iter().any(|i| crate::paints(i) && i.effects().iter().any(is_visible_row_effect))
+                    && places_own_image(c) =>
+            {
+                continue;
+            }
             NodeKind::Text(_) => as_art(doc, c, None),
             _ => None,
         };
@@ -3707,7 +3755,8 @@ pub(crate) fn outline_nested_text(doc: Option<&Document>, n: &mut Node, clipping
             *c = Arc::new(o);
         } else if c.children().is_some() {
             let _later = later_effects_of(c);
-            outline_nested_text(doc, Arc::make_mut(c), clipping);
+            let keep_images = keep_images && !crate::has_adjustment(c);
+            outline_type_in(doc, Arc::make_mut(c), clipping, keep_images);
         }
         // The art of an object in an Intertwine group is raised where the object is.
         if raised.is_some() || !tiers.is_empty() {
@@ -3959,6 +4008,16 @@ pub fn instance_as_art(doc: Option<&Document>, n: &Node, symbol_art: Option<&Nod
     as_art(doc, n, symbol_art)
 }
 
+/// The art of a symbol instance with effects, with its outer raster effects and attributes for measurement.
+/// Type that places its own image stays live in [`canvas_art`]; reshaped art outlines it.
+pub fn instance_as_drawn(doc: Option<&Document>, n: &Node, symbol_art: Option<&Node>) -> Option<Node> {
+    if keeps_canvas_type(n) && !has_transform_art(n) {
+        canvas_art(doc, n, symbol_art).map(|art| with_attributes(dressed(art, n), n))
+    } else {
+        instance_as_art(doc, n, symbol_art)
+    }
+}
+
 /// [`reshape`] without its checks (no geometry effects: just the art).
 pub(crate) fn as_art(doc: Option<&Document>, n: &Node, symbol_art: Option<&Node>) -> Option<Node> {
     as_art_with(doc, doc, n, symbol_art, &outline_text, &SymbolNodes::default())
@@ -4118,7 +4177,10 @@ fn as_art_carrying(
                 Node::group(n.id, rows(below).into_iter().chain([Arc::new(image)]).chain(rows(above)).collect())
             }
         }
-        _ => outline_art_with(symbols, paint_doc, n, symbol_art, outline, (nodes, shown, reserve), apart)?,
+        _ => {
+            let to = if apart { ArtUse::Copies } else { ArtUse::Plain };
+            outline_art_with(symbols, paint_doc, n, symbol_art, outline, (nodes, shown, reserve), to)?
+        }
     };
     if vectorcraft_doc::live::is_live(n) && !fx.is_empty() {
         // The effects of what a live object shows run before its own, as a group's members' do.
@@ -4836,8 +4898,8 @@ fn fixed_transforms(n: &Node, path: &PathData, before: &[Effect], after: &[Effec
     Some((after, g))
 }
 
-/// Do the effects of `n`, a path or compound path whose fills and strokes have none, place an image of it
-/// as the renderer draws one? Not when `n` without the Transform effects that place it is drawn through
+/// Do the effects of `n`, type or a path or compound path whose fills and strokes have none, place an image
+/// of it as the renderer draws one? Not when `n` without the Transform effects that place it is drawn through
 /// art of several objects ([`has_transform_art`]) that is no image either.
 fn places_own_image(n: &Node) -> bool {
     if places_no_image(n) {

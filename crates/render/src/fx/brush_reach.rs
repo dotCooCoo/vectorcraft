@@ -10,7 +10,7 @@ use craft_geom::{BezPath, FillRule, PathData, union_opt};
 use vectorcraft_brush::{ArtScale, BrushKind};
 use vectorcraft_color::Paint;
 use vectorcraft_doc::placed_document::ReadDocument;
-use vectorcraft_doc::symbol_overrides::{count_images_around, dynamic_art};
+use vectorcraft_doc::symbol_overrides::{count_images_around, dynamic_art, shared_art_in_images};
 use vectorcraft_doc::{Document, SymbolOverride};
 
 use super::bounds::{
@@ -108,7 +108,9 @@ struct SymbolBrushBounds {
     reach: f64,
 }
 
-type FileBrushKey = (*const Document, *const Node, usize, u32);
+/// The file's document and art, the depths of placed files and inline graphics, and the images around the
+/// placed document ([`images_around`]).
+type FileBrushKey = (*const Document, *const Node, usize, u32, (usize, usize));
 type BrushMeasurement = (Option<Rect>, f64);
 // The retained read keeps both source addresses valid for the lifetime of the cache.
 type FileBrushes = RefCell<HashMap<FileBrushKey, (Arc<ReadDocument>, BrushMeasurement)>>;
@@ -257,14 +259,14 @@ impl Measure<'_, '_> {
                     return None;
                 }
                 let (b, reach) = if exact {
-                    self.file_brush_bounds(&read)
+                    self.file_brush_bounds(n, &read)
                 } else {
-                    let key = (Arc::as_ptr(&read.doc), Arc::as_ptr(&read.art), self.depth, self.inline_depth.get());
+                    let key = (Arc::as_ptr(&read.doc), Arc::as_ptr(&read.art), self.depth, self.inline_depth.get(), images_around(n));
                     let cached = self.file_brushes.borrow().get(&key).map(|(_, b)| *b);
                     if let Some(b) = cached {
                         b
                     } else {
-                        let b = self.file_brush_bounds(&read);
+                        let b = self.file_brush_bounds(n, &read);
                         self.file_brushes.borrow_mut().insert(key, (read, b));
                         b
                     }
@@ -394,10 +396,12 @@ impl Measure<'_, '_> {
                 count_images_around(shown, n);
                 Some(art)
             } else {
-                let make = || effects::instance_as_art(Some(doc), n, Some(&dynamic_art(source, n)));
+                let has_effects = has_object_fx(n);
+                let art_of = if has_effects { effects::instance_as_drawn } else { effects::instance_as_art };
+                let make = || art_of(Some(doc), n, Some(&dynamic_art(source, n)));
                 // Effects evaluate the live objects in the instance's art. Outlining type can
                 // evaluate live objects in its inline graphics even for an instance without effects.
-                let art = if has_object_fx(n) { self.made(make)? } else { self.made_counting(make, |_| 0)? };
+                let art = if has_effects { self.made(make)? } else { self.made_counting(make, |_| 0)? };
                 art.map(|mut art| {
                     if reads_templates(n) {
                         show_templates(&mut art);
@@ -472,7 +476,8 @@ impl Measure<'_, '_> {
         measured.unwrap_or_default()
     }
 
-    fn file_brush_bounds(&self, read: &ReadDocument) -> BrushMeasurement {
+    /// The bounds and reach of the brush art in the file that `n` shows, in the file's coordinates.
+    fn file_brush_bounds(&self, n: &Node, read: &ReadDocument) -> BrushMeasurement {
         // The file's strokes draw with its own brushes, and its type with its composite fonts.
         let _reads = read.doc.use_prepared_placed_reads();
         let _lent = vectorcraft_text::FontDb::global().lend_document_composite_fonts(&read.doc.composite_fonts);
@@ -490,7 +495,8 @@ impl Measure<'_, '_> {
             symbol_brushes: Default::default(),
             file_brushes: self.file_brushes,
         };
-        (file.object(&read.art), file.reach.get())
+        let counted = shared_art_in_images(&read.art, n);
+        (file.object(counted.as_ref().unwrap_or(&read.art)), file.reach.get())
     }
 
     /// Leaves room for the brush reach around the object's cull box, including its placement and effects.
@@ -842,9 +848,10 @@ fn holds_shown_template(n: &Node) -> bool {
     holds
 }
 
-/// How often the placed images around `n`, which shows a symbol, draw it, and how many there are. Every
-/// count past [`effects::MAX_IMAGE_DRAWS`] is the same, as none leaves room for an image in the art.
-fn images_around(n: &Node) -> (usize, usize) {
+/// How often the placed images around `n`, which shows a symbol or a placed file, draw it, and how many
+/// there are. Every count past [`effects::MAX_IMAGE_DRAWS`] is the same, as none leaves room for an image
+/// in the art.
+pub(super) fn images_around(n: &Node) -> (usize, usize) {
     match n.extras().image_marks.as_deref().filter(|marks| marks.images > 0) {
         Some(marks) if marks.draws > effects::MAX_IMAGE_DRAWS => (usize::MAX, usize::MAX),
         Some(marks) => (marks.draws, marks.images),
@@ -972,6 +979,49 @@ mod tests {
             let bounds = [&eight, &nine].map(|n| m.object(n).is_some());
             assert_eq!(bounds, [true, true]);
             assert_eq!(m.symbol_brushes.borrow()["Nib"].len(), 2);
+            None
+        });
+    }
+
+    /// The brush art in a placed file places its Rasterize image within the limits with the images around the
+    /// placed document. With eight around it, a Transform effect enlarges the image and the room in it. With
+    /// nine, it enlarges the art, and the room keeps its size. Past the placement budget, the two are
+    /// measured apart.
+    #[test]
+    fn brush_art_in_a_placed_file_counts_the_images_around_the_placed_document() {
+        let (file, _) = inline_nib_file();
+        let mut art = (*file.symbols[0].art).clone();
+        art.appearance.effects = vec![
+            effect("rasterize", serde_json::json!({"useDocumentResolution": false, "resolution": 72, "addAround": 30})),
+            effect("distort.transform", serde_json::json!({"scaleH": 300, "scaleV": 300})),
+        ];
+        let placed = PlacedDocument {
+            link: LinkInfo::new("/art/nib.vectorcraft"),
+            key: "nib-in-images".into(),
+            bounding: false,
+            page_box: Default::default(),
+            width: 200.0,
+            height: 100.0,
+            xf: Affine::IDENTITY,
+            placement: Default::default(),
+        };
+        let mut doc = Document::new(200.0, 100.0);
+        doc.keep_placed_read(&placed, Arc::new(b"nib".to_vec()), (file, art, Rect::new(0.0, 0.0, 200.0, 100.0)));
+        let _reads = doc.use_prepared_placed_reads();
+        let symbols = doc.symbol_boxes();
+        let in_images = |images: usize| {
+            let mut n = Node::new(NodeId(3), NodeKind::PlacedDocument(Box::new(placed.clone())));
+            n.extras_mut().image_marks = (images > 0).then(|| Box::new(vectorcraft_doc::ImageMarks { draws: 1, images, ..Default::default() }));
+            n
+        };
+        let [none, few, many] = [0, 8, 9].map(|images| brush_art_bounds(&symbols, &in_images(images)).expect("brush art"));
+        assert_eq!(few, none);
+        assert!(few.width() > many.width() + 1.0, "the room is enlarged with the image: {few:?}, {many:?}");
+
+        measured_with(&symbols, &Cell::new(0), None, |m| {
+            let [few, many] = [8, 9].map(|images| m.object(&in_images(images)).expect("brush art"));
+            assert!(few.width() > many.width() + 1.0, "past the budget: {few:?}, {many:?}");
+            assert_eq!(m.file_brushes.borrow().len(), 2);
             None
         });
     }
