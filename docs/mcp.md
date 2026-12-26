@@ -23364,7 +23364,8 @@ outline and are fitted once. Each near-match lookup for a shape has a work budge
 near-match lookups in an index share a budget of 2 billion. Ranking a glyph by proportion counts as one comparison
 per contour plus one. Comparing its outline with one of up to four others that hash alike counts as one per outline
 element. The last check, of how far a fitted glyph's outline lies from the shape's, is not counted. The search leaves
-out glyphs it has yet to rank or compare when a budget runs out.
+out glyphs it has yet to rank or compare when a budget runs out. The 256 outlines and the 50 million comparisons only
+bound how many of the closest glyphs one lookup tries, so reaching either does not set `truncated`.
 
 The 256 outlines can all belong to other fonts. If a whole shape has near matches only in fonts other than the
 preceding line's font and cannot join that line, Retype searches the main indexes for up to 256 of the closest
@@ -25219,6 +25220,9 @@ document.
   several letters is split within the path limits, and an outlined dot or accent goes with the outlined letter under
   or over it. Letters traced from images are already grouped. Plain shapes, such as a rectangle or a triangle, and
   marks far smaller than the letters are left out.
+- The letters in an image's other ink, such as light text on a dark badge, are compared when `type.retypeScan` without the
+  installed fonts would read them. At least half of the letters in their group match glyphs of the loaded fonts, and one of
+  those is a letter or a digit that is more than a solid shape.
 - A family ranks by the average difference of its closest face. `likeness` is 1 when the letters look the same and 0 at
   the largest difference listed. Families past that difference are not listed.
 - `truncated` is true when the search leaves out shapes past Retype's collection limits, the first 4,096 parts scanned,

@@ -353,6 +353,8 @@ fn read_in(
             }),
             None => reading_of(s, part, &index),
         };
+        // A lookup that reaches its own allowance has tried the glyphs closest in proportion, as one
+        // that reaches its number of outlines has. Only the index's budget leaves shapes unread.
         (reading, index.near_work_is_spent())
     })?;
     if let Some(near) = near {

@@ -218,7 +218,7 @@ fn the_members_of_a_group_are_its_own_shapes_where_borders_overlap() {
     s.execute("select.set", &json!({"ids": [sans]})).unwrap();
     // Down to the right, so the upper right corner of its border is empty.
     s.execute("object.rotate", &json!({"angle": -45})).unwrap();
-    let own: Vec<NodeId> = SimilarSearch::prepare(&s).unwrap().pieces().unwrap().0.iter().map(|pc| pc.id).collect();
+    let own: Vec<NodeId> = SimilarSearch::prepare(&s).unwrap().pieces(FontDb::global()).unwrap().0.iter().map(|pc| pc.id).collect();
     let slanted = rects(&scan(&mut s, &[sans], json!({}))["groups"][0])[0];
     let serif = outlined(&mut s, slanted.x1 - 50.0, slanted.y0 + 30.0, "Wxy", SERIF);
     let r = scan(&mut s, &[sans, serif], json!({}));
@@ -228,7 +228,7 @@ fn the_members_of_a_group_are_its_own_shapes_where_borders_overlap() {
     let (first, second) = (members(0), members(1));
     assert_eq!((first.len(), second.len()), (14, 3), "{r}");
     assert!(first.iter().all(|i| !second.contains(i)), "{r}");
-    let (compared, _) = SimilarSearch::prepare_in(&s, None, &first).unwrap().pieces().unwrap();
+    let (compared, _) = SimilarSearch::prepare_in(&s, None, &first).unwrap().pieces(FontDb::global()).unwrap();
     assert_eq!(compared.iter().map(|pc| pc.id).collect::<Vec<_>>(), own, "the serif word is none of the shapes compared");
 }
 

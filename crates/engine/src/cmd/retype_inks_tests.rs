@@ -210,7 +210,7 @@ fn the_letters_in_the_other_ink_are_numbered_before_the_outlines_above_the_image
     assert!(light.len() == 4 && light.iter().all(|i| both.contains(i)), "{light:?}: {r}");
     for numbers in [&outlines, both] {
         let search = super::super::similar::SimilarSearch::prepare_in(&s, None, numbers).unwrap();
-        let compared: Vec<NodeId> = search.pieces().unwrap().0.iter().map(|pc| pc.id).collect();
+        let compared: Vec<NodeId> = search.pieces(FontDb::global()).unwrap().0.iter().map(|pc| pc.id).collect();
         assert_eq!(compared, numbers.iter().map(|i| pieces[*i].id).collect::<Vec<_>>());
     }
 }
@@ -322,23 +322,51 @@ fn light_pixels_left_clear_on_the_canvas_hold_no_letters() {
     }
 }
 
+/// Draws two uneven three-lobed shapes in white on the banner of [`banner`].
+fn draw_lobes(page: &mut Raster) {
+    for left in [170.0, 330.0] {
+        paint(page, WHITE, |x, y| {
+            let (dx, dy) = (f64::from(x) - left, f64::from(y) - 310.0);
+            let turn = dy.atan2(dx);
+            dx.hypot(dy) < 40.0 * (1.0 + 0.3 * (3.0 * turn).cos() + 0.2 * (2.0 * turn).sin())
+        });
+    }
+}
+
 #[test]
 fn a_panel_with_a_drawing_on_it_gives_no_text() {
     let mut s = session();
     let mut page = Raster::from_fn(500, 420, |_, _| WHITE);
     paint(&mut page, BLACK, within(60..440, 230..390));
     write(&mut s, &mut page, "Type", (60, 30), BLACK);
-    // Two uneven three-lobed shapes.
-    for left in [170.0, 330.0] {
-        paint(&mut page, WHITE, |x, y| {
-            let (dx, dy) = (f64::from(x) - left, f64::from(y) - 310.0);
-            let turn = dy.atan2(dx);
-            dx.hypot(dy) < 40.0 * (1.0 + 0.3 * (3.0 * turn).cos() + 0.2 * (2.0 * turn).sin())
-        });
-    }
+    draw_lobes(&mut page);
     let r = retyped(&mut s, &page);
     assert_eq!(r["texts"], json!(["Type"]), "{r}");
     assert_eq!(r["imageLettersUnmatched"], json!(1), "the panel: {r}");
+}
+
+/// A search for similar fonts without members compares the light word on a banner, in a marquee too,
+/// and leaves out the insides of its letters and shapes on a panel that are no letters.
+#[test]
+fn a_similar_font_search_compares_the_letters_in_the_other_ink() {
+    use super::super::similar::SimilarSearch;
+    let mut s = session();
+    let mut page = banner(&mut s);
+    let (_, xf) = placed_image(&mut s, &page.encode_png());
+    let all = xf.transform_rect_bbox(Rect::new(0.0, 0.0, f64::from(page.width), f64::from(page.height)));
+    // The pieces compared in the other ink, and those in the first.
+    let compared = |s: &Session, area| {
+        let (pieces, _) = SimilarSearch::prepare_in(s, area, &[]).unwrap().pieces(FontDb::global()).unwrap();
+        let other = pieces.iter().filter(|pc| pc.other.is_some()).count();
+        (other, pieces.len() - other)
+    };
+    assert_eq!(compared(&s, None), (4, 5), "the light word, then the dark word and the banner");
+    assert_eq!(compared(&s, Some(all)).0, 4, "one word in the other ink of the marquee");
+    // A drawing instead of the light word.
+    paint(&mut page, BLACK, within(60..440, 230..390));
+    draw_lobes(&mut page);
+    placed_image(&mut s, &page.encode_png());
+    assert_eq!(compared(&s, None), (0, 5), "the drawing is no lettering");
 }
 
 #[test]
