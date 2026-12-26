@@ -1074,11 +1074,7 @@ enum Place {
 /// does not leave it, or, for a `copy` of them, when the opacity masks that copies of paths take from
 /// their compound paths would hold too many objects ([`super::object::check_mask_copies`]).
 fn check_rows_leave(d: &Document, ids: &[NodeId], copy: bool) -> Result<()> {
-    if copy {
-        super::object::check_mask_copies(d, ids.iter().filter_map(|id| d.parent_of(*id)))
-    } else {
-        super::shaper::keep_source_groups(d, ids)
-    }
+    if copy { super::object::check_mask_copies(d, ids.iter().filter_map(|id| d.parent_of(*id))) } else { super::shaper::keep_source_groups(d, ids) }
 }
 
 /// Drag rows in the Layers panel.
