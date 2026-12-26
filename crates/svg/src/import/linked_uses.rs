@@ -333,8 +333,10 @@ fn url_ids(value: &str) -> impl Iterator<Item = Range<usize>> {
         let before = value.get(..at)?.trim_end();
         let quote = before.chars().next_back().filter(|c| matches!(c, '"' | '\''));
         let before = before.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\''));
-        let word = before.len().checked_sub(4).and_then(|from| before.get(from..))?;
-        if !word.eq_ignore_ascii_case("url(") {
+        // A `filter` may have spaces before its `(`.
+        let before = before.strip_suffix('(')?.trim_end();
+        let word = before.len().checked_sub(3).and_then(|from| before.get(from..))?;
+        if !word.eq_ignore_ascii_case("url") {
             return None;
         }
         let rest = value.get(at + 1..)?;
@@ -395,6 +397,18 @@ struct Element {
     /// Is it copied with what it holds, though usvg doesn't show it there, for the warning about HTML content? It
     /// is an unchosen branch of a `<switch>` with that content, or it has some and is `rejected`.
     for_html: bool,
+    /// Does usvg draw nothing for it, as a child or shown by a `<use>`, because its own `display` is `none`?
+    undisplayed: bool,
+}
+
+/// Is `n` an element that usvg leaves out because its own `display` is `none`? A symbol, a resource and a span
+/// show whatever theirs are.
+fn is_undisplayed(n: XNode) -> bool {
+    let drawn = matches!(
+        svg_name(n),
+        Some("a" | "circle" | "ellipse" | "g" | "image" | "line" | "path" | "polygon" | "polyline" | "rect" | "svg" | "switch" | "text" | "use")
+    );
+    drawn && !is_span(n) && Styles::default().own(n, "display").as_deref() == Some("none")
 }
 
 impl Element {
@@ -431,6 +445,7 @@ impl Element {
             rejected: false,
             unshown_text: false,
             for_html: false,
+            undisplayed: is_undisplayed(n),
         }
     }
 
@@ -808,16 +823,35 @@ impl<'o> Art<'o> {
         Some((file, file.elements.get(element)?))
     }
 
-    /// What the element at `place` shows of what it holds, and what it links to in its own file.
-    fn near(&self, place: Place) -> Vec<Place> {
-        let Some((file, element)) = self.element(place).filter(|(_, element)| !element.rejected) else { return vec![] };
+    /// What the element at `place` shows of what it holds, and what it links to in its own file. Then those of
+    /// them that aren't displayed there.
+    fn near(&self, place: Place) -> (Vec<Place>, Vec<Place>) {
+        let Some((file, element)) = self.element(place).filter(|(_, element)| !element.rejected) else { return (vec![], vec![]) };
         let held = element.parts.iter().filter_map(|part| {
             let Part::Element(n) = part else { return None };
             let child = file.elements.get(*n)?;
-            (!child.unshown_branch && !child.for_html && child.is_reached_child()).then_some(*n)
+            (!child.unshown_branch && !child.for_html && child.is_reached_child()).then_some((*n, true))
         });
         let linked = if element.unshown_text { vec![] } else { file.linked(element) };
-        held.chain(linked.into_iter().map(|(n, _)| n)).map(|n| (place.0, n)).collect()
+        // A resource, and what the image of a filter names, show whatever their `display` is.
+        let (undisplayed, shown): (Vec<_>, Vec<_>) =
+            held.chain(linked).partition(|(n, by_display)| *by_display && file.elements.get(*n).is_some_and(|e| e.undisplayed));
+        let places = |of: Vec<(usize, bool)>| of.into_iter().map(|(n, _)| (place.0, n)).collect();
+        (places(shown), places(undisplayed))
+    }
+
+    /// Take the elements of `linked`, which `<use>`s show, that aren't displayed and move them to `unfollowed`.
+    /// Gives the others.
+    fn without_undisplayed(&mut self, linked: Vec<Place>, unfollowed: &mut Vec<Place>) -> Vec<Place> {
+        let (undisplayed, shown): (Vec<_>, Vec<_>) =
+            linked.into_iter().partition(|place| self.own != Some(place.0) && self.element(*place).is_some_and(|(_, e)| e.undisplayed));
+        for place in &undisplayed {
+            if let Some(file) = self.files.get_mut(place.0) {
+                file.taken.insert(place.1);
+            }
+        }
+        unfollowed.extend(undisplayed);
+        shown
     }
 
     /// The element at `place`, or what it holds, that is copied only for the warning about HTML content.
@@ -836,7 +870,7 @@ impl<'o> Art<'o> {
 
     /// Take the elements `todo` with what they hold and link to in their own files. Their links to other files
     /// aren't followed, as nothing shows them.
-    fn take_for_html(&mut self, mut todo: Vec<Place>, around: &mut HashSet<Place>) {
+    fn take_unfollowed(&mut self, mut todo: Vec<Place>, around: &mut HashSet<Place>) {
         let mut seen = HashSet::new();
         while let Some(place) = todo.pop() {
             if !seen.insert(place) {
@@ -894,14 +928,17 @@ impl<'o> Art<'o> {
     /// Take the art that the shown `<use>`s of `own` link to and all it needs, reading the files that leads to.
     /// The files of one depth come before those of the next, so each element is reached by its shortest way.
     fn gather<'a, 'i: 'a>(&mut self, own: &mut Own<'a, 'i>) {
-        let mut todo = self.take_own(own.xml.root_element(), own);
+        let mut next = self.take_own(own.xml.root_element(), own);
         let mut seen = HashSet::new();
         let mut around = HashSet::new();
-        let mut for_html = vec![];
+        // Copied without following their links to other files: art that isn't displayed, or is only for the
+        // warning about HTML content.
+        let mut unfollowed = vec![];
         for depth in 1..=MAX_FILE_DEPTH {
             // The last depth reads no more files. Its links to elements taken anyway are followed.
             self.stopped |= depth == MAX_FILE_DEPTH;
-            let mut next = vec![];
+            let mut todo = self.without_undisplayed(next, &mut unfollowed);
+            next = vec![];
             while let Some(place) = todo.pop() {
                 if !seen.insert(place) {
                     continue;
@@ -914,15 +951,16 @@ impl<'o> Art<'o> {
                 }
                 let Some(file) = self.files.get_mut(place.0) else { continue };
                 file.taken.insert(place.1);
-                todo.extend(self.near(place).into_iter().filter(|to| !seen.contains(to)));
-                for_html.extend(self.for_html(place));
+                let (shown, undisplayed) = self.near(place);
+                todo.extend(shown.into_iter().filter(|to| !seen.contains(to)));
+                unfollowed.extend(undisplayed);
+                unfollowed.extend(self.for_html(place));
                 self.take_around(place, &mut around, &mut todo);
                 if let Some(to) = self.follow(place) {
                     self.uses.insert(place, to);
                     next.push(to);
                 }
             }
-            todo = next;
         }
         let mut uses = std::mem::take(&mut self.uses);
         uses.retain(|_, to| self.is_taken(*to, own));
@@ -930,7 +968,7 @@ impl<'o> Art<'o> {
         let mut links = std::mem::take(&mut own.links);
         links.retain(|link| self.is_taken(link.to, own));
         own.links = links;
-        self.take_for_html(for_html, &mut around);
+        self.take_unfollowed(unfollowed, &mut around);
     }
 
     /// Follow the external links shown by `start`, returning the elements to visit in other files.
@@ -1270,6 +1308,8 @@ mod tests {
         let ids = |value: &str| url_ids(value).map(|id| value[id].to_string()).collect::<Vec<_>>();
         assert_eq!(ids("fill:url(#a);stroke:URL( '#b' ) #c"), ["a", "b"]);
         assert_eq!(ids(r##"fill:url('#a)b');stroke:url( "#c d " )"##), ["a)b", "c d"]);
+        assert_eq!(ids("filter:url (#a) url  ( '#b' )"), ["a", "b"]);
+        assert!(ids("(#a) ur (#b)").is_empty(), "no url");
         assert!(ids("url('#a)").is_empty(), "no closing quote");
         assert_eq!(ids(r##"font-family:"url('#x";fill:url(#a);font-family:'serif'"##), ["a"]);
         assert_eq!(ids("url(#url(#a) url(#b)"), ["url(#a", "b"]);

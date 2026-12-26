@@ -558,6 +558,40 @@ fn art_whose_conditions_fail_reads_no_files() {
     }
 }
 
+/// Art of another file that isn't displayed reads no files, so it doesn't use up how many may be read, but a
+/// link into it still shows what it leads to.
+#[test]
+fn undisplayed_linked_art_reads_no_files() {
+    let missing: String = (0..MAX_NESTED_SVG_READS).map(|i| format!(r##"<use href="{i}.svg#a"/>"##)).collect();
+    let shown = r##"<use href="more.svg#a"/>"##;
+    let link = r##"<use href="sheet.svg#art"/>"##;
+    let hidden_link = r##"<use href="sheet.svg#hidden"/><use href="sheet.svg#art"/>"##;
+    for (what, uses, art) in [
+        ("a group", link, format!(r##"<g id="art">{shown}<g display="none">{missing}</g></g>"##)),
+        ("a style", link, format!(r##"<g id="art">{shown}<g style="display:none">{missing}</g></g>"##)),
+        ("a use", link, format!(r##"<defs><g id="g" display="none">{missing}</g></defs><g id="art">{shown}<use href="#g"/></g>"##)),
+        ("a link", hidden_link, format!(r##"<g id="hidden" display="none">{missing}</g><g id="art">{shown}</g>"##)),
+        ("art in it", link, format!(r##"<g id="art"><g display="none"><g id="in">{shown}</g>{missing}</g><use href="#in"/></g>"##)),
+    ] {
+        let more = svg(r#"<rect id="a" width="9" height="9"/>"#);
+        let opened = open(&svg(uses), &[("sheet.svg", svg(&art)), ("more.svg", more)]);
+        assert_eq!(opened.asked, ["art/sheet.svg", "art/more.svg"], "{what}");
+        assert_eq!(paints(&opened.doc).len(), 1, "{what}");
+        assert!(left_out(&opened.warnings).is_empty(), "{what}: {:?}", opened.warnings);
+    }
+}
+
+/// A filter of another file named with a space before the `(` is copied and keeps its name.
+#[test]
+fn a_filter_named_with_a_space_is_copied() {
+    let filter = r#"<filter id="Rough"><feTurbulence baseFrequency="0.05"/></filter>"#;
+    let other = svg(&format!(r##"{filter}<rect id="r" width="9" height="9" filter="url (#Rough)"/>"##));
+    let opened = open(&svg(r##"<use href="other.svg#r"/>"##), &[("other.svg", other)]);
+    let mut names = vec![];
+    opened.doc.walk(|n| names.extend(n.appearance.effects.iter().map(|e| e.params["name"].as_str().unwrap_or_default().to_string())));
+    assert_eq!(names, ["Rough"]);
+}
+
 /// The text in a pattern of another file takes its underline and language from its own file.
 #[test]
 fn text_in_a_linked_pattern_keeps_its_language_and_decoration() {
