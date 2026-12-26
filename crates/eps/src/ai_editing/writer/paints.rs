@@ -163,6 +163,13 @@ impl GradientDefs {
             .or_else(|| self.ramps.get(&gradient_key(g))?.iter().copied().find(|i| held(i, false)))
     }
 
+    /// Are placed gradients `a` and `b` written with one definition ([`Writer::define_gradient`]): the
+    /// same stops, by the name of the same swatch or of none?
+    pub(super) fn one_definition(&self, a: &GradientPaint, b: &GradientPaint) -> bool {
+        let (x, y) = (curve_as_stops(&a.gradient), curve_as_stops(&b.gradient));
+        x == y && (a.swatch == b.swatch || self.find(&x, a.swatch.as_deref()) == self.find(&y, b.swatch.as_deref()))
+    }
+
     /// Add `d`, whose name no definition has.
     fn push(&mut self, d: GradientDef) {
         let i = self.list.len();

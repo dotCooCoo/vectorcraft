@@ -13234,7 +13234,8 @@ fn type_takes_a_gradient_stroke_only_from_a_look_that_places_it_once() {
     };
     // The paints that the type takes from art style `edge`, over `look`.
     let read_type = |edge: String, look: &str| {
-        let object = format!("0 Ae\nu\n{look}U\n0 0 Xd\n6 () XW\n{own}1 (Edge) XW\n");
+        // The look's state block has Knockout Group at Neutral, as the style has it.
+        let object = format!("0 Ae\nu\n{look}U\n0 1 0 2 0 Xy\n0 0 Xd\n6 () XW\n{own}1 (Edge) XW\n");
         let r = read_ok(&format!("{sky}{}{}", styles_and_list(&[edge], &["Edge"]), layer(&object)));
         let mut slots = vec![];
         r.doc.walk(|n| {
@@ -13288,6 +13289,11 @@ fn type_takes_a_gradient_stroke_only_from_a_look_that_places_it_once() {
     assert!(place.is_some_and(|p| (p.start.x - 20.0).abs() < 1e-6 && (p.end.x - 30.0).abs() < 1e-6), "{place:?}");
     assert_eq!(one(read("", &format!("{0}{0}", graded(20.0))), "twice at one place").1, place);
     assert_eq!(one(read(&moved(0), &graded(20.0)), "a hidden effect").1, place);
+    // What the look has of the gradient elsewhere at 0% opacity isn't the stroke's, above it or below.
+    let unseen = format!("0 0 0 0 0 Xy\n{}0 1 0 0 0 Xy\n", graded(50.0));
+    for look in [format!("{unseen}{}", graded(20.0)), format!("{}{unseen}", graded(20.0))] {
+        assert_eq!(one(read("", &look), "beside one at 0% opacity").1, place, "{look}");
+    }
     let red = format!("{RED}{}f\n", rect_path(0.0, 0.0, 10.0, 10.0));
     assert_eq!(one(read_stroke(0, "", None, &red), "a hidden stroke"), (sky_link.clone(), None));
     assert_eq!(one(read_stroke_at(0, 1, "", None, &red), "a stroke at 0% opacity"), (sky_link, None));
