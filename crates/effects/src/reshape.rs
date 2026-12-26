@@ -2716,23 +2716,19 @@ fn live_members_replaced(n: &Node, evaluate: &dyn Fn(&Arc<Node>, bool) -> Option
     out
 }
 
-/// `c`, a clipping path or a member of one, with its live objects evaluated for [`live_members_replaced`].
-/// The operands of a compound shape or a Pathfinder effect in it stay for that operation to take, and the
-/// members beside it are evaluated one by one. Without such an operation, `c` is evaluated whole, as in a
-/// group with the same effect. A nested clip group evaluates its clipping path and clipped art separately
-/// when it holds such an operation. Its clipped art takes the effect too and shows with it once the
-/// clipping path is released.
+/// Evaluates live clipping members and members with their own geometry effects whole, leaving
+/// Pathfinder operations in place. Walks other containers and evaluates nested clipped art as paint.
 fn clipping_member_replaced(c: &Arc<Node>, evaluate: &dyn Fn(&Arc<Node>, bool) -> Option<Arc<Node>>) -> Option<Arc<Node>> {
-    if !vectorcraft_doc::live::subtree_has_live(c) {
+    if !vectorcraft_doc::live::subtree_has_live(c) || crate::group::cuts_members(c) {
         return None;
     }
-    if !holds_operation(c) {
+    if vectorcraft_doc::live::is_live(c) {
         return evaluate(c, true);
     }
-    if crate::group::cuts_members(c) || !geometry_effects(c).is_empty() {
-        return None;
+    if !geometry_effects(c).is_empty() {
+        return if holds_operation(c) { None } else { evaluate(c, true) };
     }
-    // For a group with a 3D effect, live_members_replaced returns None and the loop below evaluates only the clipping path.
+    // The loop visits only the clipping path of a clip group with a 3D effect.
     if matches!(c.kind, NodeKind::Group { clip: true, .. }) && !crate::has_solid(c) && !crate::has_revolve(c) {
         return live_members_replaced(c, evaluate).map(Arc::new);
     }
@@ -2747,8 +2743,7 @@ fn clipping_member_replaced(c: &Arc<Node>, evaluate: &dyn Fn(&Arc<Node>, bool) -
     out.map(Arc::new)
 }
 
-/// Is `n`, or a group or layer in it outside its live objects, a compound shape or one with a Pathfinder
-/// effect ([`crate::group::cuts_members`])?
+/// Checks `n` and its group and layer descendants for compound shapes or Pathfinder effects that replace members.
 fn holds_operation(n: &Node) -> bool {
     let (NodeKind::Group { children, .. } | NodeKind::Layer { children, .. }) = &n.kind else { return false };
     crate::group::cuts_members(n) || children.iter().any(|c| holds_operation(c))

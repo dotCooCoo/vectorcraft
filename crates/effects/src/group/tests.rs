@@ -3292,18 +3292,49 @@ fn a_compound_clip_under_an_instances_effect_keeps_its_subtracting_blend() {
     assert!(contains(170.0), "the gap before the middle step stays inside");
 }
 
-/// A blend clipped by a nested clip group takes the instance's Offset Path even when the nested group's
-/// clipping path is a compound shape.
+/// A blend inside a nested clip group takes the instance's Offset Path with either clipping shape.
 #[test]
 fn a_blend_inside_a_nested_clip_group_takes_an_instances_effect() {
     let left = Node::path(NodeId(21), shapes::rectangle(Rect::new(80.0, 280.0, 250.0, 360.0)), black());
     let right = Node::path(NodeId(22), shapes::rectangle(Rect::new(200.0, 280.0, 360.0, 360.0)), black());
     let shape = compound_of(23, vec![Arc::new(left), Arc::new(right)]);
-    let nested = Node::new(NodeId(24), NodeKind::Group { children: vec![Arc::new(shape), Arc::new(squares_blend(30))], clip: true });
+    let rect = Node::path(NodeId(23), shapes::rectangle(Rect::new(80.0, 280.0, 360.0, 360.0)), black());
+    for clip in [shape, rect] {
+        let nested = Node::new(NodeId(24), NodeKind::Group { children: vec![Arc::new(clip), Arc::new(squares_blend(30))], clip: true });
+        let under = Node::path(NodeId(25), shapes::rectangle(Rect::new(60.0, 260.0, 380.0, 380.0)), black());
+        let clipped = Node::new(NodeId(20), NodeKind::Group { children: vec![Arc::new(nested), Arc::new(under)], clip: true });
+        let art = drawn_instance_of(&clipped, &with_effect(instance_of(6, "s"), offset_10()));
+        assert_eq!(live_objects(&art), 0);
+        let paths = paths_and_rest(&art).0;
+        assert_eq!(paths.iter().filter(|p| (p.width() - 60.0).abs() < 1e-6).count(), 3, "{paths:?}");
+    }
+}
+
+/// A hidden blend in a plain group used as a clipping path leaves the generation budget for the visible blend.
+#[test]
+fn a_hidden_blend_in_a_clipping_path_leaves_room_for_the_visible_blend() {
+    use vectorcraft_doc::live::{MAX_GENERATED, generation_left, is_live, with_generation_budget};
+
+    let instance = with_effect(instance_of(6, "s"), offset_10());
+    let visible = squares_blend(30);
+    let one_blend = with_generation_budget(MAX_GENERATED, || {
+        drawn_instance_of(&visible, &instance);
+        MAX_GENERATED - generation_left().unwrap()
+    });
+
+    let mut hidden = squares_blend(40);
+    hidden.visible = false;
+    let clip = Node::group(NodeId(23), vec![Arc::new(hidden), Arc::new(visible)]);
     let under = Node::path(NodeId(25), shapes::rectangle(Rect::new(60.0, 260.0, 380.0, 380.0)), black());
-    let clipped = Node::new(NodeId(20), NodeKind::Group { children: vec![Arc::new(nested), Arc::new(under)], clip: true });
-    let art = drawn_instance_of(&clipped, &with_effect(instance_of(6, "s"), offset_10()));
-    assert_eq!(live_objects(&art), 0);
+    let clipped = Node::new(NodeId(20), NodeKind::Group { children: vec![Arc::new(clip), Arc::new(under)], clip: true });
+    let art = with_generation_budget(one_blend, || drawn_instance_of(&clipped, &instance));
+    let mut live = vec![];
+    art.walk(&mut |c| {
+        if is_live(c) {
+            live.push((c.id, c.visible));
+        }
+    });
+    assert_eq!(live, [(NodeId(40), false)]);
     let paths = paths_and_rest(&art).0;
     assert_eq!(paths.iter().filter(|p| (p.width() - 60.0).abs() < 1e-6).count(), 3, "{paths:?}");
 }
