@@ -903,19 +903,22 @@ fn a_mixed_font_visible_line_leaves_the_replacement_in_invisible_type() {
 }
 
 /// The invisible glyph keeps the replacement when the kept font already holds another glyph for its character.
-/// The visible glyph of the span comes in as an outline.
+/// The visible glyph of the span comes in as an outline, also after a painted blank that conflicts first:
+/// the replacement is lost when the glyphs after that blank aren't looked at.
 #[test]
 fn a_conflicting_visible_glyph_leaves_the_replacement_in_invisible_type() {
-    let (a, b) = (kept_glyph('a').0, kept_glyph('b').0);
-    let mappings = format!("<{a:04X}> <0061> <{b:04X}> <0061>");
+    let [a, b, blank] = ['a', 'b', ' '].map(|c| kept_glyph(c).0);
+    let mappings = format!("<{a:04X}> <0061> <{b:04X}> <0061> <{blank:04X}> <0061>");
     let show = format!("1 0 0 1 200 600 Tm <{b:04X}> Tj");
-    let content = format!("<{a:04X}> Tj /Span << /ActualText (a) >> BDC 3 Tr {show} 0 Tr {show} EMC");
-    let bytes = kept_cid_pdf(&content, "", "Identity-H", 2, &mappings);
-    let report = import_with_report(&bytes, &ImportOptions::default()).unwrap();
-    assert_eq!(lines(&report), ["a", "a"], "{:?}", report.warnings);
-    let invisible: Vec<_> = texts(&report).iter().map(|text| text.first_style().fill.is_none()).collect();
-    assert_eq!(invisible, [false, true]);
-    assert!(path_ink(&report).is_some_and(|ink| ink.x0 > 150.0), "the visible glyph of the span is an outline");
+    for first in [String::new(), format!("1 0 0 1 20 500 Tm <{blank:04X}> Tj")] {
+        let content = format!("<{a:04X}> Tj /Span << /ActualText (a) >> BDC 3 Tr {show} 0 Tr {first} {show} EMC");
+        let bytes = kept_cid_pdf(&content, "", "Identity-H", 3, &mappings);
+        let report = import_with_report(&bytes, &ImportOptions::default()).unwrap();
+        assert_eq!(lines(&report), ["a", "a"], "{content}: {:?}", report.warnings);
+        let invisible: Vec<_> = texts(&report).iter().map(|text| text.first_style().fill.is_none()).collect();
+        assert_eq!(invisible, [false, true], "{content}");
+        assert!(path_ink(&report).is_some_and(|ink| ink.x0 > 150.0), "{content}: the visible glyph of the span is an outline");
+    }
 }
 
 /// Visible glyphs in a kept font take the whole replacement, even when they appear on separate lines.

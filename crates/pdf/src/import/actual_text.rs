@@ -1248,6 +1248,7 @@ impl Builder<'_> {
         let mut seen_kept = false;
         let mut seen_other = false;
         let mut inked_space = false;
+        let mut unfit = false;
         let mut fonts = HashMap::new();
         let mut glyphs = HashMap::new();
         for g in waiting {
@@ -1272,27 +1273,28 @@ impl Builder<'_> {
             kept |= inked;
             inked_space |= inked && space;
             seen_kept |= inked && !space;
+            if unfit {
+                // Only whether a glyph after an unfit one has ink counts.
+                if kept {
+                    break;
+                }
+                continue;
+            }
             let mut chars = g.own.chars();
             let (Some(ch), None) = (chars.next(), chars.next()) else {
-                if inked {
-                    return (kept, true, inked_space);
-                }
+                unfit = inked;
                 continue;
             };
             let advance = o.file_advance();
             if let Some(font) = font.filter(|&font| !self.file_glyphs.wants(font, ch)) {
-                if self.file_glyphs.conflicts(font, ch, &outline, advance) {
-                    return (kept, true, inked_space);
-                }
+                unfit = self.file_glyphs.conflicts(font, ch, &outline, advance);
                 continue;
             }
             // Programs of the same family and style share one kept font.
             let first = glyphs.entry((g.look.family.as_str(), g.look.style.as_str(), ch)).or_insert_with(|| (outline.clone(), advance));
-            if *first != (outline, advance) {
-                return (kept, true, inked_space);
-            }
+            unfit = *first != (outline, advance);
         }
-        (kept, seen_kept && seen_other, inked_space)
+        (kept, unfit || (seen_kept && seen_other), inked_space)
     }
 
     /// The open span starts with the glyphs `waiting`: which of them take a part of its replacement, each
