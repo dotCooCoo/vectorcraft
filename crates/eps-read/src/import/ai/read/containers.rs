@@ -139,14 +139,19 @@ impl<'a> Reader<'a> {
         n
     }
 
+    /// The container that operator `what` ends.
+    fn close_container(&mut self, what: &str) -> Result<Frame, String> {
+        match what {
+            "U" => self.close(what, |k| matches!(k, Kind::Group)),
+            "*U" => self.close(what, |k| matches!(k, Kind::Compound)),
+            "*W" => self.close(what, |k| matches!(k, Kind::Wrap)),
+            _ => self.close(what, |k| matches!(k, Kind::Clip)),
+        }
+    }
+
     pub(super) fn end_container(&mut self, what: &str, hidden: bool) -> Result<(), String> {
         self.multi_mask_container_ends()?;
-        let f = match what {
-            "U" => self.close(what, |k| matches!(k, Kind::Group))?,
-            "*U" => self.close(what, |k| matches!(k, Kind::Compound))?,
-            "*W" => self.close(what, |k| matches!(k, Kind::Wrap))?,
-            _ => self.close(what, |k| matches!(k, Kind::Clip))?,
-        };
+        let f = self.close_container(what)?;
         let Frame {
             kind,
             children: mut kids,
@@ -1139,7 +1144,7 @@ impl<'a> Reader<'a> {
     /// `kids`, the members of a compound path that ends, as the type among those at `clips`, the paths ([`parted`]), and the
     /// order in which they paint. The paths' fill goes in the first path's place, or in the place of the first member that
     /// contributes a shared fill when a member paints apart ([`Self::paint_apart`]). An error past the limit of objects.
-    fn painted_parts(&mut self, kids: Vec<Node>, clips: &[usize], hidden: bool) -> Result<(Vec<Node>, Vec<Node>, Vec<PaintedPart>), String> {
+    fn painted_parts(&mut self, kids: Vec<Node>, clips: &[usize], hidden: bool) -> Result<PaintedParts, String> {
         let clips: HashSet<usize> = clips.iter().copied().collect();
         let drawn_fill = !hidden && self.has_drawn_fill(&kids);
         let (mut types, mut paths, mut order) = (vec![], Vec::with_capacity(kids.len()), vec![]);
@@ -3468,6 +3473,9 @@ pub(super) fn drop_commented_copies(nodes: &mut Vec<Arc<Node>>, hidden: &HashSet
 
 /// A node and its index among its siblings.
 type Indexed = (usize, Node);
+
+/// The type among the members of a compound path, its paths, and the order in which they paint.
+type PaintedParts = (Vec<Node>, Vec<Node>, Vec<PaintedPart>);
 
 /// Nodes, and the indexes of the clipping paths among them.
 type NodesAndClips = (Vec<Node>, Vec<usize>);
