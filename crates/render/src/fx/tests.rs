@@ -8077,6 +8077,44 @@ fn a_clipping_mask_after_feather_leaves_the_letters_down_to_the_baseline_that_fe
     assert!(below > 0, "a raster of Feather puts the letters more than a pixel lower");
 }
 
+/// A Drop Shadow after the clipping mask draws the Rasterize image first, and the art then draws the
+/// image kept for it, without Feather. The mask still leaves the letters down to the baseline that
+/// Feather's lower-resolution raster put them on.
+#[test]
+fn a_clipping_mask_after_feather_clips_the_kept_image_under_a_shadow_as_the_first_draw() {
+    use super::pixels::PIXEL_CONTENT_BUDGET;
+
+    let _fonts = fonts_steady();
+    // The shadow is above the baseline, and its blue tells it from the black letters.
+    let shadow = ("stylize.dropShadow", json!({"x": 0, "y": -2, "blur": 0, "opacity": 100, "mode": "normal", "color": "#0000ff"}));
+    let effects = [("stylize.feather", json!({"radius": 2})), point_pixels("type", true), shadow];
+    let d = type_page(Point::new(10.37, 40.45), &"H".repeat(24), false, &effects);
+    let opts = page_options(crate::AntiAlias::Art);
+    let mut below = 0;
+    for step in 0..24 {
+        let budget = 400.0 + 15.0 * f64::from(step);
+        let (pixels, ends) = with_fonts_unchanged(|| {
+            let mut r = Renderer::new();
+            let whole = PIXEL_CONTENT_BUDGET.replace(budget);
+            let pixels = r.render(&d, 24, 4, Affine::translate((-20.0, -40.0)), &opts).pixels;
+            PIXEL_CONTENT_BUDGET.set(whole);
+            let made = r.snapped_clips.used_in(r.stamp);
+            let ends: Vec<f64> = made.filter_map(|(_, region, _)| Some(craft_geom::Shape::bounding_box(&region.as_ref()?.0).y1)).collect();
+            (pixels, ends)
+        });
+        // An H stands on its baseline, so the lowest region ends where Feather put the letters.
+        let end = ends.iter().copied().reduce(f64::max).expect("Feather clips to the letters");
+        if end < 42.05 {
+            continue;
+        }
+        below += 1;
+        // The row from 41 to 42 lies below 40.95, the lowest baseline on the image's own pixels.
+        let row = &pixels.as_chunks::<96>().0[1];
+        assert!(row.as_chunks::<4>().0.iter().any(|p| p[3] > p[2]), "with {budget} pixels the mask clears letters that end at {end}");
+    }
+    assert!(below > 0, "a raster of Feather puts the letters more than a pixel lower");
+}
+
 /// Type that is drawn on whole pixels moves against its letters and its anchor as the view pans by
 /// part of a pixel: its shadow and its filtered content are made again there, as a new renderer
 /// makes them. A pan by whole pixels draws the kept ones.
