@@ -157,10 +157,8 @@ fn gradient_paths(n: &Node, grid: effects::PixelGrid) -> Vec<(PathData, FillRule
         let carried = |fx: &[super::Effect]| effects_carry(&effects::raster_effects_of(fx, n.id.0), bounds, grid).iter().sum::<f64>();
         let from = rows.map(|i| carried(i.effects())).fold(own_carry, f64::max);
         if from > 0.0 {
-            paths = paths
-                .into_iter()
-                .filter_map(|(p, _)| p.bounds().map(|b| (shapes::rectangle(b.inflate(from, from)), FillRule::NonZero)))
-                .collect();
+            paths =
+                paths.into_iter().filter_map(|(p, _)| p.bounds().map(|b| (shapes::rectangle(b.inflate(from, from)), FillRule::NonZero))).collect();
         }
     }
     paths
@@ -380,9 +378,8 @@ impl Builder<'_> {
         if !self.gradient_art[shape] {
             return vec![];
         }
-        let extent = |path: &PathData, rule: FillRule| {
-            self.clip_path(shape, path.clone(), rule).unwrap_or_else(|_| self.path_outline(shape, path, rule).path)
-        };
+        let extent =
+            |path: &PathData, rule: FillRule| self.clip_path(shape, path.clone(), rule).unwrap_or_else(|_| self.path_outline(shape, path, rule).path);
         match &self.gradient_paths[shape] {
             Some(paths) => paths.iter().map(|(p, rule)| extent(p, *rule)).collect(),
             None => vec![extent(&self.shapes[shape].path, self.shapes[shape].rule)],
@@ -1306,9 +1303,9 @@ mod ramp_tests {
         let mut node = Node::path(super::super::NodeId(1), path, super::super::Appearance::basic(Paint::None, gradient, 10.0));
         let interior = shapes::rectangle(Rect::new(110.0, 110.0, 190.0, 190.0));
         let inside = |n: &Node| {
-            gradient_paths(n, Default::default()).iter().any(|(p, rule)| {
-                po::area(&po::boolean(p, *rule, &interior, FillRule::NonZero, po::BoolOp::Intersect), FillRule::NonZero) > 0.0
-            })
+            gradient_paths(n, Default::default())
+                .iter()
+                .any(|(p, rule)| po::area(&po::boolean(p, *rule, &interior, FillRule::NonZero, po::BoolOp::Intersect), FillRule::NonZero) > 0.0)
         };
         assert!(!inside(&node));
         let mut ring = shapes::rectangle(Rect::new(0.0, 0.0, 1000.0, 1000.0));

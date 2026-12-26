@@ -1382,9 +1382,8 @@ mod eraser_area_tests {
         let compound = Node::new(doc.alloc_id(), NodeKind::Compound { children, rule });
         let layer = doc.layers[0].id;
         doc.insert(Some(layer), 0, compound).unwrap();
-        let erase = |id, path: &PathData, bounds| {
-            erase_target(&doc, id, path, rule, &rectangle(bounds), &|_| panic!("a closed path is cut as an area"))
-        };
+        let erase =
+            |id, path: &PathData, bounds| erase_target(&doc, id, path, rule, &rectangle(bounds), &|_| panic!("a closed path is cut as an area"));
         let pieces = erase(square_id, &square, Rect::new(640.0, 90.0, 660.0, 210.0)).unwrap().unwrap();
         assert_eq!(pieces.len(), 2);
         assert!(pieces.iter().all(|p| (po::area(p, FillRule::NonZero) - 4000.0).abs() < 1e-6));
