@@ -45,8 +45,8 @@ pub(super) const MAX_NESTED: u32 = 8;
 /// A tiling pattern read this many times with the same art is taken to always draw it.
 pub(super) const PATTERN_REUSE: u32 = 16;
 
-/// The most objects one import makes (paths, images, lines of type, and the copies of mask art
-/// each masked object takes): half of what a saved document may hold to open again
+/// The most objects one import makes (paths, images and their opacity masks, lines of type, and the
+/// copies of mask art each masked object takes): half of what a saved document may hold to open again
 /// ([`vectorcraft_doc::node::MAX_READ_NODES`]: 4M, 512K in the web build), leaving room for the
 /// groups, clips and layers around them. A page of a million paths still comes in whole, as an
 /// SVG or CAD drawing of two million objects does. What it stops is a small file drawing one form
@@ -76,6 +76,10 @@ pub(super) const GROUP_TAKEN_APART: &str = "a see-through group that hides the a
 /// or the fill and stroke of one, overlap, is over other art of its knockout group.
 pub(super) const GROUP_SHOWS_BELOW: &str = "a group in a knockout group holds see-through art that overlaps: \
      the art below the group, which it should hide, may show through it";
+
+/// Warning: an object and its form keep separate soft masks over other art of their knockout group.
+pub(super) const MASKS_SHOW_BELOW: &str = "an object with a soft mask is alone in a form with another one in a knockout group, \
+     and the two can't be one mask: the art below it, which it should hide, may show through it";
 
 /// Warning: [`MAX_OBJECTS`] left no room for the group of an element of a knockout group that a color key,
 /// an explicit mask or an image mask bounds.

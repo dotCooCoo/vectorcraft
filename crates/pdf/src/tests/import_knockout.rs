@@ -1,7 +1,7 @@
 //! Elements of a knockout group that hold opacities and soft masks: each hides the art of the group
 //! below it, whatever its opacity (ISO 32000-1, 11.4.6 and 11.6.4.4), and its objects stay paths.
 
-use vectorcraft_color::Paint;
+use vectorcraft_color::{BlendMode, Paint};
 use vectorcraft_doc::{Document, Knockout, Node, NodeKind};
 use vectorcraft_testkit::pdf::{PdfPage, first_extra, pdf_with};
 use vectorcraft_testkit::raster::{assert_rgb, render_artboard};
@@ -118,10 +118,48 @@ fn a_see_through_object_cut_by_the_box_of_a_form_hides_the_art_of_a_knockout_gro
             }
         }
     }
-    // An object with a mask of its own, which stays on it below the mask of the form.
-    let d = drawn_after(UNDER, "/S gs /X1 Do", ("", 50, "/B gs /H gs 0 0 1 rg 10 40 70 20 re f"));
-    assert_colors(&d, &[(5, GREEN), (20, quarter), (45, half), (55, GREEN)]);
-    assert_eq!(masks(&d), 2);
+}
+
+/// An object or a group with a soft mask, alone in a form with another one, hides the art of the knockout
+/// group below it also where its own mask hides it: one opacity mask is both. The box of the form cuts it or
+/// not.
+#[test]
+fn a_masked_object_or_group_alone_in_a_masked_form_hides_the_art_of_a_knockout_group_below_it() {
+    let (quarter, half) = ([191, 191, 255], [128, 128, 255]);
+    let blue = "0 0 1 rg 10 40 70 20 re f";
+    for width in [50, 100] {
+        let d = drawn_after(UNDER, "/S gs /X1 Do", ("", width, &format!("/B gs /H gs {blue}")));
+        // Right of x = 60 its own mask hides the object.
+        let [at_55, at_70] = if width == 50 { [GREEN; 2] } else { [half, WHITE] };
+        assert_colors(&d, &[(5, GREEN), (20, quarter), (45, half), (55, at_55), (70, at_70), (85, GREEN)]);
+        assert_eq!(masks(&d), 1, "{width}");
+    }
+    // The outer form and the inner one, each at 50% left of x = 30, round the object with its own mask.
+    let d = page_with("", true, &format!("{UNDER} /S gs /X1 Do"), &[("", 100, "/S gs /X2 Do"), ("", 100, &format!("/B gs {blue}"))]).document;
+    assert_colors(&d, &[(5, GREEN), (20, quarter), (45, [0, 0, 255]), (70, WHITE), (85, GREEN)]);
+    assert_eq!(masks(&d), 1);
+    // A group of two objects.
+    let two = "0 0 1 rg 10 40 20 20 re f 1 0 0 rg 50 40 30 20 re f";
+    let d = page_with("", true, &format!("{UNDER} /S gs /X1 Do"), &[("", 100, "/B gs /X2 Do"), ("", 100, two)]).document;
+    assert_colors(&d, &[(5, GREEN), (20, half), (40, GREEN), (55, [255, 0, 0]), (70, WHITE), (85, GREEN)]);
+    assert_eq!((masks(&d), groups(&d, Knockout::Off)), (1, (vec![2], 0)));
+}
+
+/// A form and its only object keep their masks and blend modes when both blend. The import warns when
+/// the form is over other art of the knockout group.
+#[test]
+fn separate_soft_masks_over_other_art_of_a_knockout_group_are_noted() {
+    let inner = ("", 100, "/B gs /QM gs 0 0 1 rg 10 40 70 20 re f");
+    let noted = |r: &ImportReport| r.warnings.iter().any(|w| w.contains("the two can't be one mask"));
+    for (other, warns) in [(UNDER, true), (BESIDE, false)] {
+        let r = page("", true, other, "/S gs /M gs /X1 Do", inner);
+        assert_eq!(noted(&r), warns, "{other}: {:?}", r.warnings);
+        let d = r.document;
+        assert_eq!(masks(&d), 2, "{other}");
+        assert_eq!(all(&d).iter().filter(|n| n.blend == BlendMode::Multiply).count(), 2, "{other}");
+    }
+    let r = page("", true, UNDER, "/S gs /X1 Do", inner);
+    assert!(!noted(&r), "{:?}", r.warnings);
 }
 
 /// Without a knockout group round it, the object in the box keeps its opacity and the form its own, and

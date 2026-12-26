@@ -2,8 +2,8 @@ use super::actual_text::ActualGlyph;
 use super::cid::{CidText, FontInfo, comparable, font_chars, identify_glyph, matching_face, replacement, unify_radical};
 use super::entry::{
     AI_VIEW, ALPHA_KEY, CLIPS_LEFT_OUT, CONFLICTING_GLYPHS_NOTE, GLYPHS_PARTED, GROUP_SHOWS_BELOW, GROUP_TAKEN_APART, MASK_HIDES_BELOW, MASK_SHARED,
-    MAX_NESTED, OUTLINED_TEXT_NOTE, OVERPRINT_UNREAD, OVERPRINT_ZERO_MODE, PATTERN_REUSE, RESHAPED_TEXT_NOTE, TEXT_LINE_OUTLINES, TEXT_OUTLINES,
-    TOO_MANY_OBJECTS, UNMATCHED_GLYPHS_NOTE, UNNAMED_CHARACTERS_NOTE, UNSORTED, max_objects,
+    MASKS_SHOW_BELOW, MAX_NESTED, OUTLINED_TEXT_NOTE, OVERPRINT_UNREAD, OVERPRINT_ZERO_MODE, PATTERN_REUSE, RESHAPED_TEXT_NOTE, TEXT_LINE_OUTLINES,
+    TEXT_OUTLINES, TOO_MANY_OBJECTS, UNMATCHED_GLYPHS_NOTE, UNNAMED_CHARACTERS_NOTE, UNSORTED, max_objects,
 };
 use super::reshaped;
 use super::state::{
@@ -431,10 +431,12 @@ impl<'p> Builder<'p> {
     /// Add `n`, drawn now, to the art, after the glyphs kept as outlines before it: left out (with a
     /// warning) once the import's objects are spent ([`TOO_MANY_OBJECTS`]). A group is one painted object
     /// too, such as a gradient cut at its ends, the patches of a mesh or glyphs that replace each other.
-    /// It takes the blend mode of the graphics state, and its art has none.
+    /// The opacity mask of an image or of an image mask is one object more, and without room for both
+    /// neither is added. `n` takes the blend mode of the graphics state, and its art has none.
     pub(super) fn push_node(&mut self, mut n: Node) {
         self.write_glyphs();
-        let Some(left) = self.objects_left.checked_sub(1) else {
+        let objects = 1 + usize::from(n.extras().mask.is_some());
+        let Some(left) = self.objects_left.checked_sub(objects) else {
             self.lines.remove(&n.id);
             self.warn(TOO_MANY_OBJECTS);
             return;
@@ -749,30 +751,106 @@ impl<'p> Builder<'p> {
         if blend != BlendMode::Normal {
             only.blend = blend;
         }
-        let Some(m) = mask else { return only };
-        let m = self.fresh_mask(m);
-        self.masked_object(only, m)
+        match mask {
+            Some(m) => self.through_group_mask(only, m),
+            None => only,
+        }
+    }
+
+    /// The object `n`, all the art of a group, drawn through a copy of `mask`, the mask of the group. One with
+    /// a mask of its own gets one mask that is both ([`Self::both_masks`]).
+    fn through_group_mask(&mut self, mut n: Node, mask: OpacityMask) -> Node {
+        let mask = self.fresh_mask(mask);
+        let own = n.extras_if_any().and_then(|e| e.mask.take());
+        match own {
+            None => self.masked_object(n, mask),
+            Some(own) => n.with_mask(Some(Box::new(self.both_masks(*own, mask)))),
+        }
+    }
+
+    /// Of `own`, the mask of an object, and `of_group`, that of the group round it: is `own` the one whose
+    /// art is drawn through the other to make one mask that is both ([`Self::both_masks`])? It is one that
+    /// hides all that is outside its art ([`hides_outside`]), and where both do, the one that nests less
+    /// deep then. `None`: neither does, or the mask would nest deeper than the two do and may be deeper than
+    /// a document can nest, where it would be left out ([`vectorcraft_doc::Document::limit_depth`]). Half of
+    /// that depth is left to the layers and the groups that the object goes in.
+    fn own_mask_holds(&mut self, own: &OpacityMask, of_group: &OpacityMask) -> Option<bool> {
+        let [own_depth, group_depth] = [own, of_group].map(|m| self.mask_copy(m).depth);
+        // Art with a mask already goes in a group.
+        let depth = |m: &OpacityMask, art: usize, other: usize| {
+            let art = art + usize::from(m.art.extras().mask.is_some());
+            hides_outside(m).then_some(art.max(other + 1))
+        };
+        let (in_own, in_group) = (depth(own, own_depth, group_depth), depth(of_group, group_depth, own_depth));
+        let own_holds = in_own.is_some_and(|a| in_group.is_none_or(|b| a <= b));
+        let both = if own_holds { in_own } else { in_group }?;
+        let apart = group_depth.max(own_depth + 1);
+        (both <= apart || self.stack.len() + both <= vectorcraft_doc::MAX_DEPTH / 2).then_some(own_holds)
+    }
+
+    /// One mask that lets through what `own` lets through of `of_group`: the art of one of them drawn through
+    /// the other ([`Self::own_mask_holds`]).
+    fn both_masks(&mut self, own: OpacityMask, of_group: OpacityMask) -> OpacityMask {
+        let own_holds = self.own_mask_holds(&own, &of_group).unwrap_or_else(|| hides_outside(&own));
+        let (mut mask, other) = if own_holds { (own, of_group) } else { (of_group, own) };
+        let mut art = if mask.art.extras().mask.is_some() {
+            Node::group(self.id(), vec![mask.art])
+        } else {
+            // The id it has may tell what a copy of it holds without the other mask ([`Self::mask_copy`]).
+            let mut art = Arc::unwrap_or_clone(mask.art);
+            art.id = self.id();
+            art
+        };
+        art.extras_mut().mask = Some(Box::new(other));
+        mask.art = Arc::new(art);
+        mask
+    }
+
+    /// Can the object `only` of a group take `mask`, the mask of the group? One with a mask of its own does in
+    /// a knockout group, where that mask would lessen what the group knocks out (ISO 32000-1, 11.4.6 and
+    /// 11.6.4.3), unless it is one of [`Self::stencil_masks`], which bounds the shape. It stays in the
+    /// group when the two can't be one mask ([`Self::own_mask_holds`]), and when its fills and strokes show
+    /// through each other.
+    fn takes_mask(&mut self, only: &Node, mask: Option<&OpacityMask>) -> bool {
+        let Some((mask, own)) = mask.zip(only.extras().mask.as_deref()) else { return true };
+        self.open_groups.in_knockout()
+            && !self.stencil_masks.contains(&own.art.id)
+            && !paints_show_through(only)
+            && self.own_mask_holds(own, mask).is_some()
+    }
+
+    /// Warns when a lone object with a soft mask stays in a masked form over other art of its knockout group.
+    fn note_masks_apart(&mut self, children: &[Arc<Node>]) {
+        if let [only] = clip_chain(children).1
+            && self.has_soft_mask(only)
+            && children.iter().any(|n| self.is_over_art(n))
+        {
+            self.warn(MASKS_SHOW_BELOW);
+        }
     }
 
     /// Can the object `only` of a group take what the group has ([`Self::folded`]): its blend mode,
-    /// isolation (`isolate`) and mask (`masks`)?
-    fn takes_group(&self, only: &Arc<Node>, blend: BlendMode, isolate: bool, masks: bool) -> bool {
+    /// isolation (`isolate`) and `mask`? One with a mask and a blend mode of its own does not take the
+    /// mask of a group with another blend mode, unless the group isolates, so that both blend modes stay.
+    fn takes_group(&mut self, only: &Arc<Node>, blend: BlendMode, isolate: bool, mask: Option<&OpacityMask>) -> bool {
+        let both_blend = !isolate && blend != BlendMode::Normal && only.blend != BlendMode::Normal;
         (!only.is_container() || (blend == BlendMode::Normal && self.open_groups.draws_elements() && blended_shading(only)))
             && (!isolate || isolates_inside(only, &self.cell_blends))
-            && (!masks || only.extras().mask.is_none())
+            && !(both_blend && mask.is_some() && only.extras().mask.is_some())
+            && self.takes_mask(only, mask)
     }
 
     /// Does an object that is all of `art`, in the clips of a form in a knockout group, take the blend mode,
-    /// isolation (`isolate`) and mask (`masks`) of the form in the clips, as it does without them? One with
+    /// isolation (`isolate`) and `mask` of the form in the clips, as it does without them? One with
     /// a blend mode that the form's would replace does not, nor one whose fills and strokes show through
     /// each other: as an element of the knockout group they would not ([`lift_opacity`]). The import says
     /// so when other art is below the clipped object ([`GROUP_SHOWS_BELOW`]).
-    fn folds_in_clips(&mut self, children: &[Arc<Node>], art: &[Arc<Node>], blend: BlendMode, isolate: bool, masks: bool) -> bool {
+    fn folds_in_clips(&mut self, children: &[Arc<Node>], art: &[Arc<Node>], blend: BlendMode, isolate: bool, mask: Option<&OpacityMask>) -> bool {
         let [only] = art else { return false };
         if !self.open_groups.draws_elements() || only.is_container() {
             return false;
         }
-        if !isolate && children.first().is_some_and(|n| Arc::ptr_eq(n, only)) && self.takes_group(only, blend, isolate, masks) {
+        if !isolate && children.first().is_some_and(|n| Arc::ptr_eq(n, only)) && self.takes_group(only, blend, isolate, mask) {
             // With no clip round it, it takes them all, and hides the art below it.
             return false;
         }
@@ -782,7 +860,7 @@ impl<'p> Builder<'p> {
             }
             return false;
         }
-        (isolate || blend == BlendMode::Normal || only.blend == BlendMode::Normal) && self.takes_group(only, blend, isolate, masks)
+        (isolate || blend == BlendMode::Normal || only.blend == BlendMode::Normal) && self.takes_group(only, blend, isolate, mask)
     }
 
     /// Is something of `n`, or of an object in it, less than opaque: an opacity, a gradient stop or a soft
@@ -986,7 +1064,7 @@ impl<'p> Builder<'p> {
                 let (depth, art) = clip_chain(&children);
                 let merges = composited
                     && self.open_groups.draws_elements()
-                    && matches!(art, [only] if takes_transparency(only, blend != BlendMode::Normal, isolate, mask.is_some()));
+                    && matches!(art, [only] if takes_transparency(only, blend != BlendMode::Normal, isolate) && self.takes_mask(only, mask.as_ref()));
                 // The opacity of the form goes to an object that blends in a clip, as it does without the
                 // clip: left on a group round the clip, it keeps the object from the art below.
                 let reaches_in = composited
@@ -995,7 +1073,7 @@ impl<'p> Builder<'p> {
                     && mask.is_none()
                     && self.open_groups.draws_elements()
                     && matches!(art, [only] if only.blend != BlendMode::Normal && (!only.is_container() || blended_shading(only)));
-                let folds = composited && self.folds_in_clips(&children, art, blend, isolate, mask.is_some());
+                let folds = composited && self.folds_in_clips(&children, art, blend, isolate, mask.as_ref());
                 // Round nothing but a group that knocks out now, the form knocks out too when it can't be
                 // that group: the elements of the group are its own.
                 let lone = inner && composited && !merges && art.len() == 1;
@@ -1029,7 +1107,7 @@ impl<'p> Builder<'p> {
                     None
                 } else if let [only] = children.as_slice()
                     && !knockout
-                    && self.takes_group(only, blend, isolate, mask.is_some())
+                    && self.takes_group(only, blend, isolate, mask.as_ref())
                 {
                     // A single object in a group: fold opacity, blend and mask into the object. In a
                     // knockout group that goes for a blended gradient or mesh in a clip group or a group
@@ -1042,10 +1120,10 @@ impl<'p> Builder<'p> {
                     if blend != BlendMode::Normal {
                         only.blend = blend;
                     }
-                    if let Some(m) = mask {
-                        only.extras_mut().mask = Some(Box::new(self.fresh_mask(m)));
-                    }
-                    Some(only)
+                    Some(match mask {
+                        Some(m) => self.through_group_mask(only, m),
+                        None => only,
+                    })
                 } else if let [only] = children.as_slice()
                     && matches!(only.kind, NodeKind::Group { clip: false, .. })
                     && only.knockout == Knockout::On
@@ -1065,6 +1143,9 @@ impl<'p> Builder<'p> {
                     let off = !knockout && self.open_groups.in_knockout();
                     let mut inside = 1.0;
                     if off {
+                        if mask.is_some() {
+                            self.note_masks_apart(&children);
+                        }
                         open_blended_glyphs(&mut children);
                         inside = take_lone_opacity(&mut children);
                     }
@@ -2736,7 +2817,6 @@ impl<'p> Builder<'p> {
     /// overprints when the interpreter says the image does ([`Self::image_overprint`]). With
     /// `opaque` the colorized image is opaque ([`vectorcraft_doc::NodeExtras::colorize_opaque`]), as
     /// an image in one ink is; without it, its white pixels are clear, as a stencil mask's are.
-    /// The opacity mask counts as an additional object after the image is added.
     pub(super) fn add_image_masked(
         &mut self,
         key: u128,
@@ -2749,15 +2829,11 @@ impl<'p> Builder<'p> {
         let opaque = opaque && colorize.is_some();
         let overprint = colorize.as_ref().is_some_and(|p| self.image_overprint(p));
         let Some(mut n) = self.image_node(key, make, xf) else { return };
-        let has_mask = mask.is_some();
         n.extras_mut().mask = mask.map(Box::new);
         n.extras_mut().colorize = colorize.map(Box::new);
         n.extras_mut().colorize_overprint = overprint;
         n.extras_mut().colorize_opaque = opaque;
         self.push_node(n);
-        if has_mask {
-            self.objects_left = self.objects_left.saturating_sub(1);
-        }
     }
 
     /// The image of key `key` (its blob made by `make` the first time), placed by `xf`. `None`,
@@ -3385,24 +3461,24 @@ impl MaskCopy {
     /// so it is not looked through again for each of them. Art with more than [`MAX_MASKS_IN_MASK`] objects
     /// in the masks in it gets `usize::MAX` points: there is never room to copy it.
     fn of(art: &Node, counted: &HashMap<NodeId, MaskCopy>) -> Self {
-        let mut copy = Self { objects: 0, points: 0, unshared: 0 };
+        let mut copy = Self { objects: 0, points: 0, unshared: 0, depth: 0 };
         let mut in_masks = 0usize;
-        // Each object still to be looked at, and whether it is of a mask in `art`.
-        let mut left = vec![(art, false)];
-        while let Some((n, inside)) = left.pop() {
+        // Each object still to be looked at, whether it is of a mask in `art`, and how deep it is.
+        let mut left = vec![(art, false, 1usize)];
+        while let Some((n, inside, depth)) = left.pop() {
             let (points, unshared) = points_of(n);
-            copy.add(Self { objects: 1, points, unshared });
+            copy.add(Self { objects: 1, points, unshared, depth });
             in_masks = in_masks.saturating_add(usize::from(inside));
             if let Some(m) = n.extras().mask.as_deref() {
                 match counted.get(&m.art.id) {
                     Some(known) => {
-                        copy.add(*known);
+                        copy.add(Self { depth: depth.saturating_add(known.depth), ..*known });
                         in_masks = in_masks.saturating_add(known.objects);
                     }
-                    None => left.push((&*m.art, true)),
+                    None => left.push((&*m.art, true, depth + 1)),
                 }
             }
-            left.extend(n.children().into_iter().flatten().map(|c| (&**c, inside)));
+            left.extend(n.children().into_iter().flatten().map(|c| (&**c, inside, depth + 1)));
         }
         if in_masks > MAX_MASKS_IN_MASK {
             copy.points = usize::MAX;
@@ -3419,6 +3495,7 @@ impl MaskCopy {
         self.objects = self.objects.saturating_add(other.objects);
         self.points = self.points.saturating_add(other.points);
         self.unshared = self.unshared.saturating_add(other.unshared);
+        self.depth = self.depth.max(other.depth);
     }
 }
 
@@ -3707,15 +3784,22 @@ fn leaves_art_apart(n: &Node) -> bool {
 }
 
 /// Can `n`, all the art of a form in a knockout group, take the transparency of the form: its opacity,
-/// and its blend mode (`blends`), isolation (`isolates`) and mask (`masks`) if it has them? It can when it
-/// is a group with a knockout flag of its own, and has no mask or blend mode where the form's would
-/// replace it. In a form that isolates, a blend mode of `n` has nothing to blend with. A blend mode of
-/// the form stays off a group with a mask, which is drawn in Normal mode in a knockout group.
-fn takes_transparency(n: &Node, blends: bool, isolates: bool, masks: bool) -> bool {
+/// and its blend mode (`blends`) and isolation (`isolates`) if it has them? Its mask is for
+/// [`Builder::takes_mask`] to tell. It can when it is a group with a knockout flag of its own, and has no
+/// blend mode where the form's would replace it. In a form that isolates, a blend mode of `n` has nothing
+/// to blend with. A blend mode of the form stays off a group with a mask, which is drawn in Normal mode in
+/// a knockout group.
+fn takes_transparency(n: &Node, blends: bool, isolates: bool) -> bool {
     matches!(n.kind, NodeKind::Group { clip: false, .. })
         && n.knockout != Knockout::Neutral
         && (n.blend == BlendMode::Normal || !(blends || isolates))
-        && (n.extras().mask.is_none() || !(masks || blends))
+        && (n.extras().mask.is_none() || !blends)
+}
+
+/// Does `m` hide all that is outside its art? Its art drawn through another mask then masks as both do
+/// ([`Builder::both_masks`]).
+fn hides_outside(m: &OpacityMask) -> bool {
+    m.clip && !m.invert && !m.disabled
 }
 
 /// Does `n` hide everything below it wherever it paints? `false` also when that is not told here: only
@@ -3899,7 +3983,7 @@ mod tests {
             // Two objects share a mask counted before, which holds just as many objects as a copy may.
             let mut counted = HashMap::new();
             let read = Arc::new(Node::group(b.id(), vec![]));
-            counted.insert(read.id, MaskCopy { objects: MAX_MASKS_IN_MASK, points: 1, unshared: 0 });
+            counted.insert(read.id, MaskCopy { objects: MAX_MASKS_IN_MASK, points: 1, unshared: 0, depth: 1 });
             let masked = |id: NodeId| {
                 let mut n = Node::group(id, vec![]);
                 n.extras_mut().mask = Some(Box::new(OpacityMask { art: Arc::clone(&read), ..OpacityMask::new(Node::group(id, vec![]), true) }));
@@ -4425,6 +4509,78 @@ mod tests {
                 [Arc::new(Node::group(b.id(), art.to_vec()))]
             };
             assert_eq!([1.0, 0.5].map(|o| several(&patches(b, o))), [false, true]);
+        });
+    }
+
+    /// An image, or the area of an image mask, takes one of the objects left and its opacity mask another.
+    /// With room for one of the two only, neither is added.
+    #[test]
+    fn an_object_and_its_opacity_mask_count_before_they_are_added() {
+        for (objects, added, left) in [(3, 1, 1), (2, 1, 0), (1, 0, 1)] {
+            with_builder(objects, usize::MAX, |b| {
+                let mut square = || Node::path(b.id(), PathData::from_bezpath(&Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1)), Appearance::default());
+                let (area, mask) = (square(), square());
+                b.push_node(area.with_mask(Some(Box::new(OpacityMask::new(mask, true)))));
+                assert_eq!((b.stack[0].children.len(), b.objects_left), (added, left), "{objects}");
+                assert_eq!(b.warnings.iter().any(|w| w == TOO_MANY_OBJECTS), added == 0, "{objects}");
+            });
+        }
+    }
+
+    /// An object with a mask of its own takes the mask of the group round it in a knockout group only. The
+    /// art of one that hides what is outside it goes through the other, in a group when it has a mask
+    /// already. When neither hides that, or the object's own mask bounds its shape, the group keeps its mask.
+    #[test]
+    fn an_object_takes_a_second_mask_when_one_of_them_hides_what_is_outside_it() {
+        with_builder(100, usize::MAX, |b| {
+            let square = |b: &mut Builder<'_>| {
+                Node::path(b.id(), PathData::from_bezpath(&Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1)), Appearance::default())
+            };
+            let hides = OpacityMask::new(square(b), true);
+            let shows = OpacityMask::new(square(b), false);
+            let inverts = OpacityMask { invert: true, ..OpacityMask::new(square(b), true) };
+            let object = |b: &mut Builder<'_>, own: &OpacityMask| square(b).with_mask(Some(Box::new(own.clone())));
+            let first = object(b, &hides);
+            assert!(!b.takes_mask(&first, Some(&shows)), "in no knockout group");
+            b.open_groups.push();
+            b.open_groups.set_knockout();
+            for (own, of_group, takes) in
+                [(&hides, &hides, true), (&hides, &shows, true), (&inverts, &hides, true), (&shows, &shows, false), (&inverts, &shows, false)]
+            {
+                let n = object(b, own);
+                assert_eq!(b.takes_mask(&n, Some(of_group)), takes, "{own:?} in {of_group:?}");
+                assert!(b.takes_mask(&n, None));
+            }
+            // Each blend mode stays when both have one.
+            let mut blended = object(b, &hides);
+            blended.blend = BlendMode::Multiply;
+            let blended = Arc::new(blended);
+            assert!(b.takes_group(&blended, BlendMode::Normal, false, Some(&shows)));
+            assert!(!b.takes_group(&blended, BlendMode::Screen, false, Some(&shows)));
+
+            // The mask of a group as deep as a document can nest does not get deeper.
+            let deep = |b: &mut Builder<'_>, clip: bool| {
+                let art = (1..vectorcraft_doc::MAX_DEPTH).fold(square(b), |art, _| Node::group(b.id(), vec![Arc::new(art)]));
+                OpacityMask::new(art, clip)
+            };
+            let (deep_hides, deep_shows) = (deep(b, true), deep(b, false));
+            assert_eq!(b.mask_copy(&deep_hides).depth, vectorcraft_doc::MAX_DEPTH);
+            assert_eq!(b.own_mask_holds(&hides, &deep_hides), Some(false));
+            assert_eq!(b.own_mask_holds(&hides, &deep_shows), None);
+
+            b.stencil_masks.insert(hides.art.id);
+            assert!(!b.takes_mask(&first, Some(&shows)), "a mask that bounds the shape");
+
+            // Whichever of the two hides what is outside it holds the other.
+            for (a, c) in [(&hides, &shows), (&shows, &hides), (&inverts, &hides)] {
+                let both = b.both_masks(a.clone(), c.clone());
+                let other = if a.art.id == hides.art.id { c } else { a };
+                assert_eq!((both.clip, both.invert, both.art.children().is_none()), (true, false, true));
+                assert_eq!(both.art.extras().mask.as_deref(), Some(other));
+                let third = b.both_masks(both.clone(), shows.clone());
+                assert_eq!(third.art.children().map(Vec::as_slice), Some(std::slice::from_ref(&both.art)));
+                assert_eq!(third.art.extras().mask.as_deref(), Some(&shows));
+            }
         });
     }
 

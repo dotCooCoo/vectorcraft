@@ -91,6 +91,9 @@ pub(super) struct MaskCopy {
     /// gradients, stops that color an image, one for each subpath and one for each 256 anchors of a path.
     /// The anchors, and the stops of the fills and strokes of an object, are shared until a copy changes.
     pub(super) unshared: usize,
+    /// How deep its objects nest, 1 for art that is one object. The art of a mask is one deeper than the
+    /// object it masks.
+    pub(super) depth: usize,
 }
 
 /// The text object that an object drawn through a soft mask is of.

@@ -3,7 +3,7 @@
 //! (ISO 32000-1, 11.4.6 and 11.6.4.2). A soft mask is an opacity (11.6.4.3): the image replaces the art
 //! below it in all of its rectangle. When the graphics state sets `/AIS`, a soft mask bounds the shape too.
 
-use vectorcraft_doc::{Document, Knockout, NodeKind};
+use vectorcraft_doc::{Document, Knockout, NodeKind, OpacityMask};
 use vectorcraft_testkit::pdf::{PdfPage, first_extra, pdf_with};
 use vectorcraft_testkit::raster::{assert_rgb, render_artboard};
 
@@ -19,7 +19,10 @@ const CUT: &str = "0 50 m 50 0 l 100 50 l 50 100 l h W n";
 
 /// The graphics states of the page and its groups: /H is 50% opaque, /S takes alpha as shape, /O takes it as
 /// opacity, and /N does not say which.
-const STATES: &str = "/ExtGState << /H << /ca 0.5 >> /S << /AIS true >> /O << /AIS false >> /N << /ca 1 >> >>";
+const STATES: &str = "/H << /ca 0.5 >> /S << /AIS true >> /O << /AIS false >> /N << /ca 1 >>";
+
+/// A soft mask that is 50% all over the page.
+const FAINT: &str = "0.5 g 0 0 100 100 re f";
 
 /// An image of 8 × 1 pixels, whose left four have the samples `keyed` and the others `white`.
 struct Pixels {
@@ -62,6 +65,17 @@ fn page(pixels: &Pixels, clear: Clear, knockout: bool, draw: &str) -> Vec<u8> {
 /// [`page`] with `on_page` drawn on the yellow, where /X0 is the group and /I the image. In the group, /N is
 /// a knockout group of its own, of a green square right of the image and the image.
 fn page_with(pixels: &Pixels, clear: Clear, knockout: bool, draw: &str, on_page: &str) -> Vec<u8> {
+    page_and_form(pixels, clear, knockout, draw, on_page, "")
+}
+
+/// [`page`] where the group draws the form /F, which draws `in_form`, through the soft mask [`FAINT`].
+fn page_with_masked_form(pixels: &Pixels, clear: Clear, knockout: bool, in_form: &str) -> Vec<u8> {
+    page_and_form(pixels, clear, knockout, "/D gs /F Do", "/X0 Do", in_form)
+}
+
+/// [`page_with`] with the form /F, a group that draws `in_form`, and the graphics state /D, which has the
+/// soft mask [`FAINT`], for the group to use.
+fn page_and_form(pixels: &Pixels, clear: Clear, knockout: bool, draw: &str, on_page: &str, in_form: &str) -> Vec<u8> {
     let x = first_extra(1);
     let mask = match clear {
         Clear::ColorKey => format!("/Mask {}", pixels.key),
@@ -74,7 +88,8 @@ fn page_with(pixels: &Pixels, clear: Clear, knockout: bool, draw: &str, on_page:
         stream(&format!("/Type /XObject /Subtype /Image /Width 8 /Height 1 {entries} /Filter /ASCIIHexDecode"), &format!("{samples}>"))
     };
     let form = |group: &str, inner: &str, content: &str| {
-        let resources = format!("/XObject << /I {} 0 R /M {} 0 R {inner} >> {STATES}", x + 1, x + 2);
+        let faint = format!("/D << /SMask << /S /Luminosity /G {} 0 R >> >>", x + 8);
+        let resources = format!("/XObject << /I {} 0 R /M {} 0 R {inner} >> /ExtGState << {STATES} {faint} >>", x + 1, x + 2);
         stream(
             &format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency {group} >> /Resources << {resources} >>"),
             content,
@@ -82,7 +97,7 @@ fn page_with(pixels: &Pixels, clear: Clear, knockout: bool, draw: &str, on_page:
     };
     let samples = format!("{}{}", pixels.keyed.repeat(4), pixels.white.repeat(4));
     let extra = [
-        form(if knockout { "/K true" } else { "" }, &format!("/N {} 0 R", x + 6), &format!("0 0.5 0 rg 0 0 100 100 re f {draw}")),
+        form(if knockout { "/K true" } else { "" }, &format!("/N {} 0 R /F {} 0 R", x + 6, x + 7), &format!("0 0.5 0 rg 0 0 100 100 re f {draw}")),
         image(&format!("/ColorSpace {} /BitsPerComponent 8 {mask}", pixels.space), &samples),
         // A sample of 1 leaves the pixel out.
         image("/ImageMask true /BitsPerComponent 1", "F0"),
@@ -90,9 +105,11 @@ fn page_with(pixels: &Pixels, clear: Clear, knockout: bool, draw: &str, on_page:
         image("/ImageMask true /BitsPerComponent 1", "FF"),
         image("/ColorSpace /DeviceGray /BitsPerComponent 8", "80808080FFFFFFFF"),
         form("/K true", "", &format!("0 0.5 0 rg 60 40 30 20 re f {}", drawn("", "I"))),
+        form("", "", in_form),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /CS /DeviceGray >>", FAINT),
     ];
     let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
-    let resources = format!("/XObject << /X0 {x} 0 R /I {} 0 R >> {STATES}", x + 1);
+    let resources = format!("/XObject << /X0 {x} 0 R /I {} 0 R >> /ExtGState << {STATES} >>", x + 1);
     let page = PdfPage { resources, ..PdfPage::new(100.0, 100.0, &format!("1 1 0 rg 0 0 100 100 re f {on_page}")) };
     pdf_with(&[page], &extra, None)
 }
@@ -121,6 +138,17 @@ fn masked_images(d: &Document) -> (usize, usize) {
         grouped += usize::from(n.knockout == Knockout::Off && matches!(n.children().map(Vec::as_slice), Some([only]) if masked(only)));
     });
     (images, grouped)
+}
+
+/// How many opacity masks of `d` are an image of 8 × 1 pixels, as the soft masks of [`page`] are, that is
+/// drawn through another mask.
+fn masks_in_one(d: &Document) -> usize {
+    let mut found = 0;
+    d.walk(|n| {
+        let masks = |m: &OpacityMask| matches!(&m.art.kind, NodeKind::Image(i) if (i.width, i.height) == (8, 1)) && m.art.extras().mask.is_some();
+        found += usize::from(n.extras().mask.as_deref().is_some_and(masks));
+    });
+    found
 }
 
 /// In a knockout group, the art below an image shows where a color key or an explicit mask leaves the image
@@ -199,6 +227,54 @@ fn a_soft_mask_of_an_image_in_a_nested_knockout_group_hides_the_art_of_the_outer
     for pixels in [&CMYK, &INK, &RGB, &GRAY] {
         let d = import(&page(pixels, Clear::Soft, true, "/N Do")).unwrap();
         assert_colors(&d, YELLOW, WHITE, pixels.space);
+    }
+}
+
+/// An image with a soft mask that is all of a form with another one replaces the art of the knockout group in
+/// all of its rectangle too. One mask is both, at the resolution of the image's own. White at 50% on the yellow
+/// below the group is (1, 1, 0.5), and blue or black at 25% leaves three quarters of the yellow.
+#[test]
+fn a_soft_masked_image_alone_in_a_masked_form_hides_the_art_of_the_knockout_group_below_it() {
+    let faint = [255, 255, 128];
+    for clip in ["", CUT] {
+        let image = drawn(clip, "I");
+        for pixels in [&CMYK, &INK, &RGB, &GRAY] {
+            for clear in [Clear::Soft, Clear::SoftAndExplicit] {
+                let d = import(&page_with_masked_form(pixels, clear, true, &image)).unwrap();
+                let what = format!("{} {clear:?} {clip}", pixels.space);
+                assert_colors(&d, YELLOW, faint, &what);
+                assert_eq!(masks_in_one(&d), 1, "{what}");
+            }
+        }
+        for (pixels, quarter) in [(&RGB, [191, 191, 64]), (&GRAY, [191, 191, 0])] {
+            let d = import(&page_with_masked_form(pixels, Clear::Half, true, &image)).unwrap();
+            assert_colors(&d, quarter, faint, &format!("{} {clip}", pixels.space));
+        }
+    }
+}
+
+/// The two masks stay apart outside a knockout group, where the green shows through both, when the form holds
+/// another object, and when the mask of the image is a shape, which leaves the green where it is clear.
+#[test]
+fn a_masked_form_keeps_its_mask_apart_from_one_that_its_image_needs() {
+    let image = drawn("", "I");
+    for pixels in [&CMYK, &INK, &RGB, &GRAY] {
+        let d = import(&page_with_masked_form(pixels, Clear::Soft, false, &image)).unwrap();
+        // White at 50% on (0, 0.5, 0).
+        assert_colors(&d, GREEN, [128, 192, 128], pixels.space);
+        assert_eq!(masks_in_one(&d), 0, "{}", pixels.space);
+
+        let d = import(&page_with_masked_form(pixels, Clear::Soft, true, &format!("{image} 0 g 60 40 10 20 re f"))).unwrap();
+        let drawn_two = render_artboard(&d);
+        // Black at 50% on the yellow.
+        for (at, want) in [(5, GREEN), (40, [255, 255, 128]), (65, [128, 128, 0]), (80, GREEN)] {
+            assert_rgb(&drawn_two, at, 50, want, 5);
+        }
+        assert_eq!(masks_in_one(&d), 0, "{}", pixels.space);
+
+        let d = import(&page_with_masked_form(pixels, Clear::Soft, true, &drawn("/S gs", "I"))).unwrap();
+        assert_colors(&d, GREEN, [255, 255, 128], pixels.space);
+        assert_eq!((masks_in_one(&d), masked_images(&d)), (0, (1, 1)), "{}", pixels.space);
     }
 }
 
@@ -288,12 +364,12 @@ fn a_soft_masked_image_drawn_in_and_outside_a_knockout_group_opens_as_each_place
     }
 }
 
-/// The page has two squares and two images with an opacity mask each. A limit of five keeps both images
-/// without a warning. A limit of four keeps one image and warns.
+/// The page has two squares and two images with an opacity mask each, six objects. With room for an image and
+/// not for its mask, the image is left out, and the import says so.
 #[test]
 fn the_opacity_masks_of_images_count_toward_the_objects_of_an_import() {
     let file = page(&RGB, Clear::Soft, true, &format!("{} {}", drawn("", "I"), drawn("", "I")));
-    for (limit, images) in [(5, 2), (4, 1)] {
+    for (limit, images) in [(6, 2), (5, 1), (4, 1), (3, 0)] {
         let old = crate::import::TEST_MAX_OBJECTS.replace(limit);
         let r = crate::import::read(&file, &ImportOptions::default());
         crate::import::TEST_MAX_OBJECTS.set(old);
@@ -304,29 +380,49 @@ fn the_opacity_masks_of_images_count_toward_the_objects_of_an_import() {
 }
 
 /// A JPEG image stays a JPEG with its soft mask as an opacity mask, which the clip group round it takes. With
-/// alpha as shape, the mask stays on the image and the art of the group shows where it is clear.
+/// alpha as shape, the mask stays on the image and the art of the group shows where it is clear. The same
+/// holds in a form with a soft mask.
 #[test]
 fn a_soft_mask_of_a_jpeg_image_in_a_knockout_group_hides_the_art_below_it_unless_it_is_a_shape() {
     use super::jpegimages::{jpeg, pdf_with_content, stream};
+    let cases = [
+        ("", "", false, 1, YELLOW),
+        (CUT, "", false, 0, YELLOW),
+        ("", "/S gs", false, 1, GREEN),
+        (CUT, "/S gs", false, 1, GREEN),
+        ("", "", true, 1, YELLOW),
+        (CUT, "", true, 0, YELLOW),
+        ("", "/S gs", true, 1, GREEN),
+    ];
     for (space, components) in [("/DeviceRGB", 3), ("/DeviceGray", 1)] {
-        for (clip, state, masked, clear) in [("", "", 1, YELLOW), (CUT, "", 0, YELLOW), ("", "/S gs", 1, GREEN), (CUT, "/S gs", 1, GREEN)] {
-            // The image is object 5, its soft mask 6 and the knockout group 7.
+        for (clip, state, in_form, masked, clear) in cases {
+            // The image is object 5, its soft mask 6, the knockout group 7, the form 8 and its soft mask 9.
             let image = (format!("/Width 8 /Height 8 /ColorSpace {space} /SMask 6 0 R"), jpeg(8, 8, components));
             let mask = stream(
                 "/Type /XObject /Subtype /Image /Width 8 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
                 &[0, 0, 0, 0, 255, 255, 255, 255],
             );
-            let resources = format!("/Resources << /XObject << /I 5 0 R >> {STATES} >>");
-            let group = stream(
-                &format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Group << /S /Transparency /K true >> {resources}"),
-                format!("0 0.5 0 rg 0 0 100 100 re f {}", drawn(&format!("{clip} {state}"), "I")).as_bytes(),
-            );
-            let file = pdf_with_content(&[image], &[mask, group], "1 1 0 rg 0 0 300 100 re f /G Do", "", "/G 7 0 R");
+            let resources =
+                format!("/Resources << /XObject << /I 5 0 R /F 8 0 R >> /ExtGState << {STATES} /D << /SMask << /S /Luminosity /G 9 0 R >> >> >> >>");
+            let form = |group: &str, resources: &str, content: &str| {
+                let group = format!("/Group << /S /Transparency {group} >>");
+                stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 100 100] {group} {resources}"), content.as_bytes())
+            };
+            let the_image = drawn(&format!("{clip} {state}"), "I");
+            let of_group = if in_form { "/D gs /F Do" } else { &the_image };
+            let extra = [
+                mask,
+                form("/K true", &resources, &format!("0 0.5 0 rg 0 0 100 100 re f {of_group}")),
+                form("", &resources, &the_image),
+                form("/CS /DeviceGray", "", FAINT),
+            ];
+            let file = pdf_with_content(&[image], &extra, "1 1 0 rg 0 0 300 100 re f /G Do", "", "/G 7 0 R");
             let d = import(&file).unwrap();
-            assert_eq!(d.images.values().filter(|blob| blob.mime == "image/jpeg").count(), 1, "{space} {clip} {state}");
+            let what = format!("{space} {clip} {state} {in_form}");
+            assert_eq!(d.images.values().filter(|blob| blob.mime == "image/jpeg").count(), 1, "{what}");
             // An image whose mask is a shape is alone in a group that does not knock out.
             let grouped = usize::from(!state.is_empty());
-            assert_eq!(masked_images(&d), (masked, grouped), "{space} {clip} {state}");
+            assert_eq!(masked_images(&d), (masked, grouped), "{what}");
             let drawn = render_artboard(&d);
             for (at, want) in [(5, GREEN), (20, clear), (80, GREEN), (150, YELLOW)] {
                 assert_rgb(&drawn, at, 50, want, 5);
@@ -370,5 +466,9 @@ fn the_art_below_a_soft_masked_image_in_a_knockout_group_stays_hidden_in_a_saved
             let back = import(&export(&d, &PdfOptions::default()).unwrap()).unwrap();
             assert_colors(&back, YELLOW, WHITE, &format!("{} {clip}", pixels.space));
         }
+        // In a form with a soft mask too.
+        let d = import(&page_with_masked_form(pixels, Clear::Soft, true, &drawn("", "I"))).unwrap();
+        let back = import(&export(&d, &PdfOptions::default()).unwrap()).unwrap();
+        assert_colors(&back, YELLOW, [255, 255, 128], pixels.space);
     }
 }
