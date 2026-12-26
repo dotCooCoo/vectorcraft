@@ -1838,6 +1838,105 @@ fn the_live_paint_bucket_takes_the_compound_path_of_a_selected_path() {
     }
 }
 
+/// The first Bucket click isolates the new Live Paint group and the second repaints the same face.
+#[test]
+fn the_live_paint_bucket_repaints_a_face_after_converting_an_isolated_compound_path() {
+    use vectorcraft_tools::builder::{live_paint_at, visible_face_at};
+    use vectorcraft_tools::{PointerEvent, PointerKind};
+
+    let (mut s, compound, members, _) = compound();
+    run(&mut s, "object.isolate", json!({"id": compound.0}));
+    run(&mut s, "select.set", json!({"ids": [members[0].0]}));
+    assert_eq!(s.doc().unwrap().isolation, Some(compound));
+    assert_eq!(s.doc().unwrap().selection.objects, [members[0]]);
+    let v = ViewInfo::default();
+    s.select_tool("livePaintBucket", v).unwrap();
+    let point = craft_geom::Point::new(5.0, 20.0);
+
+    let click = |s: &mut Session, color: &str| {
+        s.paint.fill = Paint::solid(Color::from_hex(color).unwrap());
+        for kind in [PointerKind::Down, PointerKind::Up] {
+            s.pointer(&PointerEvent::new(kind, point.x, point.y), v).unwrap();
+        }
+        let st = s.doc().unwrap();
+        let group = live_paint_at(&st.doc, point).expect("the Bucket makes a Live Paint group");
+        assert_eq!(st.isolation, Some(group));
+        let face = visible_face_at(st.doc.node(group).unwrap(), point).unwrap().id;
+        assert_eq!(paint(s, face, true), solid(color));
+        (group, face)
+    };
+    let (group, face) = click(&mut s, "#ff0000");
+    assert_eq!(click(&mut s, "#00ff00"), (group, face));
+
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(paint(&s, face, true), solid("#ff0000"));
+    assert_eq!(s.doc().unwrap().isolation, Some(group));
+    run(&mut s, "edit.undo", json!({}));
+    let st = s.doc().unwrap();
+    assert!(st.doc.node(group).is_none());
+    assert_eq!(st.isolation, None);
+}
+
+/// Live Paint Fill preserves isolation on the group that contains the converted artwork.
+#[test]
+fn live_paint_fill_preserves_isolation_on_the_enclosing_group() {
+    let (mut s, compound, members, _) = compound();
+    let group = NodeId(run(&mut s, "object.group", json!({"ids": [compound.0]}))["id"].as_u64().unwrap());
+    run(&mut s, "object.isolate", json!({"id": group.0}));
+    let filled = run(&mut s, "livePaint.fill", json!({"ids": [members[0].0], "point": [5, 20], "color": "#ff0000"}));
+    let made = NodeId(filled["group"].as_u64().unwrap());
+    let face = NodeId(filled["face"].as_u64().unwrap());
+    let st = s.doc().unwrap();
+    assert_eq!(st.isolation, Some(group));
+    assert_eq!(st.doc.parent_of(made), Some(group));
+    assert_eq!(st.doc.parent_of(face), Some(made));
+    assert_eq!(paint(&s, face, true), solid("#ff0000"));
+}
+
+#[test]
+fn live_paint_merge_returns_isolation_to_the_symbol_editing_layer() {
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({"width": 200, "height": 100}));
+    let outside = rect(&mut s, 0.0);
+    let group = NodeId(run(&mut s, "livePaint.make", json!({"ids": [outside.0]}))["id"].as_u64().unwrap());
+    let art = rect(&mut s, 60.0);
+    run(&mut s, "symbol.new", json!({"name": "Box", "ids": [art.0]}));
+    let layer = NodeId(run(&mut s, "symbol.edit", json!({"name": "Box"}))["layer"].as_u64().unwrap());
+    let drawn = rect(&mut s, 100.0);
+    run(&mut s, "object.isolate", json!({"id": drawn.0}));
+    assert_eq!(s.doc().unwrap().isolation, Some(drawn));
+
+    run(&mut s, "livePaint.merge", json!({"ids": [group.0, drawn.0]}));
+    let st = s.doc().unwrap();
+    assert!(st.doc.ancestry(drawn).unwrap().contains(&group));
+    assert_eq!(st.doc.symbol_edit.as_ref().unwrap().layer, layer);
+    assert_eq!(st.isolation, Some(layer));
+}
+
+/// Exiting isolation adds the converted path to the enclosing Live Paint group's sources.
+#[test]
+fn live_paint_isolation_adds_a_converted_drawn_path_on_exit() {
+    use vectorcraft_tools::builder::sources;
+
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({"width": 200, "height": 100}));
+    let original = rect(&mut s, 0.0);
+    let outer = NodeId(run(&mut s, "livePaint.make", json!({"ids": [original.0]}))["id"].as_u64().unwrap());
+    run(&mut s, "object.isolate", json!({"id": outer.0}));
+    let drawn = rect(&mut s, 60.0);
+    assert_eq!(s.doc().unwrap().doc.parent_of(drawn), Some(outer));
+    run(&mut s, "object.isolate", json!({"id": drawn.0}));
+    let filled = run(&mut s, "livePaint.fill", json!({"ids": [drawn.0], "point": [80, 20], "color": "#ff0000"}));
+    let inner = NodeId(filled["group"].as_u64().unwrap());
+    assert_eq!(s.doc().unwrap().isolation, Some(inner));
+
+    run(&mut s, "object.exitIsolation", json!({}));
+    let st = s.doc().unwrap();
+    assert_eq!(st.isolation, None);
+    let outer_sources = sources(st.doc.node(outer).unwrap()).unwrap();
+    assert_eq!(st.doc.parent_of(drawn), Some(outer_sources.id));
+}
+
 /// With a layer and a rectangle in it selected, a click of the Live Paint Bucket makes the
 /// rectangle live and fills it.
 #[test]

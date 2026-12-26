@@ -4,6 +4,7 @@ use super::{
     fit_to_old_edge, ids_json, is_live_paint, json, lp_too_many, number_or, object_param, paint_from, po, point_param, repaint_from, replace_roots,
     root_ids, source_nodes, source_shapes, switch_or, whole_root_ids,
 };
+use crate::cmd::shaper::editing_layer;
 use crate::cmd::textwrap::taken_to;
 
 /// `options` as stored on a Live Paint group named `name`: none for the defaults, unless the name
@@ -172,12 +173,30 @@ fn lone_live_group(s: &mut Session, roots: &[NodeId]) -> Result<Option<Value>> {
     Ok(Some(reply))
 }
 
+/// When isolation is on or inside the hidden sources group, move it to the Live Paint group.
+/// If the Live Paint group is outside the current editing layer, return isolation to that layer.
+fn move_isolation_from_sources(s: &mut Session, group: NodeId) -> Result<()> {
+    let st = s.doc()?;
+    if let Some(isolated) = st.isolation
+        && let Some(sources) = st.doc.node(group).and_then(b::sources)
+        && vectorcraft_tools::in_isolation(&st.doc, Some(sources.id), isolated)
+    {
+        if vectorcraft_tools::in_isolation(&st.doc, editing_layer(&st.doc), group) {
+            s.doc_mut()?.set_edit_isolation(Some(group));
+        } else {
+            s.doc_mut()?.end_edit_isolation();
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn lp_make(s: &mut Session, p: &Value) -> Result<Value> {
     let roots = whole_root_ids(s, p)?;
     if let Some(reply) = lone_live_group(s, &roots)? {
         return Ok(reply);
     }
     let (id, faces, edges) = s.edit("Make Live Paint", |d, sel| make_live(d, sel, &roots))?;
+    move_isolation_from_sources(s, id)?;
     Ok(json!({ "id": id.0, "faces": faces, "edges": edges }))
 }
 
@@ -318,6 +337,7 @@ pub(super) fn lp_merge(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(reply);
     }
     let (id, faces, edges) = s.edit("Merge Live Paint", |d, sel| merge_live(d, sel, &roots, false))?;
+    move_isolation_from_sources(s, id)?;
     Ok(json!({ "id": id.0, "faces": faces, "edges": edges }))
 }
 
@@ -959,15 +979,19 @@ pub(super) fn lp_fill(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok((gid, fid, count))
             })?
         }
-        None => s.edit("Live Paint Bucket", |d, sel| {
-            let gid = make_live(d, sel, &roots)?.0;
-            let (fid, targets) = targets_in(d, gid)?;
-            let count = targets.len();
-            for target in targets {
-                bucket_paint(&mut d.node_mut(target).ok_or(EngineError::NoNode(target))?.appearance, true, &paint, 0.0);
-            }
-            Ok((gid, fid, count))
-        })?,
+        None => {
+            let (gid, fid, count) = s.edit("Live Paint Bucket", |d, sel| {
+                let gid = make_live(d, sel, &roots)?.0;
+                let (fid, targets) = targets_in(d, gid)?;
+                let count = targets.len();
+                for target in targets {
+                    bucket_paint(&mut d.node_mut(target).ok_or(EngineError::NoNode(target))?.appearance, true, &paint, 0.0);
+                }
+                Ok((gid, fid, count))
+            })?;
+            move_isolation_from_sources(s, gid)?;
+            (gid, fid, count)
+        }
     };
     s.remember_paint(&paint);
     Ok(json!({ "group": g.0, "face": face.0, "count": count }))

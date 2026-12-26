@@ -15113,6 +15113,8 @@ tools, the Extend Path tool, the Slide Anchor tool and the Shared Edge tool. The
 pattern or a symbol counts as the isolated object. Width edits also require the shared stroke owner to be within isolation.
 For the Live Paint Bucket, this scope applies to painting existing faces and edges. Without a group,
 `livePaint.fill` can convert selected artwork outside isolation into a Live Paint group.
+`livePaint.make`, `livePaint.merge` and `livePaint.fill` move isolation to the Live Paint group when they put the
+isolated object among the group's hidden source paths.
 When Knife cuts a compound member with a supported bounds-fitted gradient, it may update the enclosing compound's
 stored gradient fit to preserve its appearance. The pieces of an isolated compound member that meet in a hole another
 member makes stay joined, so a straight drag through that hole can leave the whole member uncut. Other parts of the drag
