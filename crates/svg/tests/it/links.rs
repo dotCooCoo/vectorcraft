@@ -206,7 +206,7 @@ fn objects_that_write_nothing_leave_no_empty_link() {
     for outer in ["", OUTER] {
         let mut d = Document::new(100.0, 40.0);
         let mut line = square(&mut d, 5.0, INNER);
-        let NodeKind::Path { guide, .. } = &mut Arc::make_mut(&mut line).kind else { unreachable!() };
+        let NodeKind::Path { guide, .. } = &mut Arc::make_mut(&mut line).kind else { panic!("a path") };
         *guide = true;
         let mut missing = Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: "Missing".into(), xf: Affine::IDENTITY });
         link(&mut missing, INNER);
@@ -228,7 +228,7 @@ fn objects_that_write_nothing_leave_no_empty_link() {
 fn a_linked_template_member_does_not_split_the_layer_link() {
     let mut d = Document::new(100.0, 40.0);
     let mut sublayer = Node::layer(d.alloc_id(), "Template", LayerColor::Preset(0));
-    let NodeKind::Layer { template, children, .. } = &mut sublayer.kind else { unreachable!() };
+    let NodeKind::Layer { template, children, .. } = &mut sublayer.kind else { panic!("a layer") };
     *template = true;
     children.push(square(&mut d, 25.0, INNER));
     link(&mut sublayer, INNER);
