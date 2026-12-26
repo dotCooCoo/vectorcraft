@@ -2105,9 +2105,9 @@ fn matched_in_shared_faces(
 /// Matches whole shapes with no parts in `found`, a positive tolerance, and a near key. `build`
 /// indexes only the near keys of these shapes and up to [`MAX_SHARED_FACES`] faces, ranked by
 /// votes and then by the least summed distance ([`face_votes`]). The outlines and the letters traced
-/// from images share its comparisons ([`in_shares`]). A retry fills an empty result or replaces a
-/// match when it finds a match and the index still has comparisons left. Returns the indices of
-/// the shapes that gain matches, and the remaining comparisons when it builds an index.
+/// from images share its comparisons ([`in_shares`]). Retries update matches with [`apply_retry`].
+/// Returns the indices of the shapes that gain matches, and the remaining comparisons when it
+/// builds an index.
 fn shared_face_matches(
     pieces: &[Piece],
     found: &mut [Vec<Vec<GlyphMatch>>],
@@ -2138,9 +2138,8 @@ fn shared_face_matches(
         let Some(&(i, tol)) = misses.get(k) else { return };
         let (Some(pc), Some(parts)) = (pieces.get(i), found.get_mut(i)) else { return };
         let ms: Vec<GlyphMatch> = ids.iter().flat_map(|face| near_in_face(pc, std::slice::from_ref(&index), tol, *face)).collect();
-        if !ms.is_empty() && (!retry || parts.is_empty() || !is_spent(&index)) {
+        if !ms.is_empty() && apply_retry(parts, vec![ms], retry && is_spent(&index)) {
             rescued.insert(i);
-            *parts = vec![ms];
         }
     });
     (rescued, Some(index.near_work_left()))
@@ -2166,6 +2165,32 @@ fn near_work() -> u64 {
 /// Does `index` hold glyphs and have no comparison left to match them nearly?
 fn is_spent(index: &RetypeIndex) -> bool {
     !index.is_empty() && index.near_work_is_spent()
+}
+
+/// Takes a nonempty retry when the old result is empty or every index still has comparisons.
+/// With a spent index, adds missing candidates to corresponding parts when the part counts
+/// match. Returns whether it replaces the result or adds a candidate.
+fn apply_retry(parts: &mut Vec<Vec<GlyphMatch>>, matched: Vec<Vec<GlyphMatch>>, spent: bool) -> bool {
+    if matched.is_empty() {
+        return false;
+    }
+    if parts.is_empty() || !spent {
+        *parts = matched;
+        return true;
+    }
+    if parts.len() != matched.len() {
+        return false;
+    }
+    let mut changed = false;
+    for (old, new) in parts.iter_mut().zip(matched) {
+        for m in new {
+            if !old.iter().any(|k| k.face.id() == m.face.id() && k.ch == m.ch && k.scale == m.scale && k.angle == m.angle && k.origin == m.origin) {
+                old.push(m);
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 /// Calls `each` with the number of every shape of `outlines` and of `letters` (those traced from
@@ -2229,9 +2254,8 @@ fn shape_parts(path: &BezPath, groups: &[BezPath], fill: Option<bool>, once: boo
 /// letter traced from an image is one letter already, matched whole at `image_tolerance`
 /// ([`traced_candidates`]): its parts (an i's stem and dot) may each be another glyph exactly. The
 /// outlines and those letters share the comparisons of `indexes` as [`in_shares`] says, which takes
-/// `kept`. A retry fills an empty result or replaces a match when it finds a match and every
-/// index holding glyphs still has comparisons left. With the parts, whether the comparisons ran
-/// out for some piece.
+/// `kept`. Retries update matches with [`apply_retry`]. With the parts, whether the comparisons
+/// ran out for some piece.
 fn match_pieces(
     pieces: &[Piece],
     groups: &[Vec<BezPath>],
@@ -2256,7 +2280,9 @@ fn match_pieces(
         let g = groups.get(i).map(Vec::as_slice).unwrap_or_default();
         let once = paints_once(pc.opacity, pc.blend, &pc.appearance);
         let matched = shape_parts(&pc.path, g, pc.filled.then_some(pc.nonzero), once, indexes, tolerance);
-        if !retry || parts.is_empty() || (!matched.is_empty() && !indexes.iter().any(|ix| is_spent(ix))) {
+        if retry {
+            apply_retry(parts, matched, indexes.iter().any(|ix| is_spent(ix)));
+        } else {
             *parts = matched;
         }
     });

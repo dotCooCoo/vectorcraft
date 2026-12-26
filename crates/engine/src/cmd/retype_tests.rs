@@ -1104,6 +1104,55 @@ fn outlines_that_use_up_the_comparisons_leave_an_image_letter_its_share() {
 }
 
 #[test]
+fn retry_matches_keep_partial_results_and_take_complete_ones() {
+    use vectorcraft_text::{FontDb, retype::GlyphMatch};
+
+    let db = FontDb::with_font_dirs(vec![]);
+    let face = db.face("Source Sans 3", "Regular").unwrap();
+    let serif = db.face("Source Serif 4", "Regular").unwrap();
+    let t = GlyphMatch {
+        face: face.clone(),
+        gid: 1,
+        ch: 'T',
+        scale: 1.0,
+        angle: 0.0,
+        origin: kurbo::Point::ORIGIN,
+        residual: 0.0,
+        exact: true,
+        contours: 1,
+        alts: vec![],
+        alt_residuals: vec![],
+        pose_residual: 0.0,
+    };
+    let y = GlyphMatch { ch: 'y', ..t.clone() };
+    let turned = GlyphMatch { angle: 1.0, ..t.clone() };
+    let serif_t = GlyphMatch { face: serif.clone(), ..t.clone() };
+    let near_t = GlyphMatch { exact: false, ..t.clone() };
+    let mut parts = vec![vec![t.clone()], vec![y.clone()]];
+
+    assert!(super::apply_retry(&mut parts, vec![vec![near_t, turned, serif_t, y.clone(), y.clone()], vec![y.clone(), t.clone()]], true));
+    let matches = |parts: &[Vec<GlyphMatch>]| {
+        parts.iter().map(|ms| ms.iter().map(|m| (m.face.id(), m.ch, m.angle, m.exact)).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let expected = [
+        vec![(face.id(), 'T', 0.0, true), (face.id(), 'T', 1.0, true), (serif.id(), 'T', 0.0, true), (face.id(), 'y', 0.0, true)],
+        vec![(face.id(), 'y', 0.0, true), (face.id(), 'T', 0.0, true)],
+    ];
+    assert_eq!(matches(&parts), expected);
+
+    assert!(!super::apply_retry(&mut parts, vec![vec![t.clone()]], true));
+    assert!(!super::apply_retry(&mut parts, vec![], false));
+    assert_eq!(matches(&parts), expected);
+
+    assert!(super::apply_retry(&mut parts, vec![vec![y.clone()]], false));
+    assert_eq!(matches(&parts), [vec![(face.id(), 'y', 0.0, true)]]);
+
+    parts.clear();
+    assert!(super::apply_retry(&mut parts, vec![vec![t]], true));
+    assert_eq!(matches(&parts), [vec![(face.id(), 'T', 0.0, true)]]);
+}
+
+#[test]
 fn comparison_shares_retry_outlines_from_the_cut_after_image_letters() {
     use vectorcraft_text::{FontDb, retype::RetypeIndex};
 
