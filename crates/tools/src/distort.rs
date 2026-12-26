@@ -125,7 +125,8 @@ fn is_behind(n: &Node, symbols: &SymbolBoxes) -> bool {
 }
 
 /// Makes the symbol instances in `n` that `left_out` holds for instances of the symbol `missing`. They
-/// keep the name that a Repeater's template finds them by in `doc`.
+/// keep the name that a Repeater's template in `doc` finds them by, an instance of a symbol's variant
+/// the symbol's.
 fn leave_out_art(n: &mut Node, left_out: &dyn Fn(&Node) -> bool, missing: &str, doc: &Document) {
     if left_out(n) {
         n.name = vectorcraft_doc::repeater_template::template_name_in(n, Some(doc)).map(str::to_string);
@@ -348,6 +349,22 @@ mod tests {
             assert_eq!(n.name.as_deref(), Some(want), "{symbol} {own:?}");
             assert!(matches!(&n.kind, NodeKind::SymbolInstance { symbol, .. } if symbol == "?"));
         }
+    }
+
+    /// An unnamed instance of a symbol's variant that is measured without its art keeps the name of the
+    /// symbol, which a Repeater's template finds it by.
+    #[test]
+    fn an_instance_of_a_variant_left_out_keeps_the_name_of_its_symbol() {
+        use vectorcraft_doc::{SYMBOL_VARIANTS, Symbol};
+        let mut d = Document::new(800.0, 600.0);
+        for name in ["Base", "Changed"] {
+            let art = Node::path(d.alloc_id(), shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), Appearance::default_art());
+            d.symbols.push(Symbol { dynamic: true, name: name.into(), art: Arc::new(art) });
+        }
+        d.unknown.insert(SYMBOL_VARIANTS.into(), serde_json::json!({"Changed": {"of": "Base", "swaps": []}}));
+        let mut n = Node::new(d.alloc_id(), NodeKind::SymbolInstance { symbol: "Changed".into(), xf: Affine::IDENTITY });
+        leave_out_art(&mut n, &|_| true, "?", &d);
+        assert_eq!(n.name.as_deref(), Some("Base"));
     }
 
     #[test]

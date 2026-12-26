@@ -10,7 +10,7 @@ use craft_geom::{Affine, Homography, Point, Rect};
 use serde_json::{Value, json};
 use vectorcraft_doc::{Document, EmptyInstances, Node, NodeId, NodeKind, PuppetPin, SymbolBoxes, WidthProfile, normalize_profile_start};
 use vectorcraft_tools::distort::liquify::{Dabber, LiquifyParams, PathStroke, Reshaped, Sample, reach_bounds};
-use vectorcraft_tools::distort::perspective::{self as persp, PerspectiveGrid, Plane};
+use vectorcraft_tools::distort::perspective::{self as persp, DrawnRun, PerspectiveGrid, Plane};
 use vectorcraft_tools::distort::{
     PinSet, arap, bounds_in_perspective, closed_stroke, collect_points_with, has_closed_subpath, mesh_for, project_node_with, runs_round,
     smooth_closed_start, stroke_owner, warp_from_rest, warp_node_with,
@@ -167,7 +167,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Draw in Perspective",
             [],
             None,
-            "{command: shape.* id, params, plane?, snap?: bool (default: Snap to Grid), at?: [x, y] (a point of the plane the shape lies on, as the tool gives it)} run a shape command and attach the result to the plane (snapping its corners to gridlines within a quarter cell)",
+            "{command: shape.* id, params, plane?, snap?: bool (default: Snap to Grid), at?: [x, y] (a point of the plane the shape lies on, as the tool gives it)} run a shape command and attach the result to the plane: with `at`, at its size in plane units from there; without it, keeping the top-left and bottom-right corners of its box in place, or the two ends of a shape.line or shape.arc (snapping them to gridlines within a quarter cell; corners that would snap to the same gridline keep their distance, and so do the ends of a line on its longer axis); a level or upright line starts where it was drawn (or on the gridlines it snaps to) and lies along the plane's axis, unless that would shrink it to a point or put it beyond the horizon; an arc with a rotation that snapping would flatten moves onto the gridlines whole",
             has_doc,
             persp_draw
         ),
@@ -185,7 +185,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Nudge in Perspective",
             [],
             None,
-            "{dx, dy: arrow direction (-1, 0 or 1), big?: bool (×10), fine?: bool (÷10; with big, one increment), copy?: bool, skipPastHorizon?: bool (as perspective.move's)} move the selection in perspective, less its objects that reach past their plane's horizon, by the keyboard increment (Snap to Grid doesn't apply), as the arrow keys do with the Perspective Selection tool → {ids, skipped?: [{id, reason}] (the selected objects left as they are), warning?}; an error when no selected object has bounds on its plane",
+            "{dx, dy: arrow direction (-1, 0 or 1), big?: bool (×10), fine?: bool (÷10; with big, one increment), copy?: bool, wholeCompounds?: bool (a selected member in perspective moves the whole compound path also when that path is not in perspective, and the first object in paint order, not in the selection, gives the plane the step is measured on; default false: the member moves alone; a saved step without it plays as true), skipPastHorizon?: bool (as perspective.move's)} move the selection in perspective, less its objects that reach past their plane's horizon, by the keyboard increment (Snap to Grid doesn't apply), as the arrow keys do with the Perspective Selection tool → {ids, skipped?: [{id, reason}] (the selected objects left as they are), warning?}; an error when none of the objects it moves has bounds on a plane",
             has_selection,
             persp_nudge
         ),

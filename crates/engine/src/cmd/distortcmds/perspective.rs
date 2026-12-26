@@ -1,9 +1,9 @@
 use crate::history::Holds;
 
 use super::{
-    Affine, Arc, Document, EngineError, Homography, NodeId, NodeKind, PerspectiveGrid, Plane, Point, Rect, Result, Session, SymbolBoxes, Value, bad,
-    bounds_in_perspective, check_numbers, check_switches, collect_points_with, duplicate_in, finite_numbers, json, matrix_param, named_id, named_ids,
-    number_or, ok, outermost, persp, point_param, project_node_with, refuse_symbol_part, selected_roots, str_param, switch_or,
+    Affine, Arc, Document, DrawnRun, EngineError, Homography, NodeId, NodeKind, PerspectiveGrid, Plane, Point, Rect, Result, Session, SymbolBoxes,
+    Value, bad, bounds_in_perspective, check_numbers, check_switches, collect_points_with, duplicate_in, finite_numbers, json, matrix_param,
+    named_id, named_ids, number_or, ok, outermost, persp, point_param, project_node_with, refuse_symbol_part, selected_roots, str_param, switch_or,
 };
 
 // ---------- perspective grid ----------
@@ -156,6 +156,12 @@ pub(super) fn roots(s: &Session, p: &Value) -> Result<Vec<NodeId>> {
     }
 }
 
+/// Whether the running command is a saved step, which keeps the choices it was recorded with. A command that a
+/// filter plug-in calls in a replay is not: no choice of such a command is saved, so it runs as a live one.
+fn plays_saved_step(s: &Session) -> bool {
+    s.replaying() && s.keeps_notes()
+}
+
 /// The objects an edit of a selection in perspective acts on, and the ones it leaves as they are
 /// ([`PerspectiveGrid::left_out`]).
 type Edited = (Vec<NodeId>, Vec<NodeId>);
@@ -163,7 +169,7 @@ type Edited = (Vec<NodeId>, Vec<NodeId>);
 /// Whether an edit of the selection leaves out the objects past the horizon: `skipPastHorizon` in `p`, else
 /// true. A saved step without it edits them, as steps did before they left any out.
 fn skips_past_horizon(s: &Session, p: &Value, command: &str) -> Result<bool> {
-    switch_or(p, "skipPastHorizon", !s.replaying(), command)
+    switch_or(p, "skipPastHorizon", !plays_saved_step(s), command)
 }
 
 /// Keep in the journal that an edit left out `left`, so that a replay leaves them out too.
@@ -245,6 +251,19 @@ fn warp_checked(d: &mut Document, symbols: &SymbolBoxes, id: NodeId, h: &Homogra
 fn bounds_of(d: &Document, symbols: &SymbolBoxes, id: NodeId) -> Result<Rect> {
     let n = d.node(id).ok_or(EngineError::NoNode(id))?;
     bounds_in_perspective(n, symbols).ok_or_else(|| EngineError::Other("the object has no geometry".into()))
+}
+
+/// The ends of the line or arc `id` that `command` drew: its first two anchors, which are where the
+/// command's params put them whichever way it runs. `None` for the other shapes, and for a line or
+/// an arc whose ends are too close for [`PerspectiveGrid::attach_ends_homography`] to tell a direction.
+fn drawn_ends(d: &Document, id: NodeId, command: &str) -> Option<[Point; 2]> {
+    if !matches!(command, "shape.line" | "shape.arc") {
+        return None;
+    }
+    let NodeKind::Path { path, .. } = &d.node(id)?.kind else { return None };
+    let anchors = &path.subpaths.first()?.anchors;
+    let (a, b) = (anchors.first()?.p, anchors.get(1)?.p);
+    (a.distance(b) > 2e-6).then_some([a, b])
 }
 
 fn object_beyond_horizon() -> EngineError {
@@ -602,16 +621,16 @@ fn apply_transform(s: &mut Session, p: &Value, repeat_edited_roots: bool) -> Res
     // journal, and a saved step without it (recorded before scales did so) takes every object.
     let [a, b, c, d, ..] = m.as_coeffs();
     let scales_selection = named_ids(p)?.is_none() && [a, b, c, d] != [1.0, 0.0, 0.0, 1.0];
-    let one_plane = switch_or(p, "onePlane", scales_selection && !s.replaying(), C)?;
+    let one_plane = switch_or(p, "onePlane", scales_selection && !plays_saved_step(s), C)?;
     let skip = skips_past_horizon(s, p, C)?;
     let (ids, left) = if one_plane {
         let edited = roots_on_one_plane(s, p, skip)?;
         s.note_journal("onePlane", json!(true));
         edited
     } else if repeat_edited_roots {
-        if !s.replaying() && edited_roots(s, p, false)?.0 != moved_roots(s, p, false)?.0 {
-            s.note_journal("onePlane", json!(false));
-        }
+        // Kept also when the ordinary selection roots are the same objects now: the step may be played on
+        // another selection.
+        s.note_journal("onePlane", json!(false));
         edited_roots(s, p, skip)?
     } else {
         moved_roots(s, p, skip)?
@@ -651,7 +670,7 @@ pub(crate) fn transform_again(s: &mut Session, again: &Value, given: &Value) -> 
         o.insert("skipPastHorizon".into(), json!(skip));
     }
     // Saved repeats without a choice used ordinary selection roots on multiple planes.
-    let legacy_roots = s.replaying() && given.get("onePlane").is_none_or(Value::is_null);
+    let legacy_roots = plays_saved_step(s) && given.get("onePlane").is_none_or(Value::is_null);
     apply_transform(s, &p, !legacy_roots)
 }
 
@@ -777,15 +796,22 @@ pub(super) fn persp_nudge(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let k = crate::cmd::object::nudge_step(s.prefs.keyboard_increment, switch_or(p, "big", false, C)?, switch_or(p, "fine", false, C)?);
     let copy = switch_or(p, "copy", false, C)?;
+    // A saved step without the choice was recorded when a selected member of any compound path moved the
+    // whole compound path, in paint order.
+    let whole = switch_or(p, "wholeCompounds", plays_saved_step(s), C)?;
+    s.note_journal("wholeCompounds", json!(whole));
     refuse_symbol_part(s)?;
     let skip = skips_past_horizon(s, p, C)?;
+    let roots = if whole { Some(moved_roots(s, &json!({}), skip)?) } else { None };
     // Measure the step on the page at the centre of the selection's perspective box. The objects
     // at the plane and depth of the box come first so Transform Again repeats the move on its plane.
     let st = s.doc()?;
     let g = grid_of(&st.doc);
-    let (mut ids, left) = split_left_out(&st.doc, g.selection_targets(&st.doc, &st.selection.objects), skip);
+    let (mut ids, left) = roots.unwrap_or_else(|| split_left_out(&st.doc, g.selection_targets(&st.doc, &st.selection.objects), skip));
     let (plane, depth, rect) = g.plane_bounds(&st.doc, &ids).ok_or_else(|| EngineError::Other("the selection isn't in perspective".into()))?;
-    ids.sort_by_key(|id| g.attachment_of(&st.doc, *id) != Some((plane, depth)));
+    if !whole {
+        ids.sort_by_key(|id| g.attachment_of(&st.doc, *id) != Some((plane, depth)));
+    }
     let from = g.homography_at(plane, depth).and_then(|h| h.apply(rect.center())).ok_or_else(beyond_horizon)?;
     let to = from + craft_geom::Vec2::new(dx.clamp(-1.0, 1.0), dy.clamp(-1.0, 1.0)) * k;
     // The arrow keys move by the step: Snap to Grid would pull an edge on a gridline back onto it,
@@ -890,6 +916,20 @@ fn draw_on_plane(s: &mut Session, req: DrawRequest) -> Result<Value> {
         s.note_journal("params", noted);
     }
     let id = r.get("id").and_then(Value::as_u64).map(NodeId).ok_or_else(|| EngineError::Other(format!("{command} didn't create an object")))?;
+    // A line or an arc keeps its two ends, which need not be the top-left and bottom-right corners
+    // of its box, as a drag up or to the left shows.
+    let map = match (map, drawn_ends(&s.doc()?.doc, id, &command)) {
+        (None, Some(ends)) => {
+            let run = if command == "shape.line" {
+                DrawnRun::Line
+            } else {
+                // The turn of the axes the arc was drawn along (Constrain Angle).
+                DrawnRun::Arc { rotation: params.get("rotation").and_then(Value::as_f64).unwrap_or(0.0) }
+            };
+            Some(g.attach_ends_homography(plane, ends, run, snap).ok_or_else(object_beyond_horizon)?)
+        }
+        (map, _) => map,
+    };
     // A shape drawn with `select: false` is not in the selection the edit checks, so the edit
     // checks its projected geometry itself.
     let unselected = !s.doc()?.selection.objects.contains(&id);
@@ -899,7 +939,8 @@ fn draw_on_plane(s: &mut Session, req: DrawRequest) -> Result<Value> {
         "Draw in Perspective",
         |d, _| {
             // A dragged shape keeps the two corners it was dragged between; with `snap`, a corner
-            // within a quarter cell of a gridline moves onto it.
+            // within a quarter cell of a gridline moves onto it, unless the other corner is as near
+            // the same one: then the shape keeps its size.
             let map = match map {
                 Some(m) => m,
                 None => g.attach_homography(plane, bounds_of(d, &symbols, id)?, snap).ok_or_else(object_beyond_horizon)?,
