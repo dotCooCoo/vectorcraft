@@ -24,8 +24,8 @@ pub(super) struct Targets {
     /// The objects, in paint order.
     pub(super) roots: Vec<NodeId>,
     /// The clipping layers whose clipping path and visible art are all targets: what that path paints
-    /// with transparency, or under see-through art of a layer above, is flattened with the art
-    /// ([`flattened_clip_layers`]).
+    /// with transparency, or where flat art of the layers above would cover it or go under it, is
+    /// flattened with the art ([`flattened_clip_layers`]).
     pub(super) clip_layers: Vec<NodeId>,
 }
 

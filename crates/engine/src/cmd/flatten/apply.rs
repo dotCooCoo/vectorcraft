@@ -4042,20 +4042,22 @@ pub(super) fn see_through_clip_layers(d: &Document, layers: &[NodeId], o: &Flatt
 
 /// Those of `layers`, clipping layers of `d`, that flatten with the paint of their clipping path when
 /// `roots` flatten: the ones [`see_through_clip_layers`] finds, and those whose paint the flat art of
-/// see-through objects above them would cover ([`covered_clip_layers`]), less those inside another
-/// one. `layers` and `roots` are in paint order. Copies of a Repeat whose selected sources are placed
-/// before they flatten ([`place_selected_repeat_sources`]) count where they go. Fails as [`plan`] does.
+/// see-through objects above them would cover, or would cover flat art of objects drawn over it
+/// ([`CoveredClips::changed_by_flat_art`]), less those inside another one. `layers` and `roots` are in
+/// paint order. Copies of a Repeat whose selected sources are placed before they flatten
+/// ([`place_selected_repeat_sources`]) count where they go. Fails as [`plan`] does.
 pub(super) fn flattened_clip_layers(d: &Document, layers: &[NodeId], roots: &[NodeId], o: &FlattenOptions) -> Result<Vec<NodeId>> {
     if layers.is_empty() {
         return Ok(vec![]);
     }
+    let painted: Vec<_> = layers.iter().copied().filter(|id| d.node(*id).is_some_and(clip_paints)).collect();
     let mut found: HashSet<NodeId> = see_through_clip_layers(d, layers, o)?.into_iter().collect();
     let inside = |d: &Document, id: NodeId, found: &HashSet<NodeId>| d.ancestry(id).is_some_and(|a| a.iter().any(|a| *a != id && found.contains(a)));
     let mut placed = None;
     const MAX_ROUNDS: usize = 4;
     for round in 1..=MAX_ROUNDS {
-        let others: Vec<_> = layers.iter().copied().filter(|id| !found.contains(id) && !inside(d, *id, &found)).collect();
-        if !others.iter().any(|id| d.node(*id).is_some_and(clip_paints)) {
+        let others: Vec<_> = painted.iter().copied().filter(|id| !found.contains(id) && !inside(d, *id, &found)).collect();
+        if others.is_empty() {
             break;
         }
         // The Repeats in a found layer become part of its flat art and are not placed.
