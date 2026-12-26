@@ -2647,10 +2647,18 @@ fn live_members_as_art(
     }
     let evaluate = |c: &Arc<Node>, clips: bool| {
         let refusals = vectorcraft_doc::live::generation_refusals();
+        // A spent budget ends the work on the members left.
+        if !vectorcraft_doc::live::fits_generation(1) {
+            return None;
+        }
+        let generation_refused = || vectorcraft_doc::live::generation_refusals() != refusals;
         let holder = Node::new(NodeId(0), NodeKind::Group { children: vec![Arc::clone(c)], clip: clips });
         let mut art = resolved(docs.0.or(docs.1), docs.1, &holder, outline, nodes, shown, reserve);
+        if generation_refused() {
+            return None;
+        }
         outline_nested_text(docs.1, &mut art, false);
-        if vectorcraft_doc::live::generation_refusals() != refusals {
+        if generation_refused() {
             return None;
         }
         let art = art.children_mut()?.pop()?;
