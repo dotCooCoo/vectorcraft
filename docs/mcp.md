@@ -8394,8 +8394,9 @@ Omitting a param or giving null keeps its default.
 A path of a compound path given with other ids to `transparency.makeOpacityMask` stands for the compound path, as a
 selected one does. In `object.blend.make`, the `object.envelope.make…` commands, `object.pattern.make`,
 `object.pattern.replaceArt`, `object.repeat.grid`, `object.repeat.radial`, `object.repeat.mirror`,
-`object.repeater.make`, `livePaint.make` and `livePaint.merge` it does so given alone too. A blend's `starts` entry for
-such a path is an error: give the id of the compound path.
+`object.repeater.make`, `livePaint.make` and `livePaint.merge` it does so given alone too, so `object.blend.make` and
+`object.envelope.makeWithTopObject`, which need two objects, refuse the paths of one compound path without another
+object. A blend's `starts` entry for such a path is an error: give the id of the compound path.
 
 Knockout Group has three states: `transparency.set {knockout: "on"|"off"|"neutral"}` (`true` = on, `false` =
 neutral, the default). In a knockout group each child hides what it covers of the children below it; neutral groups

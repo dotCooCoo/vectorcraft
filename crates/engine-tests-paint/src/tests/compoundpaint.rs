@@ -1803,6 +1803,23 @@ fn a_blend_start_for_a_path_of_a_compound_path_is_refused() {
     run(&mut s, "object.blend.make", json!({"ids": [compound.0, loose.0], "starts": [5, null]}));
 }
 
+/// Paths of one compound path are one object, so Blend and Make with Top Object given only those
+/// refuse them and change nothing.
+#[test]
+fn commands_that_need_two_objects_refuse_the_paths_of_one_compound_path() {
+    for (command, reason) in [
+        ("object.blend.make", "select at least two objects"),
+        ("object.envelope.makeWithTopObject", "select the content and a path on top"),
+    ] {
+        let (mut s, _, members, _) = compound();
+        let (before, steps) = (s.doc().unwrap().doc.clone(), s.doc().unwrap().history.undo.len());
+        let err = s.execute(command, &json!({"ids": [members[0].0, members[1].0]})).unwrap_err();
+        assert!(err.to_string().ends_with(reason), "{command}: {err}");
+        assert_eq!(s.doc().unwrap().doc, before, "{command}");
+        assert_eq!(s.doc().unwrap().history.undo.len(), steps, "{command}");
+    }
+}
+
 /// Release Compound Path gives each path the fill rule the compound path drew it with.
 #[test]
 fn release_gives_each_path_the_compound_paths_fill_rule() {
