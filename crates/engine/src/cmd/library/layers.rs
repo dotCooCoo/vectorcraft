@@ -9,6 +9,7 @@ use vectorcraft_doc::text::{MAX_WRAP_WORK, wrap_sources, wrap_work};
 use vectorcraft_doc::{Document, LayerColor, Node, NodeId, NodeKind, TextKind, TextObject, WrapShape};
 use vectorcraft_text::{FontDb, layout};
 
+use crate::cmd::textwrap::set_wrap;
 use crate::cmd::textwrap_results::set_wrap_alone;
 
 /// The warning of a placed graphic whose type flows around a wrap object that was on another layer
@@ -139,7 +140,8 @@ pub(super) fn keep_layers_apart(doc: &mut Document, from: &[NodeId]) {
 /// that would change the lines of another layer's area type there lose their text wrap options. An
 /// object that also changes the lines of its own layer's type keeps them, and so does one that holds
 /// area type, which would start to flow around the objects above. Returns whether there is such an
-/// object: the type then has to be measured again.
+/// object: the type then has to be measured again. Objects in one that loses its options keep theirs
+/// where they change no lines ([`release_inner`]).
 pub(super) fn put_on_one_layer(doc: &mut Document) -> bool {
     let [first, _, ..] = doc.layers.as_slice() else { return false };
     let mut one = Node::layer(first.id, "", LayerColor::Preset(0));
@@ -154,14 +156,57 @@ pub(super) fn put_on_one_layer(doc: &mut Document) -> bool {
     let crossing = changing(doc, &on_one, |f| !own.contains(&(f.object, f.text)));
     let used = changing(doc, &apart, |f| crossing.contains(&f.object));
     let mut kept = false;
+    let mut released = vec![];
     for id in crossing {
         if used.contains(&id) || doc.node(id).is_none_or(holds_area_type) {
             kept = true;
         } else if let Some(n) = doc.node_mut(id) {
+            set_wrap(n, None);
+            released.push(id);
+        }
+    }
+    release_inner(doc, &released);
+    kept
+}
+
+/// Takes the text wrap options off the objects in the objects `released` that change the lines of type
+/// in `doc`. Type flowed around none of them while the object they are in had options, and starts to
+/// where that one has none.
+fn release_inner(doc: &mut Document, released: &[NodeId]) {
+    // An object that loses its options can hold more objects with some. When objects still change lines
+    // after this many levels, all of them lose theirs.
+    const MAX_ROUNDS: usize = 4;
+    for round in 0..=MAX_ROUNDS {
+        let mut inner = HashSet::new();
+        for n in released.iter().filter_map(|id| doc.node(*id)) {
+            n.walk(&mut |c| {
+                if c.extras().wrap.is_some() {
+                    inner.insert(c.id);
+                }
+            });
+        }
+        if inner.is_empty() {
+            return;
+        }
+        let Some(flows) = flows(doc) else { break };
+        let crossing = changing(doc, &flows, |f| inner.contains(&f.object));
+        if crossing.is_empty() {
+            return;
+        }
+        if round == MAX_ROUNDS {
+            break;
+        }
+        for id in crossing {
+            if let Some(n) = doc.node_mut(id) {
+                set_wrap(n, None);
+            }
+        }
+    }
+    for id in released {
+        if let Some(n) = doc.node_mut(*id) {
             set_wrap_alone(n, None);
         }
     }
-    kept
 }
 
 /// Whether there is area type in `n`.

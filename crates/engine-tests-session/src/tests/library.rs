@@ -2325,6 +2325,37 @@ fn a_graphic_warns_of_a_wrap_object_that_holds_area_type() {
     assert!(r["warning"].as_str().is_some_and(|w| w.contains("on another layer")), "{r}");
 }
 
+/// A wrapped group of another layer that changes the lines of type loses its text wrap options where
+/// the graphic is placed. So does an object in it that would change them on its own, and one that is
+/// far from the type keeps its options.
+#[test]
+fn a_placed_graphic_releases_only_the_objects_in_a_group_that_change_the_lines() {
+    let mut s = session();
+    let text = square_of_type(&mut s, 0.0, 100);
+    let plain = line_ends(&s, &text);
+    run(&mut s, "layer.new", json!({"name": "Art"}));
+    let near = run(&mut s, "shape.rectangle", json!({"x": 50, "y": 60, "width": 60, "height": 60}))["id"].clone();
+    let far = run(&mut s, "shape.rectangle", json!({"x": 1000, "y": 60, "width": 60, "height": 60}))["id"].clone();
+    let group = run(&mut s, "object.group", json!({"ids": [near, far]}))["id"].clone();
+    for id in [&near, &far, &group] {
+        run(&mut s, "object.textWrap.make", json!({"ids": [id]}));
+    }
+    for id in [&near, &far, &group] {
+        assert!(has_wrap(&s, id), "setup: {id} is a wrap object");
+    }
+    run(&mut s, "library.create", json!({"name": "Brand"}));
+    let item = run(&mut s, "library.add", json!({"kind": "graphic", "ids": [text, group]}))["id"].clone();
+    run(&mut s, "file.new", json!({"width": 400, "height": 400}));
+    let r = run(&mut s, "library.use", json!({"kind": "graphic", "item": item}));
+    assert_eq!(line_ends(&s, &r["ids"][0]), plain);
+    assert!(!has_wrap(&s, &r["ids"][1]));
+    let placed = NodeId(r["ids"][1].as_u64().unwrap());
+    let children = s.doc().unwrap().doc.node(placed).unwrap().children().unwrap();
+    let wraps: Vec<bool> = children.iter().map(|c| c.extras().wrap.is_some()).collect();
+    assert_eq!(wraps, [false, true], "only the object far from the type keeps its options");
+    assert!(r["warning"].is_null(), "{r}");
+}
+
 /// Of up to eight wrap objects over the frame of another layer's type, only the one that changes its
 /// lines loses its text wrap options. The others are below the last line. Of more objects, all lose
 /// them.

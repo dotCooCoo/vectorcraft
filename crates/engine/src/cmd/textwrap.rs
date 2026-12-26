@@ -146,7 +146,7 @@ fn image_holds_wrap(n: &Node) -> bool {
 
 /// Set the text wrap options of `n`. The hidden image of an Image Trace object loses the ones it
 /// holds, so they do not come back after these.
-fn set_wrap(n: &mut Node, wrap: Option<TextWrap>) {
+pub(super) fn set_wrap(n: &mut Node, wrap: Option<TextWrap>) {
     if image_holds_wrap(n)
         && let Some(image) = n.children_mut().and_then(|c| c.first_mut())
     {

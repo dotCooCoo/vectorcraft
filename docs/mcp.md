@@ -12721,12 +12721,15 @@ objects above it in its own top-level layer
 ([help page](https://helpx.adobe.com/illustrator/desktop/design-with-text/add-manage-text/wrap-or-unwrap-text-around-objects.html)).
 A graphic with area type and a wrap object from different top-level layers is stored on several layers. It is placed on
 one layer, and a wrap object that would change the lines of type from another layer is placed without its text wrap
-options. An object keeps them when it also changes the lines of type from its own layer, reaches a frame of threaded text
+options. One that reaches a frame of threaded text from another layer always counts as changing its lines, also where
+the frame has no lines. The objects in a group that loses its options keep their own, unless they would then change
+lines too. When objects still change lines after four levels of such objects have lost theirs, or when there are too many to
+check, all objects in the group lose theirs. An object keeps them when it also changes the lines of type from its own layer, reaches a frame of threaded text
 there or holds area type, and the `warning` of `library.use` then tells that type can flow around it. When more than 8
 of the wrap objects checked for a frame reach it and together change its lines, each of them counts as changing them. A
 clipping path added without its clip group, or one that clips a layer, can change the flow, since a graphic doesn't keep
-those. With `ids`, name the frames and the wrap objects in the order the document stacks them, from the bottom up: a graphic stacks the objects it copies in the order of `ids` (an object inside a
-group that is named too stays in the group).
+those. With `ids`, name all of the objects in the order the document stacks them, from the bottom up: a graphic stacks the objects it copies in the order of `ids` (an object inside a
+group that is named too stays in the group), and one whose `ids` go back to an earlier layer is stored on one layer.
 A graphic made from the selection keeps the stacking of the document.
 The item is named `name`; without it, after the object, else after the first line that shows something, up to 32 characters, else `Text`. A part of the object's characters is named after its own first line, also when the object has a name.
 A taken name gets a number, so give `library.use` the `name` in the reply.
