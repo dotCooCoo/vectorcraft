@@ -12962,7 +12962,10 @@ A layer among the targets that is not flattened as one object stands for the obj
 a layer, the clipping path of a clipping layer stays
 as it is, except when it paints a fill, stroke or type frame with transparency, or an opaque one that the flat art of a
 layer above would cover, and it and all visible art in the
-layer are targets (the layer's id, or all of its objects). The layer then flattens as a clip group does and stops being
+layer are targets (the layer's id, or all of its objects). An opaque clipping path with a fill alone also stays as it is
+when the bounds of all such art over the fill also overlap those of art in the layer, directly or through other targets,
+because the fill is then drawn behind that art.
+In the other cases, the layer flattens as a clip group does and stops being
 a clipping layer. Its visible sublayers become part of the flat art, with their opacity, blend modes and opacity
 masks. Art below it stays out of the layer, and is flattened on its own, when it is in a layer that prints,
 shows or is a template where this one differs, or when one of the two layers or a layer around one of them has
