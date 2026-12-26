@@ -639,6 +639,12 @@ pub(super) fn plain(n: &Node) -> bool {
         && !n.appearance.effects.iter().any(|e| e.visible)
 }
 
+/// Has text object `n` a hidden fill or stroke of its own with a paint? The text document doesn't hold
+/// it, so without an art style only the type's outlines, with their warning, say that it is lost.
+pub(super) fn hides_paint(n: &Node) -> bool {
+    n.appearance.items.iter().any(|i| !i.visible() && !i.paint().is_none())
+}
+
 /// The area type of `doc` whose wrap shapes the reader of the editing data works out again as they
 /// are ([`vectorcraft_doc::text::resolve_wrap`], which the reader runs on what it reads): the
 /// shapes are the ones the wrap objects above it give it now, and each of those objects is written
@@ -2322,8 +2328,8 @@ impl TextDoc {
     /// Write the story of `thread` (its frames in order: `members`, `None` when the document lacks
     /// one), each frame its own frame of that one story ([`Self::threaded`]). False, writing
     /// nothing, when the thread can't be written as one story of area type: every frame must be type
-    /// the document holds, without fills, strokes or effects of its own unless an art style holds
-    /// them (`styled`, the style of each such frame); `writable` says which frames are written where
+    /// the document holds, without fills, strokes or effects of its own, hidden paint too, unless an
+    /// art style holds them (`styled`, the style of each such frame); `writable` says which frames are written where
     /// type can be text (every frame of the thread must be), and `wraps_held` which frames with wrap
     /// shapes the reader wraps the same ([`wraps_held`]; every frame with wrap shapes must be one).
     /// Every frame of a thread of only white space must draw nothing ([`blank_frame`]).
@@ -2356,7 +2362,7 @@ impl TextDoc {
                     && writable(n.id)
                     // The text document doesn't hold wrap shapes (see `holds`).
                     && (t.wrap.is_empty() || wraps_held.contains(&n.id))
-                    && (plain(n) || styled.contains_key(&n.id))
+                    && ((plain(n) && !hides_paint(n)) || styled.contains_key(&n.id))
                     && t.ruby.is_empty()
                     && !t.stacks_warichu()
                     && runs_held(t)
