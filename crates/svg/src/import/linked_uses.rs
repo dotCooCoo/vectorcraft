@@ -408,7 +408,18 @@ fn is_undisplayed(n: XNode) -> bool {
         svg_name(n),
         Some("a" | "circle" | "ellipse" | "g" | "image" | "line" | "path" | "polygon" | "polyline" | "rect" | "svg" | "switch" | "text" | "use")
     );
-    drawn && !is_span(n) && Styles::default().own(n, "display").as_deref() == Some("none")
+    if !drawn || is_span(n) {
+        return false;
+    }
+    // Read as in the walk of [`super::circles`], which reads the declarations as usvg does.
+    let (mut hidden, mut fixed) = (n.attribute("display") == Some("none"), false);
+    for d in simplecss::DeclarationTokenizer::from(n.attribute("style").unwrap_or_default()) {
+        // usvg replaces an `!important` value by no later one.
+        if d.name == "display" && !fixed {
+            (hidden, fixed) = (d.value == "none", d.important);
+        }
+    }
+    hidden
 }
 
 impl Element {
@@ -962,13 +973,14 @@ impl<'o> Art<'o> {
                 }
             }
         }
+        // First, as a link at the last depth may lead to art copied here.
+        self.take_unfollowed(unfollowed, &mut around);
         let mut uses = std::mem::take(&mut self.uses);
         uses.retain(|_, to| self.is_taken(*to, own));
         self.uses = uses;
         let mut links = std::mem::take(&mut own.links);
         links.retain(|link| self.is_taken(link.to, own));
         own.links = links;
-        self.take_unfollowed(unfollowed, &mut around);
     }
 
     /// Follow the external links shown by `start`, returning the elements to visit in other files.

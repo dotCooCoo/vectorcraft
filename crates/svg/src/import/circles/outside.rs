@@ -499,9 +499,7 @@ mod tests {
     fn an_undisplayed_span_takes_a_paint_only_for_what_is_shown_in_it() {
         let defs = r#"<defs><pattern id="p" width="1" height="1"><use href="other.svg#a"/></pattern></defs>"#;
         let red = r#"<tspan fill="red">y</tspan>"#;
-        for (line, inside, count) in
-            [("", "y", 0), ("", "<tspan>y</tspan>", 1), ("", red, 0), (r#"text-decoration="underline""#, red, 1)]
-        {
+        for (line, inside, count) in [("", "y", 0), ("", "<tspan>y</tspan>", 1), ("", red, 0), (r#"text-decoration="underline""#, red, 1)] {
             let body = format!(r#"{defs}<text>x<tspan display="none" fill="url(#p)" {line}>{inside}</tspan></text>"#);
             assert_eq!(counted(&body), count, "{body}");
         }

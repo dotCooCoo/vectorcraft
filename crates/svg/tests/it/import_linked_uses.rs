@@ -572,6 +572,8 @@ fn undisplayed_linked_art_reads_no_files() {
         ("a use", link, format!(r##"<defs><g id="g" display="none">{missing}</g></defs><g id="art">{shown}<use href="#g"/></g>"##)),
         ("a link", hidden_link, format!(r##"<g id="hidden" display="none">{missing}</g><g id="art">{shown}</g>"##)),
         ("art in it", link, format!(r##"<g id="art"><g display="none"><g id="in">{shown}</g>{missing}</g><use href="#in"/></g>"##)),
+        // usvg replaces an `!important` value by no later one, so this group shows.
+        ("an important display", link, format!(r##"<g id="art" style="display:inline!important;display:none!important">{shown}</g>"##)),
     ] {
         let more = svg(r#"<rect id="a" width="9" height="9"/>"#);
         let opened = open(&svg(uses), &[("sheet.svg", svg(&art)), ("more.svg", more)]);
@@ -579,6 +581,19 @@ fn undisplayed_linked_art_reads_no_files() {
         assert_eq!(paints(&opened.doc).len(), 1, "{what}");
         assert!(left_out(&opened.warnings).is_empty(), "{what}: {:?}", opened.warnings);
     }
+}
+
+/// A link in the fourth file to art in a hidden group of the first one shows it, though no fifth file is read.
+#[test]
+fn the_last_file_shows_art_in_a_hidden_group_of_the_first() {
+    let next = |file: &str| svg(&format!(r##"<g id="a"><use href="{file}#a"/></g>"##));
+    let first = svg(&format!(r##"<g id="a"><g display="none"><g id="r">{}</g></g><use href="2.svg#a"/></g>"##, rect(8)));
+    let last = svg(r##"<g id="a"><use href="1.svg#r"/></g>"##);
+    let files = [("1.svg", first), ("2.svg", next("3.svg")), ("3.svg", next("4.svg")), ("4.svg", last)];
+    let opened = open(&svg(r##"<use href="1.svg#a"/>"##), &files);
+    assert_eq!(opened.asked, ["art/1.svg", "art/2.svg", "art/3.svg", "art/4.svg"]);
+    assert_eq!(widths(&opened.doc), [8]);
+    assert!(left_out(&opened.warnings).is_empty(), "{:?}", opened.warnings);
 }
 
 /// A filter of another file named with a space before the `(` is copied and keeps its name.
