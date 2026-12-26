@@ -178,16 +178,23 @@ impl<'a> Reader<'a> {
         // A group holding only clipping paths (`q … u <path> W n U … Q`) doesn't clip on its own: `u`/`U` don't save
         // the graphics state as `q`/`Q` do, so its paths clip the clipping group around it, as the file's PDF part draws it.
         // In a compound path (`*u u <path> W n … U *U`, possibly nested in other groups) they are the compound
-        // path's subpaths, as its other grouped paths are: the compound clipping path, their union.
-        let only_clips = matches!(kind, Kind::Group) && unread.is_empty() && !clips.is_empty() && clips.len() == kids.len();
-        if only_clips && self.in_compound() {
-            self.add_parts(&kind, kids, &clips, opened_hidden || hidden)?;
-            if let Some(parts) = self.frames.last_mut().and_then(|f| f.parts.as_mut()) {
-                parts.only_paths = true;
+        // path's subpaths, as its other grouped paths are: the compound clipping path, their union. The fills read apart from
+        // compound paths among them go there with them.
+        let has_clips = matches!(kind, Kind::Group) && unread.is_empty() && !clips.is_empty();
+        if has_clips && self.in_compound() {
+            let fills = self.count_clip_fills(&kids);
+            if clips.len() + fills == kids.len() {
+                self.add_parts(&kind, kids, &clips, opened_hidden || hidden)?;
+                if let Some(parts) = self.frames.last_mut().and_then(|f| f.parts.as_mut()) {
+                    parts.only_paths = fills == 0;
+                }
+                return Ok(());
             }
-            return Ok(());
         }
-        if only_clips && self.frames.iter().rev().find(|f| !is_legacy_text(f)).is_some_and(|f| matches!(f.kind, Kind::Clip)) {
+        if has_clips
+            && clips.len() == kids.len()
+            && self.frames.iter().rev().find(|f| !is_legacy_text(f)).is_some_and(|f| matches!(f.kind, Kind::Clip))
+        {
             for kid in kids {
                 if let Some(parent) = self.frames.last_mut() {
                     parent.clips.push(parent.children.len());
@@ -417,10 +424,16 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    /// Give `n`, a part of a container with the opacity mask `mask`, that mask when it is type or stays `apart` from the
-    /// other parts, and what compound clipping paths in it paint apart ([`Reader::type_paints`]). False when paths in it that
-    /// paint don't get it. An error past the limit of objects.
+    /// Give `n`, a part of a container with the opacity mask `mask`, that mask when it is type, stays `apart` from the
+    /// other parts, or is a fill read apart from a compound clipping path. Also mask paint kept in [`Reader::type_paints`].
+    /// False when paths in `n` that paint don't get the mask. An error past the limit of objects.
     fn mask_part(&mut self, n: &mut Node, mask: &OpacityMask, apart: bool) -> Result<bool, String> {
+        if self.clip_fills.contains(&n.id) {
+            let mut fills = HashSet::from([n.id]);
+            self.mask_painted_part(n, mask, &mut fills)?;
+            self.clip_fills.extend(fills);
+            return Ok(true);
+        }
         let mut painted = vec![];
         if !self.type_paints.is_empty() {
             n.walk(&mut |n| painted.extend(self.type_paints.contains_key(&n.id).then_some(n.id)));
@@ -462,8 +475,9 @@ impl<'a> Reader<'a> {
     }
 
     /// [`Self::made_compound`] of `kids` with the type among them. A compound path draws paths alone: type that doesn't clip
-    /// with them goes beside them, with its paint. The paths' fill goes in the first path's place, or in the place of the
-    /// first member that contributes a shared fill when a member paints apart ([`Self::paint_apart`]).
+    /// with them goes beside them, with its paint, and so do the fills read apart from compound paths in it. The paths' fill
+    /// goes in the first path's place, or in the place of the first member that contributes a shared fill when a member paints
+    /// apart ([`Self::paint_apart`]).
     fn compound_beside_type(
         &mut self,
         mut kids: Vec<Node>,
@@ -473,7 +487,8 @@ impl<'a> Reader<'a> {
         hidden: bool,
     ) -> Result<(Option<Node>, Option<Node>), String> {
         let mut beside = BesidePaths::default();
-        if shape.is_none() && (!self.type_paints.is_empty() || kids.iter().any(|k| members_drawn(k).0 > 0)) {
+        let goes_beside = |k: &Node| self.clip_fills.contains(&k.id) || members_drawn(k).0 > 0;
+        if shape.is_none() && (!self.type_paints.is_empty() || kids.iter().any(goes_beside)) {
             self.mask_type_parts(&mut kids, None)?;
             (kids, beside) = self.beside_paths(kids, hidden)?;
         }
@@ -518,43 +533,40 @@ impl<'a> Reader<'a> {
     /// The paths of `kids`, the members of a compound path that type doesn't clip with, and what goes beside them. `hidden`:
     /// the compound path is on `%_` lines. An error past the limit of objects.
     fn beside_paths(&mut self, kids: Vec<Node>, hidden: bool) -> Result<(Vec<Node>, BesidePaths), String> {
-        let has_apart = kids.iter().any(|k| self.type_paints.contains_key(&k.id));
-        let drawn_fill = !hidden && kids.iter().any(|k| !self.hidden_ids.contains(&k.id) && !self.clip_fills.contains(&k.id) && has_fill(k));
-        let (mut paths, mut after_paths) = (Vec::with_capacity(kids.len()), false);
+        let has_apart = kids.iter().any(|k| self.type_paints.contains_key(&k.id) || self.clip_fills.contains(&k.id));
+        let drawn_fill = !hidden && self.has_drawn_fill(&kids);
+        // Where no path clips, the paths' strokes paint among the type.
+        let in_definition = self.right_in_definition();
+        let (mut paths, mut after_paths, mut painted) = (Vec::with_capacity(kids.len()), false, false);
         let mut beside = BesidePaths::default();
+        // The fill rule of the member before, and that of the last member that paints: drawn, and on `%_` lines. The rule is
+        // `None` where the paths give it themselves.
         let mut previous_rule = None;
-        let (mut drawn_painted, mut hidden_rule) = (false, None);
+        let (mut drawn_rule, mut hidden_rule) = (None, None);
         for mut k in kids {
             self.drop_looks_of_split(&k);
             let drawn = hidden || !self.hidden_ids.contains(&k.id);
-            if has_apart {
-                let rule = previous_rule.replace(path_rule(&k));
-                if self.clip_fills.contains(&k.id) {
-                    if drawn {
-                        drawn_painted = true;
-                        beside.rule = rule;
-                    } else {
-                        hidden_rule = rule;
-                    }
-                    beside.own_fills.insert(k.id);
-                    let to = if after_paths { &mut beside.over } else { &mut beside.under };
-                    to.push(k);
-                    continue;
-                }
+            let last_rule = if drawn { &mut drawn_rule } else { &mut hidden_rule };
+            let rule = previous_rule.replace(path_rule(&k));
+            // A fill read apart from the compound path before it keeps its place, under that path's stroke.
+            if self.clip_fills.contains(&k.id) {
+                *last_rule = Some(rule);
+                beside.own_fills.insert(k.id);
+                let to = if after_paths { &mut beside.over } else { &mut beside.under };
+                to.push(k);
+                continue;
             }
+            after_paths |= painted;
             let fill_count = beside.own_fills.len();
             let mut paint = self.paint_apart(&mut k, &mut beside.own_fills)?;
             // The last path that paints sets the fill rule ([`Self::end_compound`]), including when its fill paints apart.
-            let fill_apart = !paint.is_empty() && beside.own_fills.len() > fill_count;
-            if fill_apart || (paint.is_empty() && self.clip_fills.contains(&k.id)) || last_painted_rule(&[&k], &self.clip_fills).is_some() {
-                if drawn {
-                    drawn_painted = true;
-                    beside.rule = (!paint.is_empty()).then(|| path_rule(&k));
-                } else {
-                    hidden_rule = fill_apart.then(|| path_rule(&k));
-                }
+            let fill_apart = beside.own_fills.len() > fill_count;
+            if fill_apart || self.last_member_rule(&[&k]).is_some() {
+                *last_rule = Some((!paint.is_empty()).then(|| path_rule(&k)));
             }
-            let starts_paths = !has_apart || ((drawn || !drawn_fill) && paint.is_empty() && has_fill(&k));
+            let shares_paint = drawn || !drawn_fill;
+            painted |= in_definition && shares_paint && paints(&k);
+            let starts_paths = !has_apart || (shares_paint && paint.is_empty() && has_fill(&k));
             let to = if after_paths { &mut beside.over } else { &mut beside.under };
             to.append(&mut paint);
             let (mut own, mut type_after) = (vec![], vec![]);
@@ -564,10 +576,47 @@ impl<'a> Reader<'a> {
             paths.append(&mut own);
             beside.under.append(&mut type_after);
         }
-        if !drawn_painted {
-            beside.rule = hidden_rule;
-        }
+        beside.rule = drawn_rule.or(hidden_rule).flatten();
         Ok((paths, beside))
+    }
+
+    /// Do `kids`, the members of a compound path that ends, have a fill that isn't on `%_` lines and that the paths share?
+    /// What a compound clipping path with type among them paints is apart from it, and so are the fills read apart.
+    fn has_drawn_fill(&self, kids: &[Node]) -> bool {
+        let apart = |id: &NodeId| self.clip_fills.contains(id) || self.type_paints.contains_key(id);
+        kids.iter().any(|k| !self.hidden_ids.contains(&k.id) && !apart(&k.id) && has_fill(k))
+    }
+
+    /// How many of `kids` are fills read apart from the compound clipping path before them (`clip_fills`).
+    fn count_clip_fills(&self, kids: &[Node]) -> usize {
+        kids.iter().filter(|k| self.clip_fills.contains(&k.id)).count()
+    }
+
+    /// The fill rule of the last path that paints in `kids`, members of a compound path. The fills read apart from a compound
+    /// path are after it (`clip_fills`) or kept for it ([`Reader::type_paints`]), and it has the rule of its own last path
+    /// that paints ([`Self::end_compound`]). `None` when no path paints.
+    fn last_member_rule(&self, kids: &[&Node]) -> Option<FillRule> {
+        kids.iter().enumerate().rev().find_map(|(i, n)| {
+            if self.clip_fills.contains(&n.id) {
+                return i.checked_sub(1).and_then(|before| kids.get(before)).map(|n| path_rule(n));
+            }
+            match &n.kind {
+                NodeKind::Path { rule, .. } => (!n.appearance.items.is_empty()).then_some(*rule),
+                NodeKind::Compound { rule, .. } if self.type_paints.get(&n.id).is_some_and(|p| !p.own_fills.is_empty()) => Some(*rule),
+                // What a clipping group clips isn't a path of the compound path.
+                NodeKind::Group { clip: true, .. } if !holds_parts(n) => None,
+                NodeKind::Group { children, .. } | NodeKind::Compound { children, .. } => {
+                    self.last_member_rule(&children.iter().map(|c| c.as_ref()).collect::<Vec<_>>())
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// The last painted member's fill rule, preferring drawn members unless the compound path is itself on `%_` lines.
+    fn preferred_member_rule(&self, kids: &[Node], hidden: bool) -> Option<FillRule> {
+        let drawn: Vec<_> = kids.iter().filter(|k| hidden || !self.hidden_ids.contains(&k.id)).collect();
+        self.last_member_rule(&drawn).or_else(|| self.last_member_rule(&kids.iter().collect::<Vec<_>>()))
     }
 
     /// Drops the drawn looks kept ([`Reader::masked_looks`]) for the plain groups in `k`, itself included, that
@@ -646,9 +695,7 @@ impl<'a> Reader<'a> {
         if clipping && kids.windows(2).any(|w| look(&w[0]) != look(&w[1])) {
             // The last path that paints says the fill rule, also once its fill is no longer its own. As for the paint
             // ([`Self::compound`]), one that isn't a copy on `%_` lines comes first.
-            let drawn: Vec<&Node> = kids.iter().filter(|k| hidden || !self.hidden_ids.contains(&k.id)).collect();
-            painted_rule =
-                last_painted_rule(&drawn, &self.clip_fills).or_else(|| last_painted_rule(&kids.iter().collect::<Vec<_>>(), &self.clip_fills));
+            painted_rule = self.preferred_member_rule(&kids, hidden);
             let fills = kids
                 .iter_mut()
                 .filter(|k| matches!(k.kind, NodeKind::Path { clipping: true, .. }))
@@ -930,7 +977,7 @@ impl<'a> Reader<'a> {
                 return None;
             }
         }
-        let painted = last_painted_rule(&kids.iter().collect::<Vec<_>>(), &self.clip_fills);
+        let painted = self.preferred_member_rule(kids, false);
         let rule = painted.or(paths.last().map(|p| path_rule(p))).unwrap_or(self.gs.rule);
         let subpaths: Vec<&SubPath> = paths.iter().filter_map(|p| p.path_data()).flat_map(|p| &p.subpaths).collect();
         // The paths are one compound path in the live shape.
@@ -1026,7 +1073,7 @@ impl<'a> Reader<'a> {
     /// contributes a shared fill when a member paints apart ([`Self::paint_apart`]). An error past the limit of objects.
     fn painted_parts(&mut self, kids: Vec<Node>, clips: &[usize], hidden: bool) -> Result<(Vec<Node>, Vec<Node>, Vec<PaintedPart>), String> {
         let clips: HashSet<usize> = clips.iter().copied().collect();
-        let drawn_fill = !hidden && kids.iter().any(|k| !self.hidden_ids.contains(&k.id) && !self.clip_fills.contains(&k.id) && has_fill(k));
+        let drawn_fill = !hidden && self.has_drawn_fill(&kids);
         let (mut types, mut paths, mut order) = (vec![], Vec::with_capacity(kids.len()), vec![]);
         // The place of the first path, and of the first member that contributes a shared fill.
         let (mut first, mut place) = (None, None);
@@ -3497,26 +3544,6 @@ fn take_type(kids: Vec<Node>, paths: &mut Vec<Node>, under: &mut Vec<Node>, over
             }
         }
     }
-}
-
-/// The fill rule of the last path that paints in `kids`, members of a compound path. The fills read apart from a compound
-/// path (`clip_fills`) come after it, and it has the rule of its own last path that paints ([`Reader::end_compound`]).
-/// `None` when no path paints.
-fn last_painted_rule(kids: &[&Node], clip_fills: &HashSet<NodeId>) -> Option<FillRule> {
-    kids.iter().enumerate().rev().find_map(|(i, n)| {
-        if clip_fills.contains(&n.id) {
-            return i.checked_sub(1).and_then(|before| kids.get(before)).map(|n| path_rule(n));
-        }
-        match &n.kind {
-            NodeKind::Path { rule, .. } => (!n.appearance.items.is_empty()).then_some(*rule),
-            // What a clipping group clips isn't a path of the compound path.
-            NodeKind::Group { clip: true, .. } if !holds_parts(n) => None,
-            NodeKind::Group { children, .. } | NodeKind::Compound { children, .. } => {
-                last_painted_rule(&children.iter().map(|c| c.as_ref()).collect::<Vec<_>>(), clip_fills)
-            }
-            _ => None,
-        }
-    })
 }
 
 /// Take off `n`, a member of a clipping path made of type and paths, what it paints: its fills and strokes, and those of

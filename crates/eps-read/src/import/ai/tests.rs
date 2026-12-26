@@ -2684,6 +2684,10 @@ fn several_clipping_paths_clip_to_their_intersection() {
     let grouped = group(&format!("0 Ae\nq\n{RED}{square}f\n0 Ae\nu\n{a}h\nW\nn\n{b}h\nW\nn\nU\nQ\n"));
     assert_eq!(grouped.len(), 2, "{grouped:?}");
     assert_eq!(grouped[1], [(true, None, rb), (false, red, r(0.0, 0.0, 80.0, 80.0))]);
+    // A group with its own clipping path and artwork stays a clipping group inside the outer one.
+    let nested = group(&format!("0 Ae\nq\n{a}h\nW\nn\n0 Ae\nu\n{b}h\nW\nn\n{RED}{square}f\nU\nQ\n"));
+    assert_eq!((nested.len(), nested[0].len()), (2, 2), "{nested:?}");
+    assert_eq!(nested[1], [(true, None, rb), (false, red, r(0.0, 0.0, 80.0, 80.0))]);
     // A compound path of clipping paths is still one clipping path, their union.
     let compound = format!("0 Ae\nq\n*u\n{a}h\nW\nn\n{b}h\nW\nn\n*U\n{RED}{square}f\nQ\n");
     let doc = read_ok(&layer(&compound)).doc;
@@ -9558,7 +9562,11 @@ fn the_painted_path_of_a_compound_clipping_path_with_type_sets_its_fill_rule() {
     let text = point_type("7 Tr\n/_Helvetica 40 Tf", "Hi");
     let filled = format!("1 XR\n0 1 0 Xa\n{}h\nW\nf\n", rect_path(5.0, 30.0, 40.0, 44.0));
     let paths = format!("{filled}0 XR\n{}", clip_rect([20.0, 34.0, 60.0, 60.0], false));
-    for paths in [paths.clone(), format!("*u\n{paths}*U\n")] {
+    // The same area in two halves of different colors, whose fills are read apart from their own compound path.
+    let half = |ink: &str, x0: f64, x1: f64| format!("{ink} Xa\n{}h\nW\nf\n", rect_path(x0, 30.0, x1, 44.0));
+    let halves = format!("*u\n1 XR\n{}{}*U\n", half("0 0 1", 5.0, 20.0), half("0 1 0", 20.0, 40.0));
+    let halves = format!("*u\n{halves}0 XR\n{}*U\n", clip_rect([20.0, 34.0, 60.0, 60.0], false));
+    for paths in [paths.clone(), format!("*u\n{paths}*U\n"), halves] {
         let r = legacy_read(&format!("q\n*u\n{paths}{text}*U\n{square}Q\n"));
         assert_eq!(r.warnings, Vec::<String>::new(), "{paths}");
         let a = art(&r.doc);
@@ -9568,6 +9576,24 @@ fn the_painted_path_of_a_compound_clipping_path_with_type_sets_its_fill_rule() {
         let counts = check_clip_area(clip, |lettered, p| lettered ^ in_filled(p) ^ in_plain(p));
         assert_eq!(counts.map(|n| n > 0), [true; 4], "{paths}: {counts:?}");
     }
+}
+
+/// A copy on `%_` lines says the fill rule of a compound clipping path with type only when no drawn path in it paints.
+#[test]
+fn a_drawn_path_sets_the_fill_rule_of_a_clipping_path_with_type_before_hidden_copies() {
+    let drawn = format!("0 XR\n{}", filled_clip("1 0 0", 5.0));
+    let (blue, green) = (filled_clip("0 0 1", 10.0), filled_clip("0 1 0", 25.0));
+    let copies = on_hidden_lines(&format!("*u\n1 XR\n{blue}{green}*U\n"));
+    let text = point_type("7 Tr\n/_Helvetica 40 Tf", "Hi");
+    let square = rect_path(0.0, 0.0, 100.0, 100.0);
+    let r = legacy_read(&format!("q\n*u\n{drawn}{copies}{text}*U\n1 1 0 Xa\n{square}f\nQ\n"));
+    assert_eq!(r.warnings, Vec::<String>::new());
+    let a = art(&r.doc);
+    let (clip, _) = clip_and_art(&a[0]);
+    let counts = check_clip_area(clip, |lettered, p| {
+        lettered || ((5.0..20.0).contains(&p.x) || (25.0..35.0).contains(&p.x)) && (45.0..55.0).contains(&p.y)
+    });
+    assert_eq!(counts.map(|n| n > 0), [true, false, true, true]);
 }
 
 /// What the type and the paths of a compound clipping path paint stays: fills under the clipped art, inside the clipping
@@ -9975,6 +10001,13 @@ fn the_transparency_after_a_group_of_clipping_paths_is_over_their_own() {
         assert!(matches!(clip.kind, NodeKind::Compound { .. }), "{name}: {:?}", clip.kind);
         assert_eq!(((clip.opacity, clip.blend), rest.len()), (expected, 1), "{name}");
     }
+    // Paths that paint differently have their fills apart, which get it too.
+    let other = clip_rect([5.0, 20.0, 60.0, 30.0], true).replace("W\nn\n", "W\nf\n");
+    let doc = read(&format!("u\n*u\n{half}0 0 1 Xa\n{other}0 1 0 Xa\n{filled}*U\nU\n{half}"));
+    let a = art(&doc);
+    let (clip, rest) = clip_and_art(&a[0]);
+    assert!(matches!(clip.kind, NodeKind::Compound { .. }), "{:?}", clip.kind);
+    assert_eq!((clip.opacity, rest.iter().map(|n| n.opacity).collect::<Vec<_>>()), (0.25, vec![0.25, 1.0]));
     // Type beside the path, and the path's fill, which is over it.
     let compound = format!("*u\n{}{path}*U\n", point_type("0 Tr", "Hi"));
     for (name, parts, opacities) in [
@@ -9989,13 +10022,78 @@ fn the_transparency_after_a_group_of_clipping_paths_is_over_their_own() {
     }
 }
 
+/// A clipping path 10 points wide from `x` on, filled with the color `ink`.
+fn filled_clip(ink: &str, x: f64) -> String {
+    format!("{ink} Xa\n{}", clip_rect([x, 45.0, x + 10.0, 55.0], true).replace("W\nn\n", "W\nf\n"))
+}
+
+/// The text of type, or the name of the fill of another object.
+fn text_or_fill(n: &Node) -> String {
+    if let NodeKind::Text(t) = &n.kind {
+        return t.runs.iter().map(|r| r.text.as_str()).collect::<String>().trim().to_owned();
+    }
+    let color = fill(n).color();
+    let colors = [("red", [1.0, 0.0, 0.0]), ("green", [0.0, 1.0, 0.0]), ("yellow", [1.0, 1.0, 0.0])];
+    let named = colors.into_iter().find(|(_, [r, g, b])| color == Some(Color::rgb(*r, *g, *b)));
+    named.map_or_else(|| format!("{color:?}"), |(name, _)| name.to_owned())
+}
+
+/// The paths of a compound clipping path that paint differently have their fills in a compound path of their own, in the
+/// last one's color. It keeps its place in the file where that clipping path is in another compound path with type or other
+/// paths, and where it is in a group.
+#[test]
+fn the_fills_of_a_compound_clipping_path_in_another_keep_their_place() {
+    let (red, green, blue) = (filled_clip("1 0 0", 5.0), filled_clip("0 1 0", 25.0), filled_clip("0 0 1", 45.0));
+    let square = format!("1 1 0 Xa\n{}f\n", rect_path(0.0, 0.0, 100.0, 100.0));
+    let (mask, beside) = (point_type("7 Tr", "Mask"), point_type("0 Tr", "Hi"));
+    let two_fills = format!("*u\n{blue}{green}*U\n");
+    let copy = on_hidden_lines(&blue);
+    let in_middle = |parts: &str| format!("*u\n{parts}*U\n");
+    let cases: [(&str, String, &[&str]); _] = [
+        ("type, two fills", in_middle(&format!("{beside}{two_fills}")), &["Hi", "green", "yellow"]),
+        ("two fills, type", in_middle(&format!("{two_fills}{beside}")), &["green", "Hi", "yellow"]),
+        ("type, two fills, a path", in_middle(&format!("{beside}{two_fills}{red}")), &["Hi", "green", "red", "yellow"]),
+        ("a path, two fills, type", in_middle(&format!("{red}{two_fills}{beside}")), &["red", "green", "Hi", "yellow"]),
+        ("a path, two fills", in_middle(&format!("{red}{two_fills}")), &["red", "green", "yellow"]),
+        ("two fills, a path", in_middle(&format!("{two_fills}{red}")), &["green", "red", "yellow"]),
+        ("two fills in a group", format!("u\n{two_fills}U\n{red}"), &["green", "red", "yellow"]),
+        // A filled copy on `%_` lines has no part in the paths' color, so it doesn't give their fill its place.
+        ("a copy on comment lines first", format!("{copy}*u\n{green}{beside}*U\n{red}"), &["green", "Hi", "red", "yellow"]),
+    ];
+    for (name, parts, expected) in cases {
+        for mask_type in ["", mask.as_str()] {
+            let doc = legacy_read(&format!("q\n*u\n{mask_type}{parts}*U\n{square}Q\n")).doc;
+            let a = art(&doc);
+            let painted: Vec<_> = clip_and_art(&a[0]).1.iter().map(|n| text_or_fill(n)).collect();
+            assert_eq!(painted, expected, "{name}, with mask type: {}", !mask_type.is_empty());
+        }
+    }
+    // Where only paths on `%_` lines paint, the last of them sets the fill rule.
+    let plain = clip_rect([20.0, 45.0, 40.0, 55.0], true);
+    let copies = on_hidden_lines(&format!("*u\n1 XR\n{blue}{green}*U\n"));
+    let doc = legacy_read(&format!("q\n*u\n{copies}0 XR\n{plain}*U\n{square}Q\n")).doc;
+    let a = art(&doc);
+    let clip = clip_and_art(&a[0]).0;
+    assert!(matches!(clip.kind, NodeKind::Compound { rule: craft_geom::FillRule::EvenOdd, .. }), "{:?}", clip.kind);
+    // No path clips a symbol's own art: a stroke is there under what is written after it.
+    let stroked = format!("0 0 1 XA\n1 w\n{}", plain.replace("W\nn\n", "W\nS\n"));
+    let doc = read_ok(&(symbols(&symbol("Mark", &format!("*u\n{stroked}{beside}{two_fills}*U\n"), 5)) + &layer(&square))).doc;
+    let mut painted = vec![];
+    doc.symbols[0].art.walk(&mut |n| match &n.kind {
+        NodeKind::Compound { .. } if n.appearance.stroke().is_some() => painted.push("stroke".to_owned()),
+        NodeKind::Compound { .. } | NodeKind::Text(_) => painted.push(text_or_fill(n)),
+        _ => {}
+    });
+    painted.retain(|p| p != "None");
+    assert_eq!(painted, ["stroke", "Hi", "green"]);
+}
+
 /// What a compound clipping path in a compound path paints is painted in the file's order: type beside its path is over the
 /// path's fill where it is written after it, and both are over fills written before them and under fills written after
 /// them. Strokes go over the clipped art.
 #[test]
 fn a_compound_clipping_path_in_another_paints_in_the_files_order() {
-    let filled = |ink: &str, x: f64| format!("{ink} Xa\n{}", clip_rect([x, 45.0, x + 10.0, 55.0], true).replace("W\nn\n", "W\nf\n"));
-    let (red, green, blue) = (filled("1 0 0", 5.0), filled("0 1 0", 25.0), filled("0 0 1", 45.0));
+    let (red, green, blue) = (filled_clip("1 0 0", 5.0), filled_clip("0 1 0", 25.0), filled_clip("0 0 1", 45.0));
     let plain = clip_rect([20.0, 45.0, 40.0, 55.0], true);
     let square = format!("1 1 0 Xa\n{}f\n", rect_path(0.0, 0.0, 100.0, 100.0));
     let (mask, painted, beside) = (point_type("7 Tr", "Mask"), point_type("4 Tr", "Painted"), point_type("0 Tr", "Hi"));
@@ -10003,15 +10101,7 @@ fn a_compound_clipping_path_in_another_paints_in_the_files_order() {
     let type_first = format!("*u\n{beside}{green}*U\n");
     // Its paths paint differently, so their fills are a compound path of their own, in the last one's color.
     let two_fills = format!("*u\n{blue}{green}*U\n");
-    let shown = |n: &Node| match &n.kind {
-        NodeKind::Text(t) => t.runs.iter().map(|r| r.text.as_str()).collect::<String>().trim().to_owned(),
-        _ => {
-            let color = fill(n).color();
-            let colors = [("red", [1.0, 0.0, 0.0]), ("green", [0.0, 1.0, 0.0]), ("yellow", [1.0, 1.0, 0.0])];
-            let named = colors.into_iter().find(|(_, [r, g, b])| color == Some(Color::rgb(*r, *g, *b)));
-            named.map_or_else(|| format!("{color:?}"), |(name, _)| name.to_owned())
-        }
-    };
+    let shown = text_or_fill;
     let cases: [(&str, String, &[&str]); _] = [
         ("no other type", fill_first.clone(), &["green", "Hi", "yellow"]),
         ("no other type, before a path", format!("{fill_first}{red}"), &["green", "Hi", "red", "yellow"]),
@@ -10129,6 +10219,25 @@ fn type_beside_a_compound_paths_paths_keeps_the_opacity_masks_of_its_groups() {
     let doc = legacy_read(&format!("*u\nu\n*u\n{shown}{clipping}*U\n{text}U\n{mask}*U\n")).doc;
     let texts: Vec<bool> = texts_in(&doc.layers[0]).iter().map(|n| n.extras().mask.is_some()).collect();
     assert_eq!(texts, [true; 2]);
+}
+
+/// An opacity mask after a group of clipping paths in a compound path goes on the fills read apart from them. Their stroke
+/// can't have it, with a warning.
+#[test]
+fn a_group_mask_applies_to_fills_read_apart_from_a_compound_clipping_path() {
+    let square = rect_path(0.0, 0.0, 100.0, 100.0);
+    let art_of_mask = on_hidden_lines(&format!("1 1 1 Xa\n{square}f\n"));
+    let mask = format!("%_/ArtDictionary :\n%_/Mask :\n%_X=\n{art_of_mask}%_X+\n%_(Art) ,\n%_; (AI9_Mask) ,\n%_;\n");
+    let fills = format!("{}{}", filled_clip("0 0 1", 5.0), filled_clip("0 1 0", 25.0));
+    let stroked = format!("0 0 0 XA\n1 w\n{}", fills.replace("W\nf\n", "W\nB\n"));
+    for (paths, expected_warnings) in [(fills.as_str(), &[][..]), (stroked.as_str(), &[PATHS_MASK_LEFT_OUT][..])] {
+        let r = legacy_read(&format!("q\n*u\nu\n*u\n{paths}*U\nU\n{mask}*U\n1 1 0 Xa\n{square}f\nQ\n"));
+        assert_eq!(r.warnings.as_slice(), expected_warnings);
+        let a = art(&r.doc);
+        let (_, clipped) = clip_and_art(&a[0]);
+        let fills: Vec<_> = clipped.iter().map(|n| (text_or_fill(n), n.extras().mask.as_ref().and_then(|m| fill(&m.art).color()))).collect();
+        assert_eq!(fills, [("green".to_owned(), Some(Color::rgb(1.0, 1.0, 1.0))), ("yellow".to_owned(), None)]);
+    }
 }
 
 /// An opacity mask written again for a group of type alone in a compound path replaces the one before, and the type clips.
