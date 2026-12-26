@@ -1714,8 +1714,9 @@ impl Writer<'_> {
     /// thread's one story. Room for its drawn look's group and its text object is kept before the
     /// thread's story is written; without room, for them or for all of its look, the frame is left
     /// out and defines no pattern, and the story written for it is taken out again: the thread is
-    /// looked at for the next frame, [`MAX_TRIES`] times at most. When only the tiles of its patterns
-    /// have no room, the frame is written without its fills, strokes and effects. False when the frame
+    /// looked at for the next frame, [`MAX_TRIES`] times at most. When the tiles of its patterns have no
+    /// room, or leave none for its look, the frame is written without its fills, strokes and effects
+    /// ([`Self::bare_frame`]). False when the frame
     /// has no style: its thread is written as its outlines, or it has nothing to draw but its
     /// characters and [`Self::text`] writes it. A Free Distort warns as in [`Self::with_style`].
     fn styled_frame(&mut self, n: &Node, orig: &Node, t: &TextObject, thread: &[NodeId]) -> bool {
@@ -1759,11 +1760,8 @@ impl Writer<'_> {
             FrameStyle::WithFrame => {
                 let Some(name) = self.style_beside(self.doc.node(orig.id).unwrap_or(orig), orig, own) else {
                     // The tiles fitted when the thread was planned: the objects written since took
-                    // their room. The thread's story holds the frame's text, which its outlines would
-                    // repeat: it is written as the frame without its fills, strokes and effects. No
-                    // object is left out.
-                    self.warn(super::OBJECT_LIMIT);
-                    self.node(&Node { appearance: Default::default(), ..orig.clone() });
+                    // their room.
+                    self.bare_frame(orig);
                     return true;
                 };
                 name
@@ -1772,9 +1770,15 @@ impl Writer<'_> {
         let told = self.warnings.get(warned..).unwrap_or_default().to_vec();
         let defined = self.definition_objects;
         let typed = StyledType { text: Cow::Borrowed(t), fitted: t.dynamic_text, story, frame };
+        let tiled = self.patterns_since(&patterns);
         let styling = self.styled_object(n, orig, &name, Some(&typed), self.copies_left);
         if styling != Styling::Written {
             self.type_style_taken_back(patterns, defined, mark, &told);
+        }
+        if styling == Styling::Cut && tiled && self.has_room(texts::stub_objects(t)) {
+            // The tiles written for the frame left no room for the rest of it.
+            self.bare_frame(orig);
+            return true;
         }
         if styling == Styling::Cut {
             // Nothing is written in its place.
@@ -1790,6 +1794,14 @@ impl Writer<'_> {
             self.warn(TYPE_DISTORTS);
         }
         true
+    }
+
+    /// Write `orig`, a frame whose thread is written as one story, without its fills, strokes and
+    /// effects, with the warning, as the tiles of its patterns have no room. The thread's story holds
+    /// the frame's text, which its outlines would repeat. No object is left out.
+    fn bare_frame(&mut self, orig: &Node) {
+        self.warn(super::OBJECT_LIMIT);
+        self.node(&Node { appearance: Default::default(), ..orig.clone() });
     }
 
     /// The story and frame that `id`, a frame of `thread`, is written as, and whether the thread has

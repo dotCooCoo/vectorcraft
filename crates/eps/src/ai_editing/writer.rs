@@ -2963,7 +2963,8 @@ impl<'a> Writer<'a> {
     /// text document can hold it, on the layers, in the opacity masks of their objects, in an
     /// envelope's contents or in a live blend's key objects, outside pattern tiles, envelopes and
     /// opacity masks in symbols' art, opacity masks in envelopes' art and art cut to a clipping
-    /// object; else its outlines ([`Self::outlined_text`]). A frame of threaded area type names the
+    /// object; else its outlines ([`Self::outlined_text`]). So is type on the layers whose hidden fills
+    /// or strokes no art style held ([`texts::hides_paint`]): with its warning they aren't lost unsaid. A frame of threaded area type names the
     /// story of its thread, which its first frame holds ([`Self::placed_in_thread`]); one with an
     /// art style is written by [`Self::with_style`]. In a drawn look, type is its outlines: the type
     /// itself follows the look ([`Self::styled_object`]).
@@ -2992,7 +2993,10 @@ impl<'a> Writer<'a> {
         // reader doesn't open a symbol whose art holds an envelope of type: such type is written as
         // its outlines, which writes the envelope as its art.
         let blend_key = self.blend_level == Some((self.hidden, self.nest));
+        let on_layers = self.hidden == 0 && self.nest == 0 && !self.in_symbol && !self.in_graph;
+        let paint_lost = on_layers && thread.is_none() && texts::hides_paint(n);
         if (self.hidden > 0 && contents.is_none() && !blend_key && !(in_mask && thread.is_none()))
+            || paint_lost
             || self.clip.is_some()
             || (self.in_symbol && (!self.symbols_live || contents.is_some()))
             || (thread.is_none() && !(texts::holds(n, &unfitted, wrap_held) && self.texts.has_room(t)))

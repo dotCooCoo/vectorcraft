@@ -14051,6 +14051,29 @@ fn a_tile_past_the_object_limit_isnt_written_for_each_type_object() {
     }
 }
 
+/// Hidden paint that no art style holds isn't lost without a word: type with a hidden fill or stroke of
+/// a pattern that the document lacks is written as its outlines, with the warning, and so is a thread
+/// with such a frame.
+#[test]
+fn hidden_paint_that_cant_be_written_is_reported() {
+    let fill = AppearanceItem::Fill(FillLayer { visible: false, ..FillLayer::new(patterned("Missing", Affine::IDENTITY)) });
+    let stroke = AppearanceItem::Stroke(StrokeLayer { visible: false, ..StrokeLayer::new(patterned("Missing", Affine::IDENTITY), 2.0) });
+    for item in [fill, stroke] {
+        let hidden = Appearance { items: vec![item], ..Appearance::default() };
+        let mut alone = one_swatch_document(200.0, 100.0);
+        let mut n = label(&mut alone, 20.0, 60.0, "Hidden");
+        n.appearance = hidden.clone().into();
+        put(&mut alone, n);
+        let (mut threaded, ids) = threaded_slices(&["One story ", "in two"]);
+        threaded.node_mut(ids[1]).unwrap().appearance = hidden.into();
+        for (doc, what) in [(alone, "alone"), (threaded, "in a thread")] {
+            let out = export_ai_editing(&doc, &opts()).unwrap();
+            assert_eq!(out.warnings, [writer::TYPE], "{what}");
+            assert!(!shown(&out.program).contains("/AI11Text :"), "{what}");
+        }
+    }
+}
+
 /// Type whose hidden pattern has a tile that doesn't fit within the object limit is written as its
 /// outlines, whole: nothing drawn is left out, so the save doesn't warn of the limit.
 #[test]
