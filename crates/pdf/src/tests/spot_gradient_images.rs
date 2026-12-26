@@ -12,6 +12,7 @@ use vectorcraft_color::gradient::MAX_INK_IMAGE_STOPS;
 use vectorcraft_color::{Color, Gradient, GradientKind, GradientMethod, GradientPaint, GradientStop, Paint, Swatch};
 use vectorcraft_doc::{Appearance, ColorMode, Document, Node, NodeKind, OpacityMask, StrokeGradientMode};
 
+use crate::export::paint::registration_image_plates;
 use crate::*;
 
 const GOLD: Color = Color::Cmyk { c: 0.0, m: 0.2, y: 0.8, k: 0.1 };
@@ -476,6 +477,16 @@ fn a_registration_gradient_warns_when_a_spot_plate_goes_without() {
     let report = registration_to_gold(true, 1, json!({"standard": "pdfA2b"}));
     assert!(plates(&report.bytes).is_empty(), "no DeviceN image");
     assert!(report.warnings.iter().any(|w| w.contains(REGISTRATION_WARNING)), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_registration_image_prefers_named_spots_when_the_full_plate_set_exceeds_the_budget() {
+    let colorants = Some(6);
+    let pixels = 10;
+    assert_eq!(registration_image_plates(true, colorants, pixels, 70), Some(true), "room for all six inks and opacity");
+    assert_eq!(registration_image_plates(false, colorants, pixels, 70), Some(true), "Registration alone can use all inks");
+    assert_eq!(registration_image_plates(true, colorants, pixels, 69), Some(false), "keep the gradient's own inks");
+    assert_eq!(registration_image_plates(false, colorants, pixels, 69), None, "use process colors without a named spot ink");
 }
 
 /// A process amount of a spot stop that isn't a number prints no ink, and the other amounts and the

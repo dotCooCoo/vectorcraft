@@ -93,6 +93,16 @@ fn registration_tint(s: &vectorcraft_color::GradientStop) -> Option<f32> {
     (s.swatch.as_deref() == Some(vectorcraft_color::swatch::REGISTRATION)).then_some(clamp_tint(s.tint))
 }
 
+/// Returns whether the image includes every Registration plate, counting opacity in its budget.
+/// Returns `None` when the gradient uses process colors.
+pub(crate) fn registration_image_plates(prints_spot: bool, colorants: Option<usize>, pixels: usize, limit: u64) -> Option<bool> {
+    let every_plate = colorants
+        .and_then(|n| n.checked_add(1)?.checked_mul(pixels))
+        .and_then(|bytes| u64::try_from(bytes).ok())
+        .is_some_and(|bytes| bytes <= limit);
+    (every_plate || prints_spot).then_some(every_plate)
+}
+
 /// Does stop `s` have process plates ([`vectorcraft_color::GradientStop::plates`]) that print:
 /// one with an amount above 0?
 fn prints_plates(s: &vectorcraft_color::GradientStop) -> bool {
@@ -528,7 +538,7 @@ impl Exporter<'_> {
             return Some(stops.into_iter().map(|(o, t, a)| (o, SepColor::new_f32(t, space.clone()).into(), a)).collect());
         }
         let every_plate = self.keeps_registration(g);
-        let stops = if every_plate || self.prints_spot(g) { self.device_n_stops(g) } else { None };
+        let stops = if every_plate || self.prints_spot(g) { self.device_n_stops(g, every_plate) } else { None };
         if !every_plate || stops.is_none() {
             self.warn_registration(g);
         }
@@ -556,11 +566,17 @@ impl Exporter<'_> {
     /// and every spot ink of the document ([`Self::registration_spots`])? No in PDF/A and when those
     /// are more than a DeviceN space of the file holds.
     fn keeps_registration(&self, g: &vectorcraft_color::Gradient) -> bool {
+        self.registration_colorants(g).is_some()
+    }
+
+    /// The number of colorants when Registration prints on every plate in a DeviceN space.
+    fn registration_colorants(&self, g: &vectorcraft_color::Gradient) -> Option<usize> {
         if !self.calculators {
-            return false;
+            return None;
         }
         let spots = self.registration_spots(g).len();
-        spots > 0 && Process::ALL.len() + spots <= self.most_colorants
+        let colorants = Process::ALL.len() + spots;
+        (spots > 0 && colorants <= self.most_colorants).then_some(colorants)
     }
 
     /// Warn when `g` has a Registration stop that would print on spot plates
@@ -602,11 +618,11 @@ impl Exporter<'_> {
 
     /// The stops of a gradient that mixes spot inks with process colors or with each other
     /// ([`Self::device_n_inks`]), as the colors of a DeviceN shading.
-    fn device_n_stops(&mut self, g: &vectorcraft_color::Gradient) -> Option<InkStops<krilla::color::Color>> {
+    fn device_n_stops(&mut self, g: &vectorcraft_color::Gradient, every_plate: bool) -> Option<InkStops<krilla::color::Color>> {
         let shade = |tints: Vec<f32>, space: &DeviceNSpace| -> Option<krilla::color::Color> {
             Some(krilla::color::device_n::Color::new_f32(tints, space.clone())?.into())
         };
-        Some(self.device_n_inks(g, MAX_INK_TINTS, shade)?.1)
+        Some(self.device_n_inks(g, MAX_INK_TINTS, every_plate, None, shade)?.1)
     }
 
     /// The stops of a gradient that mixes spot inks with process colors or with each other, in
@@ -632,12 +648,19 @@ impl Exporter<'_> {
         &mut self,
         g: &vectorcraft_color::Gradient,
         most: usize,
+        every_plate: bool,
+        image_pixels: Option<usize>,
         mut make: impl FnMut(Vec<f32>, &DeviceNSpace) -> Option<C>,
     ) -> Option<(DeviceNSpace, InkStops<C>)> {
         let mut spots = Vec::new();
-        let layout = self.device_n_layout(g, &mut spots);
-        for spot in &spots {
-            self.record_spot_alternate(&spot.name, spot.color);
+        let layout = self.device_n_layout(g, &mut spots, every_plate);
+        if let (Some(pixels), Ok(layout)) = (image_pixels, &layout) {
+            tinted_color_len(layout.space.colorants().len() + 1, pixels)?;
+        }
+        if image_pixels.is_none() || layout.is_ok() {
+            for spot in &spots {
+                self.record_spot_alternate(&spot.name, spot.color);
+            }
         }
         if matches!(layout, Ok(_) | Err(DeviceNRejection::IncompatibleInks)) {
             for (s, d) in g.stops.iter().zip(g.drawn_stops()) {
@@ -698,7 +721,12 @@ impl Exporter<'_> {
 
     /// Builds the DeviceN space and process amounts without recording alternates or warnings.
     /// Collects each spot colorant as it is accepted so the writer can record its alternate.
-    fn device_n_layout(&self, g: &vectorcraft_color::Gradient, spots: &mut Vec<SpotColorant>) -> Result<DeviceNLayout, DeviceNRejection> {
+    fn device_n_layout(
+        &self,
+        g: &vectorcraft_color::Gradient,
+        spots: &mut Vec<SpotColorant>,
+        every_plate: bool,
+    ) -> Result<DeviceNLayout, DeviceNRejection> {
         if !self.device_n_keeps(g) {
             return Err(DeviceNRejection::Output);
         }
@@ -721,7 +749,7 @@ impl Exporter<'_> {
                 spots.push(SpotColorant { swatch: n.to_string(), name: self.colorant_name(&swatch.name), color: doc.linked_color(color, true) });
             }
         }
-        if self.keeps_registration(g) {
+        if every_plate {
             self.add_registration_spots(g, spots);
         }
         // Determine process inks with fixed-size storage. Validate the colorant set before
@@ -802,7 +830,8 @@ impl Exporter<'_> {
         if let Some(ink) = self.one_spot_ink(g) {
             return self.doc.swatch(ink).and_then(|swatch| swatch.paint.color()).is_some();
         }
-        (self.prints_spot(g) || self.keeps_registration(g)) && self.device_n_layout(g, &mut Vec::new()).is_ok()
+        let every_plate = self.keeps_registration(g);
+        (self.prints_spot(g) || every_plate) && self.device_n_layout(g, &mut Vec::new(), every_plate).is_ok()
     }
 
     /// Gradient `g` as the canvas draws it, with two spot inks side by side printed over each other
@@ -1203,9 +1232,10 @@ impl Exporter<'_> {
     /// ([`Self::one_ink_stops`]), which uses the process plate when the ink has its name, or of
     /// its spot and process inks ([`Self::device_n_inks`]), with the tints the gradient's shading
     /// has there, dither's noise on each ink's own tint when it paints a fill (`fill`), and the
-    /// opacity of its stops as the soft mask. `None` for a gradient that prints no spot swatch
-    /// ([`Self::prints_spot`]) and no Registration on every plate ([`Self::keeps_registration`]), one
-    /// mixed around the hue wheel (its colors between two stops are not mixes of the stops' inks),
+    /// opacity of its stops as the soft mask. When the extra Registration plates exceed the
+    /// raster budget, the image uses the inks named by the stops and the process inks they print.
+    /// `None` for a gradient that prints no spot swatch ([`Self::prints_spot`]) and no Registration
+    /// on every plate, one mixed around the hue wheel (its colors between two stops are not mixes of the stops' inks),
     /// one whose inks can't share a DeviceN space, one with more than [`MAX_INK_IMAGE_STOPS`] stops on its curve, and an image past
     /// the size [`tinted_color_len`] allows. Always returns `None` in PDF/A and where the file keeps the
     /// colors shown (opacity mask art, composite print jobs, and gradients along or across strokes).
@@ -1218,42 +1248,36 @@ impl Exporter<'_> {
         fill: bool,
     ) -> Option<krilla::image::Image> {
         let gr = &g.gradient;
-        if matches!(gr.kind, GradientKind::Freeform | GradientKind::Contour)
-            || gr.method.is_hue()
-            || !(self.prints_spot(gr) || self.keeps_registration(gr))
-            || self.shown_colors
-            || !self.calculators
-            || !gr.curve_fits(MAX_INK_IMAGE_STOPS)
-        {
+        if matches!(gr.kind, GradientKind::Freeform | GradientKind::Contour) || gr.method.is_hue() || self.shown_colors || !self.calculators {
             return None;
         }
         // The size checks below count a byte a pixel for each ink and one for the opacity.
         let pixels = usize::from(cols) * usize::from(rows);
+        let colorants = self.registration_colorants(gr);
+        let every_plate = registration_image_plates(self.prints_spot(gr), colorants, pixels, vectorcraft_doc::MAX_RASTER_ALLOC)?;
+        if !gr.curve_fits(MAX_INK_IMAGE_STOPS) {
+            return None;
+        }
         let (space, stops) = match self.one_ink_stops(gr, MAX_INK_IMAGE_STOPS) {
             Some((ink, stops)) => {
+                tinted_color_len(2, pixels)?;
                 let (name, f) = self.spot_ink(ink)?;
                 let colorant = match process_ink(&name) {
                     Some(plate) => Colorant::Process(plate),
                     None => Colorant::Spot { name, alternate: cmyk::Color::new_f32(f[0], f[1], f[2], f[3]) },
                 };
                 let space = DeviceNSpace::new([colorant])?;
-                tinted_color_len(2, pixels)?;
                 (space, stops.into_iter().map(|(o, t, a)| (o, vec![t], a)).collect())
             }
-            None => {
-                let mut checked_budget = false;
-                self.device_n_inks(gr, MAX_INK_IMAGE_STOPS, |tints, space| {
-                    if !checked_budget {
-                        tinted_color_len(space.colorants().len() + 1, pixels)?;
-                        checked_budget = true;
-                    }
-                    Some(tints)
-                })?
-            }
+            None => self.device_n_inks(gr, MAX_INK_IMAGE_STOPS, every_plate, Some(pixels), |tints, _| Some(tints))?,
         };
         let inks = space.colorants().len();
         let (tints, alpha) = g.tint_pixels(&InkRamp::new(inks, stops)?, bounds, area, cols, rows, fill);
-        tints_image(space, tints, alpha, (cols.into(), rows.into()), self.interpolate)
+        let image = tints_image(space, tints, alpha, (cols.into(), rows.into()), self.interpolate)?;
+        if !every_plate {
+            self.warn_registration(gr);
+        }
+        Some(image)
     }
 
     /// Warn when gradient `g`, drawn as an image in process colors, has stops that print a spot
@@ -1540,8 +1564,6 @@ impl Exporter<'_> {
         let spot_image = self.spot_image(g, b, area, (cols, rows), fill);
         if spot_image.is_none() {
             self.warn_spot_image(g);
-        } else if !self.keeps_registration(&g.gradient) {
-            self.warn_registration(&g.gradient);
         }
         if g.gradient.kind == GradientKind::Conic {
             self.warn("conic gradients drawn as pixels (dithered fills, ones mixed around the hue wheel, and Perceptual ones other than spot ink shadings), in a PDF/A file or with more than 97 stops are exported as images");

@@ -37,7 +37,7 @@ mod images;
 mod links;
 mod long_stroke;
 mod nodes;
-mod paint;
+pub(super) mod paint;
 mod text;
 mod tile_inks;
 mod transparency;
