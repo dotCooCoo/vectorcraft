@@ -126,8 +126,21 @@ pub(crate) struct GeomEntry {
 pub(crate) type ClipEntry = (Arc<Node>, Option<Arc<(BezPath, FillRule)>>, bool, bool, InlineSizes);
 
 /// The art is held weakly so its address cannot be reused. The entry also holds the clip region,
-/// whether a trimmed stroke fell back to keeping its lobes, and the sizes its type was laid out with.
-pub(crate) type SnappedClipEntry = (std::sync::Weak<Node>, Option<Arc<(BezPath, FillRule)>>, bool, InlineSizes);
+/// whether a trimmed stroke fell back to keeping its lobes, the sizes its type was laid out with, and
+/// the grids of the members drawn on one of their own.
+pub(crate) type SnappedClipEntry = (std::sync::Weak<Node>, Option<Arc<(BezPath, FillRule)>>, bool, InlineSizes, MemberGrids);
+
+/// The address of some art and the bits of the coefficients of the view it is drawn through.
+pub(crate) type ArtInView = (usize, [u64; 6]);
+
+/// The view and edge smoothing that the type of members of a group is drawn with, for those drawn in a
+/// raster of their own whose view or edge smoothing differs from the group's.
+pub(crate) type MemberGrids = std::collections::HashMap<ArtInView, (Affine, AntiAlias)>;
+
+/// The [`ArtInView`] of `n` drawn through `view`.
+pub(crate) fn art_in_view(n: &Arc<Node>, view: Affine) -> ArtInView {
+    (Arc::as_ptr(n) as usize, view.as_coeffs().map(f64::to_bits))
+}
 
 /// The names of the symbols that the inline graphics in some art show, each once, with the bounds
 /// of their art in the document. Type is laid out around those bounds.

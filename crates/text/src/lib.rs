@@ -530,9 +530,14 @@ fn outline_ink(g: &PositionedGlyph) -> Option<Rect> {
 /// The boxes in text space of what glyph `g` draws: its outline, its image and its color art, those
 /// it has.
 fn glyph_ink(g: &PositionedGlyph) -> impl Iterator<Item = Rect> {
+    outline_ink(g).into_iter().chain(glyph_art_ink(g))
+}
+
+/// The boxes in text space of the image and the color art of glyph `g`, those it has.
+pub fn glyph_art_ink(g: &PositionedGlyph) -> impl Iterator<Item = Rect> {
     let image = g.placed_image().map(|(image, xf)| xf.transform_rect_bbox(image.rect()));
     let colour = g.colour.as_ref().and_then(|c| c.geometric_bounds()).map(|b| g.xf.transform_rect_bbox(b));
-    [outline_ink(g), image, colour].into_iter().flatten()
+    [image, colour].into_iter().flatten()
 }
 
 impl TextLayout {

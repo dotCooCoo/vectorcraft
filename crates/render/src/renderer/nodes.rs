@@ -8,7 +8,7 @@ use super::{
     polygon_length, rects_overlap, shape_masked_image, single_plain_fill, text_geom_snapped, white_shape_mask,
 };
 use crate::changed::{SymbolReach, grown_by_widened, is_long_reach, members, widened_box};
-use crate::frame::{InlineSizes, text_snap};
+use crate::frame::{ArtInView, InlineSizes, MemberGrids, art_in_view, text_snap};
 use crate::kept_paths::{self, KeptPath};
 use crate::node_checks::{holds_brushed_stroke, holds_inline_graphic, holds_measured_three_d, holds_type_path_three_d, measures_three_d};
 use crate::placed_document::{InMode, LayerMode, enter_layer};
@@ -39,55 +39,48 @@ fn near_view(f: &Frame, b: Rect, reach: f64) -> bool {
 /// `art` with its live type, at any depth of its groups and layers, as the glyph outlines that a
 /// drawing through `view` with type on whole pixels fills ([`text_snap`]). `None` when no glyph of
 /// it moves. Of a clip group, only the clipping path changes, whether it is shown or hidden, since
-/// that is what the group clips to. The inline graphics of the type have their bounds resolved.
-fn with_snapped_type(art: &Node, view: Affine) -> Option<Node> {
-    if !draws_type_live(art) {
+/// that is what the group clips to. The inline graphics of the type have their bounds resolved, as
+/// they need not be in `source`, the art that is drawn. A member in `grids` takes its view from there.
+fn with_snapped_type(art: &Node, source: &Node, view: Affine, grids: &MemberGrids) -> Option<Node> {
+    if !effects::draws_type_live(art) {
         return None;
     }
-    match &art.kind {
-        NodeKind::Text(t) => {
-            let outline = snapped_outline(t, text_snap((view, AntiAlias::Type), t)?)?;
-            let mut glyphs = Node::path(art.id, PathData::from_bezpath(&outline), Appearance::default());
-            glyphs.visible = art.visible;
-            Some(glyphs)
-        }
-        NodeKind::Group { children, .. } | NodeKind::Layer { children, .. } => {
-            let clips = matches!(art.kind, NodeKind::Group { clip: true, .. });
-            let shown = if clips { 1 } else { usize::MAX };
-            let mut snapped: Option<Node> = None;
-            for (i, c) in children.iter().enumerate().take(shown).filter(|(_, c)| clips || c.visible) {
-                if let Some(member) = with_snapped_type(c, view)
-                    && let Some(slot) = snapped.get_or_insert_with(|| art.clone()).children_mut().and_then(|members| members.get_mut(i))
-                {
-                    *slot = Arc::new(member);
-                }
-            }
-            snapped
-        }
-        _ => None,
+    if let NodeKind::Text(t) = &art.kind {
+        let outline = snapped_outline(t, text_snap((view, AntiAlias::Type), t)?)?;
+        let mut glyphs = Node::path(art.id, PathData::from_bezpath(&outline), Appearance::default());
+        glyphs.visible = art.visible;
+        return Some(glyphs);
     }
+    let mut snapped: Option<Node> = None;
+    for ((i, c), (_, drawn)) in shaping_members(art).zip(shaping_members(source)) {
+        let (view, anti_alias) = grids.get(&art_in_view(drawn, view)).copied().unwrap_or((view, AntiAlias::Type));
+        if anti_alias == AntiAlias::Type
+            && let Some(member) = with_snapped_type(c, drawn, view, grids)
+            && let Some(slot) = snapped.get_or_insert_with(|| art.clone()).children_mut().and_then(|members| members.get_mut(i))
+        {
+            *slot = Arc::new(member);
+        }
+    }
+    snapped
+}
+
+/// The members of group or layer `n` whose type shapes the outline of `n`, with their places in it:
+/// the shown ones, and of a clip group the clipping path alone, shown or hidden. None for any other
+/// object.
+fn shaping_members(n: &Node) -> impl Iterator<Item = (usize, &Arc<Node>)> {
+    let members = match &n.kind {
+        NodeKind::Group { children, .. } | NodeKind::Layer { children, .. } => &children[..],
+        _ => &[],
+    };
+    let clips = matches!(n.kind, NodeKind::Group { clip: true, .. });
+    let shown = if clips { 1 } else { usize::MAX };
+    members.iter().enumerate().take(shown).filter(move |(_, c)| clips || c.visible)
 }
 
 /// `a` with the inline graphics of its type, which are `inlines`, resolved from `doc`
 /// ([`Document::inline_resolved_art`]). `None` when it holds none or their bounds are current.
 fn resolved_art(doc: &Document, a: &Arc<Node>, inlines: &InlineSizes) -> Option<Arc<Node>> {
     if inlines.is_empty() { None } else { doc.inline_resolved_art(a) }
-}
-
-/// Is the type in `n` (`n` itself, or a member of a group or layer) drawn as live type? Effects that
-/// reshape it, and perspective, draw outlines, and a Rasterize effect draws it on the pixels of an
-/// image of its own.
-fn draws_type_live(n: &Node) -> bool {
-    let own = &n.appearance.effects;
-    !(effects::has_geometry(own)
-        || effects::has_item_geometry(n)
-        || effects::has_pathfinder(n)
-        || effects::has_revolve(n)
-        || effects::has_solid(n)
-        || effects::addons::halftone::has_halftone(n)
-        || own.iter().any(|e| e.visible && e.id == effects::RASTERIZE)
-        || n.is_compound_shape()
-        || n.projection().is_some())
 }
 
 /// How many output pixels past its bounds the widened strokes of an object smaller than a quarter
@@ -639,6 +632,7 @@ impl Renderer {
         self.fx_arts.clear();
         self.clips.clear();
         self.snapped_clips.clear();
+        self.letters_grids.clear();
         self.clip_paints.clear();
         self.shadows.clear();
         self.pixel_fx.clear();
@@ -691,6 +685,7 @@ impl Renderer {
             // A clipping path's plug-in effects shape the region it clips to.
             self.clips.retain(|(node, ..)| !holds_plugin_effect(node));
             self.snapped_clips.retain(|(node, ..)| node.upgrade().is_some_and(|n| !holds_plugin_effect(&n)));
+            self.letters_grids.retain(|(node, _)| node.upgrade().is_some_and(|n| !holds_plugin_effect(&n)));
         }
     }
 
@@ -743,12 +738,16 @@ impl Renderer {
     }
 
     /// [`Self::clip_of`] for art `a` with type, drawn through `view` with type on whole pixels
-    /// ([`AntiAlias::Type`]): its live type clips where that drawing puts the glyphs.
+    /// ([`AntiAlias::Type`]): its live type clips where that drawing puts the glyphs, also in members
+    /// that rasters of their own draw on other pixels ([`Self::keep_letters_grid`]).
     fn drawn_clip_of(&mut self, doc: &Document, a: &Arc<Node>, view: Affine) -> Option<Arc<(BezPath, FillRule)>> {
-        let key = (Arc::as_ptr(a) as usize, view.as_coeffs().map(f64::to_bits));
-        if let Some((node, region, fallback, inlines)) = self.snapped_clips.get(&key, self.stamp)
+        let key = art_in_view(a, view);
+        let mut grids = MemberGrids::default();
+        self.find_member_grids(a, view, &mut grids);
+        if let Some((node, region, fallback, inlines, drawn)) = self.snapped_clips.get(&key, self.stamp)
             && std::ptr::eq(node.as_ptr(), Arc::as_ptr(a))
             && inlines.hold_in(doc)
+            && *drawn == grids
         {
             if *fallback {
                 effects::stroke::note_lobe_fallback();
@@ -757,15 +756,50 @@ impl Renderer {
         }
         let inlines = InlineSizes::of(doc, a);
         let art = resolved_art(doc, a, &inlines);
-        let snapped = with_snapped_type(art.as_deref().unwrap_or(a), view);
+        let snapped = with_snapped_type(art.as_deref().unwrap_or(a), a, view, &grids);
         let (region, fallback) = effects::stroke::with_lobe_fallback(|| match &snapped {
             Some(snapped) => effects::clip_outline_for_output(snapped).map(Arc::new),
             None => self.clip_of(doc, a),
         });
         let path = region.as_ref().map_or(0, |r| lru::path_bytes(&r.0));
-        let bytes = size_of_val(&key) + size_of::<(SnappedClipEntry, Node)>() + path + inlines.bytes();
-        self.snapped_clips.insert(key, (Arc::downgrade(a), region.clone(), fallback, inlines), bytes, self.stamp);
+        let members = grids.capacity() * size_of::<(ArtInView, (Affine, AntiAlias))>();
+        let bytes = size_of_val(&key) + size_of::<(SnappedClipEntry, Node)>() + path + inlines.bytes() + members;
+        self.snapped_clips.insert(key, (Arc::downgrade(a), region.clone(), fallback, inlines, grids), bytes, self.stamp);
         region
+    }
+
+    /// Keeps the view and edge smoothing `drawn` that the last raster of `a` drew its type with while
+    /// `a` was drawn through `view` with type on whole pixels, for the effects of the groups around it
+    /// ([`Self::drawn_clip_of`]). A raster view that only moves `view` by whole pixels is kept too: the
+    /// grids of the members of `a` are found by it. Nothing is kept when the two are the same.
+    pub(crate) fn keep_letters_grid(&mut self, a: &Arc<Node>, view: Affine, drawn: Option<(Affine, AntiAlias)>) {
+        let key = art_in_view(a, view);
+        match drawn.filter(|grid| *grid != (view, AntiAlias::Type)) {
+            Some(grid) if crate::holds_type(a) => {
+                let bytes = size_of_val(&key) + size_of::<(std::sync::Weak<Node>, (Affine, AntiAlias), Node)>();
+                self.letters_grids.insert(key, (Arc::downgrade(a), grid), bytes, self.stamp);
+            }
+            _ => self.letters_grids.remove(&key),
+        }
+    }
+
+    /// Adds to `grids` those that [`Self::keep_letters_grid`] kept for the members of `n`, at any depth,
+    /// while `n` was drawn through `view`.
+    fn find_member_grids(&mut self, n: &Node, view: Affine, grids: &mut MemberGrids) {
+        if self.letters_grids.is_empty() {
+            return;
+        }
+        for (_, c) in shaping_members(n) {
+            let mut inner = view;
+            if !c.appearance.effects.is_empty() && effects::draws_type_live(c) {
+                let key = art_in_view(c, view);
+                if let Some((_, grid)) = self.letters_grids.get(&key, self.stamp) {
+                    grids.insert(key, *grid);
+                    inner = grid.0;
+                }
+            }
+            self.find_member_grids(c, inner, grids);
+        }
     }
 
     /// Cached background, fills and strokes of clipping path `a` ([`Node::clip_paint`]): the parts keep their

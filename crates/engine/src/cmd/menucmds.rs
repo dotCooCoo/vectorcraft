@@ -1038,6 +1038,15 @@ pub(crate) fn rasterize_art(
     let (each, draws) = vectorcraft_render::effects::stroke::without_lobe_fallback(|| rasterize_bounds(doc, &nodes));
     let b = each.iter().fold(None, |acc, r| craft_geom::union_opt(acc, Some(*r)));
     let drawn = b.ok_or_else(|| bad(cmd, "selection has no bounds"))?;
+    let image = vectorcraft_render::effects::Rasterize {
+        ppi: Some(ppi),
+        color_model: look.color_model,
+        white: background.is_some(),
+        anti_alias: anti_alias != AntiAlias::None,
+        hinted: anti_alias == AntiAlias::Type,
+        clipping_mask: look.clipping_mask,
+        add_around: pad,
+    };
     let mut b = drawn.inflate(pad, pad);
     let mut clip_bounds = None;
     if let Some(v) = super::given(p, "clipBounds") {
@@ -1060,6 +1069,21 @@ pub(crate) fn rasterize_art(
         }
         clip_bounds = Some(clip_rect);
         b = b.intersect(clip_rect);
+        // The letters lie on the pixels of the clipped image, which can start between those of the whole.
+        let clipped = vectorcraft_render::effects::Rasterize { add_around: 0.0, ..image };
+        let symbols = doc.symbol_boxes();
+        // Clamping the growth can shift the grid by a partial pixel at most once per axis.
+        for _ in 0..3 {
+            let grown = vectorcraft_render::effects::with_letters_room_of(&symbols, &nodes, &clipped, b);
+            let clamped = grown.intersect(clip_rect);
+            let remeasure = (grown.x0 < clamped.x0 && clamped.x0 < b.x0) || (grown.y0 < clamped.y0 && clamped.y0 < b.y0);
+            b = clamped;
+            if !remeasure {
+                break;
+            }
+        }
+    } else {
+        b = vectorcraft_render::effects::with_letters_room_of(&doc.symbol_boxes(), &nodes, &image, drawn).inflate(pad, pad);
     }
     let scale = ppi / 72.0;
     // The image covers the bounds in whole pixels.

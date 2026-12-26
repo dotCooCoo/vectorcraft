@@ -1294,7 +1294,7 @@ impl Renderer {
                     reach,
                     object: reach,
                     outline: region.as_deref().map(|r| (&r.0, r.1)),
-                    letters: (clipped && !group).then_some(Letters { art, grid: None, seen: &seen }),
+                    letters: (!group).then_some(Letters { art, grid: None, seen: &seen }),
                     loose: false,
                     bounds,
                     kept: image.as_deref().filter(|_| rasterizes),
@@ -1305,6 +1305,9 @@ impl Renderer {
                     r.draw_fx_art(c, fr, a, art);
                     r.fx_placed = None;
                 });
+                if f.opts.anti_alias == crate::AntiAlias::Type {
+                    self.keep_letters_grid(a, f.view, seen.get());
+                }
                 ctx.set_transform(Affine::IDENTITY);
             }
             _ => self.draw_fx_art(ctx, f, a, art),
@@ -1482,15 +1485,19 @@ impl Renderer {
         Some(b)
     }
 
-    /// The bounds of the Rasterize image of `a` ([`rasterize_bounds`]), or with `items` those of the
-    /// brush art in `a` without these view items ([`brush_art_bounds_before_raster_without`]). With
-    /// `cache`, they are measured once while `a` is kept and what its raster and its art read from
-    /// outside it ([`Self::raster_inputs`], [`Self::outside_found`]) stays the same and no placed file
-    /// is read.
-    fn rasterize_bounds(&mut self, f: &Frame, a: &Arc<Node>, items: Option<ViewItems>, cache: bool) -> Option<Rect> {
+    /// The bounds of the Rasterize image of `a` ([`rasterize_bounds`]), or with `shown` those of the
+    /// image without these view items: the box given with them, the brush art in `a` without them
+    /// ([`brush_art_bounds_before_raster_without`]) and the room for letters
+    /// ([`effects::with_letters_room`]). With `cache`, they are measured once while `a` is kept and what
+    /// its raster and its art read from outside it ([`Self::raster_inputs`], [`Self::outside_found`])
+    /// stays the same and no placed file is read.
+    fn rasterize_bounds(&mut self, f: &Frame, a: &Arc<Node>, shown: Option<(ViewItems, Option<Rect>)>, cache: bool) -> Option<Rect> {
         let symbols = f.symbols;
-        let measure = || match items {
-            Some(items) => brush_art_bounds_before_raster_without(symbols, a, items),
+        let measure = || match shown {
+            Some((items, shown)) => {
+                let b = craft_geom::union_opt(shown, brush_art_bounds_before_raster_without(symbols, a, items))?;
+                Some(effects::with_letters_room(symbols, a, b, &|n| items.hold(n)))
+            }
             None => rasterize_bounds(symbols, a),
         };
         if !cache {
@@ -1498,7 +1505,7 @@ impl Renderer {
         }
         let ptr = Arc::as_ptr(a) as usize;
         let key = crate::RasterizeKey {
-            items,
+            shown,
             mode: crate::placed_document::LayerMode::now(),
             inputs: self.raster_inputs(f, a, Reads::of(a)),
             // The key of what the art reads holds the files placed in it, not those placed in them.
@@ -1522,14 +1529,14 @@ impl Renderer {
         }
     }
 
-    /// [`Self::shown_bounds`] of `a` with the brush art of the objects in it, which the bounds of the
-    /// art of a 3D effect hold already.
+    /// [`Self::shown_bounds`] of `a` with the brush art of the objects in it and the room for its
+    /// letters. The bounds of the art of a 3D effect hold the brush art already.
     fn shown_bounds_with_brush_art(&mut self, f: &Frame, a: &Arc<Node>, art: &Arc<Node>, items: ViewItems, cache: bool) -> Option<Rect> {
         let shown = self.shown_bounds(f.symbols, a, art, items, cache);
         if self.holds_three_d_art(art) {
             return shown;
         }
-        craft_geom::union_opt(shown, self.rasterize_bounds(f, a, Some(items), cache))
+        self.rasterize_bounds(f, a, Some((items, shown)), cache)
     }
 
     /// Is `art`, made by [`Self::fx_art`], the art of a 3D effect?
