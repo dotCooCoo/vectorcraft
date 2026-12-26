@@ -246,8 +246,12 @@ pub(super) fn has_selected_text(s: &Session) -> std::result::Result<(), String> 
 /// Type tool edits type, as it inserts at the tool's caret.
 fn has_text_to_insert_in(s: &Session) -> std::result::Result<(), String> {
     has_selected_text(s).or_else(|why| {
-        let editing = has_selection(s).is_ok() && s.tool_has_text_selection() && s.tool_options().get("editing").is_some_and(Value::is_u64);
-        if editing { Ok(()) } else { Err(why) }
+        if has_selection(s).is_err() || !s.tool_has_text_selection() {
+            return Err(why);
+        }
+        let edited = s.tool_options().get("editing").and_then(Value::as_u64).map(NodeId);
+        let edits_type = edited.and_then(|id| s.active()?.doc.node(id)).is_some_and(|n| matches!(n.kind, NodeKind::Text(_)));
+        if edits_type { Ok(()) } else { Err(why) }
     })
 }
 

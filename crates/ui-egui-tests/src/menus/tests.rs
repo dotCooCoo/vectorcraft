@@ -238,8 +238,9 @@ fn optical_margin_alignment_is_a_checked_type_menu_item() {
 fn the_type_options_items_follow_the_kind_of_the_selected_type() {
     let mut app = VectorcraftApp::new(vectorcraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({})).unwrap();
-    let [area_options] = &ids_labelled(&menu_nodes("Type"), "Area Type Options…")[..] else { panic!("one Area Type Options item") };
-    let path_options = "type.pathOptions";
+    let menu = menu_nodes("Type");
+    let [area_options] = &ids_labelled(&menu, "Area Type Options…")[..] else { panic!("one Area Type Options item") };
+    let [path_options] = &ids_labelled(&menu, "Type on a Path Options…")[..] else { panic!("one Type on a Path Options item") };
     let path = app.run("path.create", json!({"d": "M60 150 L340 150"})).unwrap()["id"].clone();
     let on_path = app.run("text.createInPath", json!({"path": path, "mode": "onPath", "text": "Along", "at": [60, 150]})).unwrap()["id"].clone();
     app.run("select.set", json!({"ids": [on_path]})).unwrap();
