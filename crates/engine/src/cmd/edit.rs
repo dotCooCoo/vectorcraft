@@ -1329,6 +1329,28 @@ fn roots_within(doc: &Document, ids: Vec<NodeId>, keep_member: impl Fn(NodeId, N
 
 /// [`roots_within`] with `paths`, the places of `ids` in `doc`'s tree, found already.
 fn roots_placed(doc: &Document, ids: Vec<NodeId>, paths: &HashMap<NodeId, Vec<usize>>, keep_member: impl Fn(NodeId, NodeId) -> bool) -> Vec<NodeId> {
+    without_inner(doc, compounds_placed(doc, ids, paths, keep_member))
+        .filter(|(_, path)| path.as_deref().and_then(|p| doc.node_at(p)).is_some_and(|n| !n.is_layer()))
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// The objects and layers of `ids` that are in `doc`, each once, in paint order, less those whose
+/// ancestor is also listed. A compound path's member stands for its compound, as in [`roots_of`],
+/// which drops the layers.
+pub(crate) fn outermost_in_paint_order(doc: &Document, ids: &[NodeId]) -> Vec<NodeId> {
+    let (ids, paths) = placed_in_paint_order(doc, ids);
+    without_inner(doc, compounds_placed(doc, ids, &paths, |_, _| false)).map(|(id, _)| id).collect()
+}
+
+/// `ids` with their places among `paths`, less an id that repeats the one before it. A compound
+/// path's member is its compound unless `keep_member` holds for the compound's id and the member's.
+fn compounds_placed(
+    doc: &Document,
+    ids: Vec<NodeId>,
+    paths: &HashMap<NodeId, Vec<usize>>,
+    keep_member: impl Fn(NodeId, NodeId) -> bool,
+) -> Vec<(NodeId, Option<Vec<usize>>)> {
     // A compound-path member acts as its compound (compounds are one object).
     let mut sel: Vec<(NodeId, Option<Vec<usize>>)> = ids
         .into_iter()
@@ -1342,10 +1364,7 @@ fn roots_placed(doc: &Document, ids: Vec<NodeId>, paths: &HashMap<NodeId, Vec<us
         })
         .collect();
     sel.dedup_by_key(|(id, _)| *id);
-    without_inner(doc, sel)
-        .filter(|(_, path)| path.as_deref().and_then(|p| doc.node_at(p)).is_some_and(|n| !n.is_layer()))
-        .map(|(id, _)| id)
-        .collect()
+    sel
 }
 
 /// `ids` in the order given, less those whose ancestor is also listed: an object listed with a

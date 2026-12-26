@@ -1684,6 +1684,125 @@ fn a_path_taken_out_of_a_compound_shape_keeps_its_own_paint() {
     assert_eq!(s.doc().unwrap().doc.node(members[1]).unwrap().appearance, own);
 }
 
+/// The layers, and the art of the pattern "Tile" when there is one.
+fn layers_and_tile(s: &Session) -> (Vec<Arc<vectorcraft_doc::Node>>, Vec<Arc<vectorcraft_doc::Node>>) {
+    let d = &s.doc().unwrap().doc;
+    (d.layers.clone(), d.pattern("Tile").map(|p| p.art.clone()).unwrap_or_default())
+}
+
+/// Two paths of a compound path that a command gets by id with an object outside it stand for the
+/// compound path: the result is that of the same command on the selection, with the compound path's
+/// paint. It is one undo step.
+#[test]
+fn paths_of_a_compound_path_given_by_id_stand_for_it() {
+    for (command, params) in [
+        ("transparency.makeOpacityMask", json!({})),
+        ("object.blend.make", json!({"steps": 2})),
+        ("object.envelope.makeWithWarp", json!({"style": "arc", "bend": 20})),
+        ("object.envelope.makeWithMesh", json!({"rows": 2, "cols": 2})),
+        ("object.envelope.makeWithTopObject", json!({})),
+        ("object.pattern.make", json!({"name": "Tile", "edit": false})),
+        ("object.repeat.grid", json!({})),
+        ("object.repeater.make", json!({})),
+        ("livePaint.make", json!({})),
+    ] {
+        let (mut selected, _, members, loose) = compound();
+        let ids = json!([members[0].0, members[1].0, loose.0]);
+        run(&mut selected, "select.set", json!({ "ids": ids }));
+        run(&mut selected, command, params.clone());
+        let expected = layers_and_tile(&selected);
+
+        let (mut s, ..) = compound();
+        run(&mut s, "select.none", json!({}));
+        let before = layers_and_tile(&s);
+        let steps = s.doc().unwrap().history.undo.len();
+        let mut given = params;
+        given["ids"] = ids;
+        run(&mut s, command, given);
+        assert_eq!(layers_and_tile(&s), expected, "{command}");
+        assert_eq!(s.doc().unwrap().history.undo.len(), steps + 1, "{command}");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(layers_and_tile(&s), before, "{command}: undone");
+    }
+}
+
+/// Make Opacity Mask given paths of a compound path and an object above it masks the compound path,
+/// which keeps its paths and its paint. Given those paths alone, it gives the compound path an empty
+/// mask and enters mask editing.
+#[test]
+fn an_opacity_mask_made_for_paths_of_a_compound_path_masks_it() {
+    for picked in [1..2, 0..2] {
+        let (mut s, compound, members, loose) = compound();
+        let mut ids: Vec<u64> = members[picked.clone()].iter().map(|m| m.0).collect();
+        ids.push(loose.0);
+        let made = run(&mut s, "transparency.makeOpacityMask", json!({ "ids": ids }));
+        assert_eq!(made, json!({"id": compound.0, "editing": false}), "{picked:?}");
+        assert_eq!(mask(&s, compound).map(|(art, ..)| art), Some(loose), "{picked:?}");
+        assert_eq!(paint(&s, compound, true), solid("#000000"), "{picked:?}");
+        let kept: Vec<NodeId> = s.doc().unwrap().doc.node(compound).unwrap().children().unwrap().iter().map(|c| c.id).collect();
+        assert_eq!(kept, members, "{picked:?}");
+    }
+    let (mut s, compound, members, _) = compound();
+    let made = run(&mut s, "transparency.makeOpacityMask", json!({"ids": [members[0].0, members[1].0]}));
+    assert_eq!(made, json!({"id": compound.0, "editing": true}));
+}
+
+/// Live Paint Merge given a path of a compound path by id takes the whole compound path into the
+/// Live Paint group.
+#[test]
+fn live_paint_merge_takes_the_compound_path_of_a_path_given_by_id() {
+    let (mut s, compound, members, loose) = compound();
+    let group = NodeId(run(&mut s, "livePaint.make", json!({"ids": [loose.0]}))["id"].as_u64().unwrap());
+    run(&mut s, "livePaint.merge", json!({"ids": [group.0, members[1].0]}));
+    let d = &s.doc().unwrap().doc;
+    assert!(d.ancestry(compound).unwrap().contains(&group), "the compound path is in the Live Paint group");
+    let kept: Vec<NodeId> = d.node(compound).unwrap().children().unwrap().iter().map(|c| c.id).collect();
+    assert_eq!(kept, members);
+}
+
+/// A Repeater's `boundary` that names a path of a compound path is the compound path.
+#[test]
+fn a_repeater_boundary_given_as_a_path_of_a_compound_path_is_the_compound_path() {
+    let (mut s, compound, members, loose) = compound();
+    let params = json!({"ids": [members[1].0, loose.0], "boundary": members[1].0});
+    let repeater = NodeId(run(&mut s, "object.repeater.make", params)["id"].as_u64().unwrap());
+    let d = &s.doc().unwrap().doc;
+    let held: Vec<NodeId> = d.node(repeater).unwrap().children().unwrap().iter().map(|c| c.id).collect();
+    assert_eq!(held, [loose, compound]);
+}
+
+/// Make Repeater refuses a locked or hidden path of a compound path given by id, and changes nothing.
+#[test]
+fn a_repeater_refuses_a_path_of_a_compound_path_that_cannot_be_edited() {
+    for hidden in [false, true] {
+        let (mut s, compound, members, loose) = compound();
+        let d = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let member = d.node_mut(members[1]).unwrap();
+        member.locked = !hidden;
+        member.visible = !hidden;
+        let before = layers_and_tile(&s);
+        let err = s.execute("object.repeater.make", &json!({"ids": [members[1].0, loose.0]})).unwrap_err();
+        assert!(err.to_string().ends_with("each object must be editable"), "{err}");
+        assert_eq!(layers_and_tile(&s), before);
+        let params = json!({"ids": [compound.0, loose.0], "boundary": members[1].0});
+        let err = s.execute("object.repeater.make", &params).unwrap_err();
+        assert!(err.to_string().ends_with("each object must be editable"), "{err}");
+        assert_eq!(layers_and_tile(&s), before);
+    }
+}
+
+/// A blend counts a compound path's anchors through all of its paths, so a start for one of its paths
+/// is refused and nothing changes.
+#[test]
+fn a_blend_start_for_a_path_of_a_compound_path_is_refused() {
+    let (mut s, compound, members, loose) = compound();
+    let before = s.doc().unwrap().doc.clone();
+    let err = s.execute("object.blend.make", &json!({"ids": [members[1].0, loose.0], "starts": [1, null]})).unwrap_err();
+    assert!(err.to_string().ends_with(&format!("needs the id of its compound path, {}", compound.0)), "{err}");
+    assert_eq!(s.doc().unwrap().doc, before);
+    run(&mut s, "object.blend.make", json!({"ids": [compound.0, loose.0], "starts": [5, null]}));
+}
+
 /// Release Compound Path gives each path the fill rule the compound path drew it with.
 #[test]
 fn release_gives_each_path_the_compound_paths_fill_rule() {

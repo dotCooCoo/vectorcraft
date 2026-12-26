@@ -24,7 +24,7 @@ use vectorcraft_doc::{Document, Node, NodeId, NodeKind, Selection};
 
 use super::brushsym::{InstanceClip, frame_marker};
 use super::clipboard::resources::SwatchChoices;
-use super::edit::{outermost, outermost_once, selected_roots};
+use super::edit::{outermost_once, roots_in_paint_order, selected_roots};
 use super::object::transform_character_tiles;
 use super::pathops::Beside;
 use super::{
@@ -275,8 +275,9 @@ fn ids_json(ids: &[NodeId]) -> Value {
     json!({ "ids": ids.iter().map(|i| i.0).collect::<Vec<_>>() })
 }
 
-/// The outermost objects among `ids` (layers left out), else the selected ones. An id that names
-/// no object is an error, so the command never acts on the other ids alone.
+/// The outermost objects among `ids` (layers left out, and a compound path in place of a path of it),
+/// else the selected ones. An id that names no object is an error, so the command never acts on the
+/// other ids alone.
 pub(super) fn roots(s: &Session, p: &Value, cmd: &str) -> Result<Vec<NodeId>> {
     match ids_param(p, "ids", cmd)? {
         Some(ids) => {
@@ -284,9 +285,8 @@ pub(super) fn roots(s: &Session, p: &Value, cmd: &str) -> Result<Vec<NodeId>> {
             if let Some(id) = ids.iter().find(|id| st.doc.node(**id).is_none()) {
                 return Err(bad(cmd, format!("no such object id {}", id.0)));
             }
-            let mut sel = Selection::default();
-            sel.set(ids.iter().copied().filter(|id| st.doc.node(*id).is_some_and(|n| !n.is_layer())));
-            Ok(outermost(&st.doc, sel.in_paint_order(&st.doc)))
+            let objects: Vec<NodeId> = ids.into_iter().filter(|id| st.doc.node(*id).is_some_and(|n| !n.is_layer())).collect();
+            Ok(roots_in_paint_order(&st.doc, &objects))
         }
         None => selected_roots(s),
     }

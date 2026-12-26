@@ -26,7 +26,7 @@ use vectorcraft_tools::builder::{
 use vectorcraft_trace as tr;
 
 use super::draw2::replace_with_pieces;
-use super::edit::{outermost, selected_roots};
+use super::edit::{outermost, roots_in_paint_order, selected_roots};
 use super::paint::paint_from;
 use super::pathops::{Beside, as_one_key, is_blend_key, shape_node};
 use super::{
@@ -275,6 +275,13 @@ fn root_ids(s: &Session, p: &Value) -> Result<Vec<NodeId>> {
         return Err(EngineError::Other("select objects, not layers".into()));
     }
     Ok(outermost(d, sorted_roots(d, &ids)))
+}
+
+/// [`root_ids`] with a compound path in place of a named path of it, as a selected one stands for its
+/// compound path: for commands that take the objects out of the places they are in.
+fn whole_root_ids(s: &Session, p: &Value) -> Result<Vec<NodeId>> {
+    let ids = root_ids(s, p)?;
+    Ok(roots_in_paint_order(&s.doc()?.doc, &ids))
 }
 
 fn points_param(p: &Value, key: &str) -> Option<Vec<Point>> {

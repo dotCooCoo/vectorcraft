@@ -1165,9 +1165,14 @@ fn make_plan(s: &Session, p: &Value) -> Result<(Vec<NodeId>, NodeId, RepeaterGri
     let start = last::start(s, p, C)?;
     let st = s.doc()?;
     let doc = &st.doc;
+    // A named path of a compound path must be editable too, though the compound path stands for it.
+    let mut checked = super::ids_param(p, "ids", C)?.unwrap_or_default();
+    checked.extend(id_param(p, "boundary").filter(|id| roots.contains(&super::path::compound_or_self(doc, *id))));
+    checked.retain(|id| super::path::compound_or_self(doc, *id) != *id);
+    checked.extend(&roots);
     let all_editable = {
         let editable = doc.editable();
-        roots.iter().all(|id| editable(*id))
+        checked.iter().all(|id| editable(*id))
     };
     if !all_editable {
         return Err(bad(C, "each object must be editable"));
@@ -1189,10 +1194,12 @@ fn make_plan(s: &Session, p: &Value) -> Result<(Vec<NodeId>, NodeId, RepeaterGri
         }
         Some(v) => {
             let id = id_param(p, "boundary").ok_or_else(|| bad(C, format!("`boundary` must be an object id, not {v}")))?;
-            if !roots.contains(&id) {
+            // A path of a compound path stands for the compound path, as it does among the objects.
+            let object = super::path::compound_or_self(doc, id);
+            if !roots.contains(&object) {
                 return Err(bad(C, format!("the boundary {} is not one of the objects", id.0)));
             }
-            id
+            object
         }
     };
     if !doc.node(boundary).is_some_and(boundary_kind) {

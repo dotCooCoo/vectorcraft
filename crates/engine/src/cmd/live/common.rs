@@ -39,6 +39,13 @@ pub(super) fn roots_param(s: &Session, p: &Value) -> Result<Vec<NodeId>> {
     selected_roots(s)
 }
 
+/// [`roots_param`] with a compound path in place of a named path of it, as a selected one stands for
+/// its compound path: for commands that move the objects into a new one.
+pub(super) fn whole_roots_param(s: &Session, p: &Value) -> Result<Vec<NodeId>> {
+    let roots = roots_param(s, p)?;
+    Ok(crate::cmd::edit::roots_in_paint_order(&s.doc()?.doc, &roots))
+}
+
 /// Selected nodes of a kind (the selection itself or an ancestor). None while an object of a
 /// dynamic symbol instance's art is selected.
 pub(super) fn selected_of(s: &Session, pred: fn(&Node) -> bool) -> Vec<NodeId> {
@@ -242,8 +249,10 @@ pub(super) fn percent_param(p: &Value, cmd: &str, key: &str, current: f64, min: 
     }
 }
 
-/// `starts`: per object of `ids` (else of `roots`), the anchor its blend starts from.
-pub(super) fn starts_param(p: &Value, roots: &[NodeId]) -> Result<Vec<(NodeId, u32)>> {
+/// `starts`: per object of `ids` (else of `roots`), the anchor its blend starts from. A path of a
+/// compound path has none: the compound path is the key, and its anchors are counted through all of
+/// its paths.
+pub(super) fn starts_param(d: &Document, p: &Value, roots: &[NodeId]) -> Result<Vec<(NodeId, u32)>> {
     const C: &str = "object.blend.make";
     let Some(v) = p.get("starts").filter(|v| !v.is_null()) else { return Ok(vec![]) };
     let list = v.as_array().ok_or_else(|| bad(C, "`starts` must be an array of anchor indices (or nulls)"))?;
@@ -254,6 +263,10 @@ pub(super) fn starts_param(p: &Value, roots: &[NodeId]) -> Result<Vec<(NodeId, u
             continue;
         }
         let i = a.as_u64().and_then(|i| u32::try_from(i).ok()).ok_or_else(|| bad(C, "a start must be an anchor index ≥ 0 or null"))?;
+        let key = crate::cmd::path::compound_or_self(d, *id);
+        if key != *id {
+            return Err(bad(C, format!("a start for object {} needs the id of its compound path, {}", id.0, key.0)));
+        }
         out.push((*id, i));
     }
     Ok(out)

@@ -1579,6 +1579,9 @@ undo step:
   `parent` and `index`. An inserted object gets new ids; the reply's `ids` lists the one of each insert, in order.
 - `remove` takes ids, and `order` a `parent` with the ids of its `children`, the bottom one first (the summary lists
   the top one first).
+- A patch does not change paint it does not name. The compound path holds the fill and stroke of its paths, so a path
+  that `order` takes out of one has no fill or stroke of its own: also `replace` the path with the compound path's
+  `appearance`, or use `node.move`, which gives it that look.
 - `threads` links type frames, `patterns` and `symbols` add or replace definitions the objects use, and `images` adds
   image data. To give an image object other data, also `replace` it with the new content key as its `key`.
 - What a patch sends is kept within the ranges a file's is: type values out of range are put back in it, and tags
@@ -8387,6 +8390,12 @@ and `transparency.setOpacityMask` does the same for `clip`, `invert`, `disabled`
 `transparency.toggleNewMasksClipping`, `transparency.toggleNewMasksInverted`, `transparency.togglePageKnockoutGroup`
 and `transparency.togglePageIsolatedBlending` reject a `value` that is not a boolean. A rejected call changes nothing.
 Omitting a param or giving null keeps its default.
+
+A path of a compound path given with other ids to `transparency.makeOpacityMask` stands for the compound path, as a
+selected one does. In `object.blend.make`, the `object.envelope.make…` commands, `object.pattern.make`,
+`object.pattern.replaceArt`, `object.repeat.grid`, `object.repeat.radial`, `object.repeat.mirror`,
+`object.repeater.make`, `livePaint.make` and `livePaint.merge` it does so given alone too. A blend's `starts` entry for
+such a path is an error: give the id of the compound path.
 
 Knockout Group has three states: `transparency.set {knockout: "on"|"off"|"neutral"}` (`true` = on, `false` =
 neutral, the default). In a knockout group each child hides what it covers of the children below it; neutral groups
