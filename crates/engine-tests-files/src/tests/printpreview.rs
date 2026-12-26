@@ -813,6 +813,104 @@ fn a_clip_groups_own_brush_names_type_at_the_moved_clip() {
     assert!(moved[0].contains("Nonexistent Sans Probe"), "{}", moved[0]);
 }
 
+/// The bounds of the brush copies along the own strokes of `id`.
+fn brush_copies(s: &Session, id: NodeId) -> Vec<craft_geom::Rect> {
+    let d = &s.doc().unwrap().doc;
+    let mut copies = vec![];
+    vectorcraft_render::each_brushed_stroke(&Default::default(), d, d.node(id).unwrap(), None, &mut |_, _, pieces| {
+        copies.extend(pieces.iter().filter_map(|piece| vectorcraft_render::painted_bounds(d, piece)));
+    });
+    copies
+}
+
+/// The own stroke of a clip group draws inside the clipping path, so the type of a brush whose scatter
+/// puts every copy outside it is not named on a page that shows the whole group and all those places.
+#[test]
+fn a_clip_groups_own_brush_names_no_type_outside_the_clip() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 300, "height": 200})).unwrap();
+    s.execute("artboard.setProps", &json!({"index": 0, "x": -150, "y": -110, "width": 600, "height": 400})).unwrap();
+    scatter_of_type(&mut s, "Words", "Nonexistent Sans Probe");
+    let id = stroke_owner(&mut s, "clip group");
+    add_brushed_stroke(&mut s, id, "Words", 1.0);
+    assert_eq!(preview_fallback(&mut s, json!({})).len(), 1, "on the clipping path");
+
+    let (clip, page) = (craft_geom::Rect::new(60.0, 50.0, 220.0, 130.0), craft_geom::Rect::new(-150.0, -110.0, 450.0, 290.0));
+    // The direction of the outline gives the sign that scatters away from the clip.
+    let outside = [600, -600].into_iter().any(|scatter| {
+        s.execute("brush.options", &json!({"name": "Words", "params": {"scatter": [scatter, scatter]}})).unwrap();
+        let copies = brush_copies(&s, id);
+        !copies.is_empty() && !copies.iter().any(|copy| copy.overlaps(clip) || !page.contains_rect(*copy))
+    });
+    assert!(outside, "every copy is on the page and outside the clip");
+    assert_eq!(preview_fallback(&mut s, json!({})), Vec::<String>::new(), "outside the clipping path");
+}
+
+/// The own stroke of a clip group whose clipping path is type with a stroke of its own names the type of
+/// its brush.
+#[test]
+fn a_brush_inside_clipping_type_with_a_stroke_names_its_type() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 300, "height": 200})).unwrap();
+    scatter_of_type(&mut s, "Words", "Nonexistent Sans Probe");
+    let shape = s.execute("shape.rectangle", &json!({"x": 40, "y": 40, "width": 200, "height": 100})).unwrap()["id"].clone();
+    let clip = plain_type(&mut s, "H", 150.0);
+    let group = s.execute("object.clippingMask.make", &json!({"ids": [shape, clip.0]})).unwrap();
+    let id = NodeId(group["id"].as_u64().unwrap());
+    s.edit("Stroke the clipping type", |d, _| {
+        let stroke = vectorcraft_doc::StrokeLayer::new(Paint::solid(Color::BLACK), 2.0);
+        d.node_mut(clip).unwrap().appearance.items.push(vectorcraft_doc::AppearanceItem::Stroke(stroke));
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.doc().unwrap().doc.node(clip).unwrap().clip_paint().stroke.is_some(), "the clipping type paints its stroke");
+    assert_eq!(preview_fallback(&mut s, json!({})), Vec::<String>::new(), "without the brush");
+    add_brushed_stroke(&mut s, id, "Words", 1.0);
+    assert!(!brush_copies(&s, id).is_empty(), "the brush draws copies");
+    let warnings = preview_fallback(&mut s, json!({}));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("Nonexistent Sans Probe"), "{}", warnings[0]);
+}
+
+/// Type with one brush on its characters and another on its frame names the type of both.
+#[test]
+fn type_with_brushes_on_its_characters_and_its_frame_names_the_type_of_both() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 300, "height": 200})).unwrap();
+    scatter_of_type(&mut s, "Words", "Nonexistent Sans Probe");
+    scatter_of_type(&mut s, "Frame", "Nonexistent Serif Probe");
+    let id = type_on_brushed_path(&mut s, false, "Frame");
+    let named = |s: &mut Session| {
+        let warnings = preview_fallback(s, json!({}));
+        ["Nonexistent Sans Probe", "Nonexistent Serif Probe"].map(|font| warnings.iter().filter(|w| w.contains(font)).count())
+    };
+    assert_eq!(named(&mut s), [0, 1], "the frame alone");
+    add_brushed_stroke(&mut s, id, "Words", 1.0);
+    assert_eq!(named(&mut s), [1, 1], "the characters and the frame");
+}
+
+/// A Transform effect that copies a group with its shadow copies the brush of the group's own stroke.
+#[test]
+fn the_copies_of_a_group_with_a_shadow_draw_the_brush_of_its_own_stroke() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({"width": 300, "height": 200})).unwrap();
+    scatter_of_type(&mut s, "Words", "Nonexistent Sans Probe");
+    let id = stroke_owner(&mut s, "group");
+    add_brushed_stroke(&mut s, id, "Words", 1.0);
+    s.edit("Copy the group with its shadow", |d, _| {
+        let effect = |id: &str, params: Value| vectorcraft_doc::Effect { id: id.into(), params, visible: true };
+        let effects = &mut d.node_mut(id).unwrap().appearance.effects;
+        effects.push(effect("stylize.dropShadow", json!({})));
+        effects.push(effect("distort.transform", json!({"moveH": 300, "copies": 1})));
+        Ok(())
+    })
+    .unwrap();
+    // The group holds a rectangle from 40 to 240 pt across.
+    let copies = brush_copies(&s, id);
+    let near = copies.iter().filter(|copy| copy.center().x < 290.0).count();
+    assert!(near > 0 && near < copies.len(), "{near} of {} copies are at the group's own place", copies.len());
+}
+
 /// A damaged image in the brush on the own stroke of type, a group, a clip group or a layer is noted.
 #[test]
 fn a_damaged_image_in_the_brush_of_characters_groups_and_layers_is_named() {
@@ -856,63 +954,71 @@ fn a_3d_effect_names_the_type_of_a_brush_only_where_it_draws_the_brush() {
     }
 }
 
-/// A group that draws a solid omits its members' brush type. A group with a shadow and a flat symbol
-/// instance still name the brush type they draw.
+/// A `kind` of object with a stroke that has the brush Words, or with a member or a symbol that has one.
+fn brushed_art(s: &mut Session, kind: &str) -> NodeId {
+    if kind == "type" {
+        let id = plain_type(s, "H", 150.0);
+        add_brushed_stroke(s, id, "Words", 1.0);
+        return id;
+    }
+    let id = brushed_rectangle(s, "Words");
+    let made = match kind {
+        "clip group" => {
+            let clip = s.execute("shape.rectangle", &json!({"x": 30, "y": 30, "width": 200, "height": 120})).unwrap();
+            s.execute("object.clippingMask.make", &json!({"ids": [id.0, clip["id"]]}))
+        }
+        "symbol" => s.execute("symbol.new", &json!({"name": "Brushed Rectangle", "ids": [id.0]})),
+        "inline graphic" => {
+            let instance = s.execute("symbol.new", &json!({"name": "Brushed Rectangle", "ids": [id.0]})).unwrap();
+            s.execute("edit.clear", &json!({"ids": [instance["id"]]})).unwrap();
+            let text = plain_type(s, "H", 60.0);
+            s.execute("text.insertInline", &json!({"id": text.0, "at": 1, "symbol": "Brushed Rectangle"})).unwrap();
+            return text;
+        }
+        "blend" => {
+            let key = s.execute("shape.rectangle", &json!({"x": 50, "y": 155, "width": 150, "height": 30})).unwrap();
+            s.execute("brush.apply", &json!({"name": "Words", "ids": [key["id"]]})).unwrap();
+            s.execute("object.blend.make", &json!({"ids": [id.0, key["id"]], "steps": 1}))
+        }
+        "envelope" => s.execute("object.envelope.makeWithWarp", &json!({"ids": [id.0], "style": "arc", "bend": 20})),
+        "repeat" => s.execute("object.repeat.grid", &json!({"ids": [id.0], "rows": 1, "cols": 2})),
+        _ => return id,
+    };
+    NodeId(made.unwrap()["id"].as_u64().unwrap())
+}
+
+/// An object that draws a solid, or that is in a group that draws one, names no type of the brushes in
+/// it. With a shadow in place of the 3D effect, and in a flat symbol instance beside the solid, the
+/// brushes are drawn and their type is named.
 #[test]
-fn a_solid_group_names_no_type_of_its_members_brushes() {
+fn a_solid_names_no_type_of_the_brushes_in_it() {
     for (effect, params, named) in [("threeD.extrude", json!({"depth": 20}), 0), ("stylize.dropShadow", json!({}), 1)] {
-        for member in ["path", "type", "clip group", "symbol", "solid symbol", "blend"] {
-            let mut s = Session::new();
-            s.execute("file.new", &json!({"width": 300, "height": 200})).unwrap();
-            scatter_of_type(&mut s, "Words", "Nonexistent Sans Probe");
-            let id = if member == "type" {
-                let id = plain_type(&mut s, "H", 150.0);
-                add_brushed_stroke(&mut s, id, "Words", 1.0);
-                id
-            } else {
-                let id = brushed_rectangle(&mut s, "Words");
-                match member {
-                    "clip group" => {
-                        let clip = s.execute("shape.rectangle", &json!({"x": 30, "y": 30, "width": 200, "height": 120})).unwrap();
-                        let group = s.execute("object.clippingMask.make", &json!({"ids": [id.0, clip["id"]]})).unwrap();
-                        NodeId(group["id"].as_u64().unwrap())
-                    }
-                    "symbol" | "solid symbol" => {
-                        let instance = s.execute("symbol.new", &json!({"name": "Brushed Rectangle", "ids": [id.0]})).unwrap();
-                        NodeId(instance["id"].as_u64().unwrap())
-                    }
-                    "blend" => {
-                        let key = s.execute("shape.rectangle", &json!({"x": 50, "y": 155, "width": 150, "height": 30})).unwrap();
-                        s.execute("brush.apply", &json!({"name": "Words", "ids": [key["id"]]})).unwrap();
-                        let blend = s.execute("object.blend.make", &json!({"ids": [id.0, key["id"]], "steps": 1})).unwrap();
-                        NodeId(blend["id"].as_u64().unwrap())
-                    }
-                    _ => id,
+        for kind in ["path", "type", "clip group", "symbol", "inline graphic", "blend", "envelope", "repeat"] {
+            for grouped in [true, false] {
+                let what = format!("{effect}, {kind}, in a group: {grouped}");
+                let mut s = Session::new();
+                s.execute("file.new", &json!({"width": 300, "height": 200})).unwrap();
+                scatter_of_type(&mut s, "Words", "Nonexistent Sans Probe");
+                let mut id = brushed_art(&mut s, kind);
+                if grouped {
+                    id = NodeId(s.execute("object.group", &json!({"ids": [id.0]})).unwrap()["id"].as_u64().unwrap());
                 }
-            };
-            // The effect is on the instance itself for a solid symbol.
-            let group = if member == "solid symbol" {
-                id
-            } else {
-                NodeId(s.execute("object.group", &json!({"ids": [id.0]})).unwrap()["id"].as_u64().unwrap())
-            };
-            s.edit("Add an effect", |d, _| {
-                let effect = vectorcraft_doc::Effect { id: effect.into(), params: params.clone(), visible: true };
-                d.node_mut(group).unwrap().appearance.effects.push(effect);
-                Ok(())
-            })
-            .unwrap();
-            if effect == "threeD.extrude" && matches!(member, "clip group" | "symbol" | "solid symbol" | "blend") {
+                s.edit("Add an effect", |d, _| {
+                    let effect = vectorcraft_doc::Effect { id: effect.into(), params: params.clone(), visible: true };
+                    d.node_mut(id).unwrap().appearance.effects.push(effect);
+                    Ok(())
+                })
+                .unwrap();
                 let d = &s.doc().unwrap().doc;
-                assert!(vectorcraft_render::solid_hides_brushes(d, d.node(group).unwrap()), "{member}: the effect draws faces without brushes");
-            }
-            let warnings = preview_fallback(&mut s, json!({}));
-            assert_eq!(warnings.len(), named, "{effect}, {member}: {warnings:?}");
-            if effect == "threeD.extrude" && matches!(member, "symbol" | "solid symbol") {
-                s.execute("symbol.place", &json!({"name": "Brushed Rectangle", "x": 160, "y": 100})).unwrap();
+                assert_eq!(vectorcraft_render::solid_hides_brushes(d, d.node(id).unwrap()), named == 0, "{what}");
                 let warnings = preview_fallback(&mut s, json!({}));
-                assert_eq!(warnings.len(), 1, "flat instance beside the solid: {warnings:?}");
-                assert!(warnings[0].contains("Nonexistent Sans Probe"), "{}", warnings[0]);
+                assert_eq!(warnings.len(), named, "{what}: {warnings:?}");
+                if named == 0 && kind == "symbol" {
+                    s.execute("symbol.place", &json!({"name": "Brushed Rectangle", "x": 160, "y": 100})).unwrap();
+                    let warnings = preview_fallback(&mut s, json!({}));
+                    assert_eq!(warnings.len(), 1, "flat instance beside the solid: {warnings:?}");
+                    assert!(warnings[0].contains("Nonexistent Sans Probe"), "{}", warnings[0]);
+                }
             }
         }
     }

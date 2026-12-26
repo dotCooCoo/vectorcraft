@@ -99,15 +99,31 @@ pub fn each_brushed_stroke(
     }
 }
 
-/// Whether the 3D effect of group, layer or symbol instance `n` of `doc` draws the art in it as solids,
-/// whose faces draw the outlines of its strokes without a brush.
+/// Whether the 3D effect of `n` of `doc`, such as a group, layer, symbol instance, blend, envelope or
+/// repeat, draws the art in it as solids, whose faces draw the outlines of its strokes without a brush.
+/// False, without building the solids, when no stroke in `n` can have a brush.
 pub fn solid_hides_brushes(doc: &Document, n: &Node) -> bool {
     effects::exports_three_d(n)
+        && can_hold_brush(n)
         && effects::three_d_bounds_art_in(Some(doc), n).is_some_and(|art| {
             let mut brushed = false;
             each_brushed_piece(&art, true, &mut |_, _| brushed = true);
             !brushed
         })
+}
+
+/// Whether `n` or an object in it has a brushed stroke, or shows a symbol, whose art can have one.
+fn can_hold_brush(n: &Node) -> bool {
+    let mut found = false;
+    n.walk(&mut |c| {
+        found = found
+            || match &c.kind {
+                NodeKind::SymbolInstance { .. } => true,
+                NodeKind::Text(t) if t.runs.iter().any(|r| r.inline.is_some()) => true,
+                _ => vectorcraft_brush::reach(c) > 0.0,
+            };
+    });
+    found
 }
 
 /// Identifies rows that share a copy budget for the same brush.

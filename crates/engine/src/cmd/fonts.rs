@@ -785,8 +785,8 @@ struct Printed<'a> {
     owner: Option<NodeId>,
     /// The hidden objects the output writes, walked as if they were visible.
     hidden: HiddenArtwork,
-    /// Whether the object walked next is a member of a group or layer whose 3D effect draws the strokes
-    /// of its members without their brushes ([`vectorcraft_render::solid_hides_brushes`]).
+    /// Whether the object walked next is in the art of an object whose 3D effect draws the strokes in
+    /// that art without their brushes ([`vectorcraft_render::solid_hides_brushes`]).
     in_solid: bool,
 }
 
@@ -1167,6 +1167,7 @@ impl<'a> Printed<'a> {
                 .map(|bounds| PrintAreas::Clip(bounds, areas));
             self.drawn_art(n, mask.map(|m| &*m.art), (&paint, &frame), layout.as_ref(), clipped.as_ref().or(areas));
         }
+        self.in_solid = in_solid || self.shows_solid(n);
         match &n.kind {
             NodeKind::Text(t) => {
                 if ruby_omitted {
@@ -1204,7 +1205,6 @@ impl<'a> Printed<'a> {
             NodeKind::Image(im) => self.record_image(n, &self.d.shown_image(n, im)),
             // An instance whose overrides change its symbol's art draws that changed art.
             NodeKind::SymbolInstance { symbol, .. } if !n.extras().symbol_overrides.is_empty() => {
-                self.in_solid = in_solid || vectorcraft_render::solid_hides_brushes(self.d, n);
                 // Each set of overrides of a symbol is walked once, so nested instances stay bounded.
                 let overrides = format!("{:?} {:?}", n.extras().symbol_overrides, n.extras().repeater_color);
                 if self.overridden.insert((symbol.clone(), overrides, self.state()))
@@ -1216,10 +1216,7 @@ impl<'a> Printed<'a> {
                     self.own = own;
                 }
             }
-            NodeKind::SymbolInstance { symbol, .. } => {
-                self.in_solid = in_solid || vectorcraft_render::solid_hides_brushes(self.d, n);
-                self.symbol(symbol);
-            }
+            NodeKind::SymbolInstance { symbol, .. } => self.symbol(symbol),
             // A clipping path takes only its frame.
             NodeKind::PlacedDocument(_) if self.region_only => {}
             NodeKind::PlacedDocument(p) => {
@@ -1243,7 +1240,6 @@ impl<'a> Printed<'a> {
                 self.own = own;
             }
             NodeKind::Blend { children, spec } => {
-                self.in_solid = in_solid;
                 // The steps can draw type of hidden keys and of hidden objects in the keys.
                 if self.hidden != HiddenArtwork::Included {
                     let own = std::mem::replace(&mut self.own, false);
@@ -1265,7 +1261,6 @@ impl<'a> Printed<'a> {
                         (None, Some(c)) if *clip => self.template_clip_fonts(c, false, None),
                         _ => {}
                     }
-                    self.in_solid = in_solid || vectorcraft_render::solid_hides_brushes(self.d, n);
                     self.children(children, None);
                     return;
                 }
@@ -1275,7 +1270,6 @@ impl<'a> Printed<'a> {
                 // so the clip is intersected before the query is translated to its parent.
                 let clipped = bounds.filter(|_| *clip).map(|bounds| PrintAreas::Clip(bounds + -offset.unwrap_or(Vec2::ZERO), areas));
                 let areas = clipped.as_ref().or(areas);
-                self.in_solid = in_solid;
                 if *clip && let Some((mask, rest)) = children.split_first() {
                     match hidden_clip {
                         Some(c) => self.clip_fonts(c),
@@ -1289,13 +1283,19 @@ impl<'a> Printed<'a> {
                     self.children(children, areas);
                 }
             }
-            _ => {
-                if matches!(n.kind, NodeKind::Envelope { .. } | NodeKind::Repeat(_) | NodeKind::Intertwine { .. }) {
-                    self.in_solid = in_solid;
-                }
-                self.children(n.children().map(Vec::as_slice).unwrap_or_default(), None);
-            }
+            _ => self.children(n.children().map(Vec::as_slice).unwrap_or_default(), None),
         }
+    }
+
+    /// Whether a 3D effect of `n` draws the strokes in the art that `n` shows, such as its members, its
+    /// symbol or its inline graphics, without their brushes.
+    fn shows_solid(&self, n: &Node) -> bool {
+        let shows_art = match &n.kind {
+            NodeKind::Path { .. } | NodeKind::Compound { .. } | NodeKind::Image(_) | NodeKind::Mesh(_) => false,
+            NodeKind::Text(t) => t.runs.iter().any(draws_inline),
+            _ => true,
+        };
+        shows_art && vectorcraft_render::solid_hides_brushes(self.d, n)
     }
 
     fn rasterized_placement(&mut self, p: &vectorcraft_doc::PlacedDocument, depth: usize) {
