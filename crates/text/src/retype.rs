@@ -653,6 +653,24 @@ impl RetypeIndex {
         Self { near_work: AtomicU64::new(work.min(NEAR_WORK)), ..self }
     }
 
+    /// Takes at most `most` of the point comparisons near matching may still make out of the budget, and
+    /// returns how many it took. [`Self::give_back_near_work`] puts them back.
+    pub fn take_near_work(&self, most: u64) -> u64 {
+        let mut seen = self.near_work.load(Ordering::Acquire);
+        loop {
+            let take = seen.min(most);
+            match self.near_work.compare_exchange_weak(seen, seen - take, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return take,
+                Err(now) => seen = now,
+            }
+        }
+    }
+
+    /// Puts `work` point comparisons that [`Self::take_near_work`] took back in the budget.
+    pub fn give_back_near_work(&self, work: u64) {
+        self.near_work.fetch_add(work, Ordering::AcqRel);
+    }
+
     /// [`Self::near_matches`] among the glyphs of the indexed face with id `face` alone: the glyphs
     /// of the 256 of its outlines closest to `shape` in proportion, which the glyphs of the other faces cannot
     /// crowd out. Empty when the index does not hold that face.
@@ -683,14 +701,7 @@ impl RetypeIndex {
         let mut out: Vec<(usize, GlyphMatch)> = vec![];
         // This call's allowance comes out of the index's budget in one step, so calls that overlap
         // never spend the same comparisons; what it leaves unspent goes back afterward.
-        let mut seen = self.near_work.load(Ordering::Acquire);
-        let mut work = loop {
-            let take = seen.min(NEAR_SHAPE_WORK);
-            match self.near_work.compare_exchange_weak(seen, seen - take, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => break take,
-                Err(now) => seen = now,
-            }
-        };
+        let mut work = self.take_near_work(NEAR_SHAPE_WORK);
         let near = self.ranked_near(&s, only, &mut work);
         // The outline fitted last and its poses: the glyphs drawn alike after it take them, with no
         // second comparison of their outlines.
@@ -736,7 +747,7 @@ impl RetypeIndex {
             };
             out.push((e.face, m));
         }
-        self.near_work.fetch_add(work, Ordering::AcqRel);
+        self.give_back_near_work(work);
         let upright = |m: &GlyphMatch| wrapped(m.angle).abs() >= 1e-3;
         out.sort_by(|a, b| {
             upright(&a.1).cmp(&upright(&b.1)).then(a.1.residual.total_cmp(&b.1.residual)).then(a.0.cmp(&b.0)).then(a.1.ch.cmp(&b.1.ch))
@@ -752,10 +763,10 @@ impl RetypeIndex {
     /// together, in index order, so copies of a font do not crowd out the glyphs of the faces they
     /// copy; outlines as close come in index order. Ranking a glyph takes one comparison per
     /// contour, and one more, from `work`, and comparing its outline with one that hashes alike (at
-    /// most [`MAX_HASH_CLASHES`] of them) one per element of its outline; once it is spent, the
-    /// glyphs not yet ranked are left out. Each glyph comes with its distance and the number of
-    /// its outline in the list, the same for every glyph drawn alike. With `only`, the glyphs of
-    /// that face (an index into `faces`) alone.
+    /// most [`MAX_HASH_CLASHES`] of them) one per element of its outline; once too little is left for
+    /// the next one, none is left and the glyphs not yet ranked are left out. Each glyph comes with
+    /// its distance and the number of its outline in the list, the same for every glyph drawn
+    /// alike. With `only`, the glyphs of that face (an index into `faces`) alone.
     fn ranked_near(&self, s: &Signature, only: Option<usize>, work: &mut u64) -> Vec<(f64, usize, &Entry)> {
         let Some(list) = self.buckets.get(&s.contours) else { return vec![] };
         let lo = s.invariant * (1.0 - NEAR_INVARIANT_SLACK);
@@ -786,7 +797,10 @@ impl RetypeIndex {
             if only.is_some_and(|f| e.face != f) {
                 continue;
             }
-            let Some(left) = work.checked_sub(cost) else { break };
+            let Some(left) = work.checked_sub(cost) else {
+                *work = 0;
+                break;
+            };
             *work = left;
             let same = by_drawn.entry(e.drawn).or_default();
             // Each outline that hashes alike is compared with this one in full, one comparison per
@@ -805,6 +819,7 @@ impl RetypeIndex {
                 }
             }
             if spent {
+                *work = 0;
                 break;
             }
             match found.and_then(|k| outlines.get_mut(k)) {
@@ -2838,7 +2853,22 @@ mod tests {
         // Enough to rank one glyph of two contours and nothing more.
         let mut work = 4;
         assert_eq!(index.ranked_near(&s, None, &mut work).len(), 1);
-        assert_eq!(work, 1);
+        assert_eq!(work, 0, "too little for the next glyph counts as spent");
+        // The index then has no comparison left, although two could not rank a glyph.
+        let short = index.with_near_work(2);
+        assert!(short.near_matches(&shape, 0.02).is_empty());
+        assert!(short.near_work_is_spent());
+    }
+
+    #[test]
+    fn near_work_taken_out_of_the_budget_is_not_spent_until_it_is_put_back() {
+        let index = RetypeIndex::default().with_near_work(10);
+        assert_eq!(index.take_near_work(4), 4);
+        assert_eq!(index.near_work_left(), 6);
+        assert_eq!(index.take_near_work(20), 6, "no more than is left");
+        assert!(index.near_work_is_spent());
+        index.give_back_near_work(4);
+        assert_eq!(index.near_work_left(), 4);
     }
 
     #[test]

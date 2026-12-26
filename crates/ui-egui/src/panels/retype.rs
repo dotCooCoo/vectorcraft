@@ -193,7 +193,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
 fn show_results(app: &mut VectorcraftApp, ui: &mut Ui, run: &mut Option<(&str, Value)>) {
     let view = &app.ui.retype;
     if view.searched && view.truncated {
-        Text::new(tl!("Shapes past the first 2,048, or more than 16 groups deep, were not compared.")).shade(Shade::Muted).show(ui);
+        Text::new(tl!("The selection reached a search limit, so some shapes or fonts were not compared.")).shade(Shade::Muted).show(ui);
     }
     if !view.searched {
         Text::new(tl!("Select outlined text or an image, then Find Matching Fonts.")).shade(Shade::Muted).show(ui);

@@ -800,9 +800,12 @@ fn a_run_away_from_the_command_loads_the_faces_it_finds() {
     let ids: Vec<u64> =
         glyphs(&db, "Wk").iter().map(|p| s.execute("path.create", &json!({"d": p.to_svg()})).unwrap()["id"].as_u64().unwrap()).collect();
     s.execute("select.set", &json!({"ids": ids})).unwrap();
-    // Off: nothing to run.
+    // Off: a run too, which reads no installed file.
     for cmd in ["type.retype", "type.retypeFonts"] {
-        assert!(super::RetypeRun::prepare(&s, cmd, &json!({"installed": false})).unwrap().is_none());
+        let run = super::RetypeRun::prepare(&s, cmd, &json!({"installed": false})).unwrap().expect("a run for shapes that are not plain");
+        assert!(!run.searches_installed(), "{cmd}");
+        assert_eq!(run.run_in(&db).unwrap().json(), json!({"read": 0, "skipped": 0}), "{cmd}");
+        assert!(unloaded(&db, "Retype Copy X"), "{cmd}");
     }
     // The command's params are checked as it checks them.
     assert!(super::RetypeRun::prepare(&s, "type.retypeFonts", &json!({"count": 0})).is_err());
@@ -987,6 +990,36 @@ fn a_cancel_while_letters_are_read_hands_nothing_over() {
             assert_eq!(s.doc().unwrap().doc, before, "{cmd}, image {image}");
             assert_eq!(s.doc().unwrap().history.undo.len(), undos, "{cmd}, image {image}: no undo step");
         }
+    }
+}
+
+/// Letters united into one outline take as long to read without the installed fonts, so a run reads
+/// them, its cancel leaves the document as it was, and the command takes what the run read.
+#[test]
+fn united_letters_are_read_by_a_run_with_the_installed_fonts_left_out() {
+    let _steady = vectorcraft_text::test_fonts::steady_fonts(FontDb::global());
+    for cmd in READERS {
+        let mut s = joined_letters(false);
+        let (before, undos) = (s.doc().unwrap().doc.clone(), s.doc().unwrap().history.undo.len());
+        let prepared = super::RetypeRun::prepare(&s, cmd, &json!({"installed": false})).unwrap();
+        let run = prepared.unwrap_or_else(|| panic!("{cmd}: a run"));
+        assert!(!run.searches_installed() && !run.traces_images(), "{cmd}");
+        let token = vectorcraft_doc::cancel::CancelToken::new();
+        let stop = token.clone();
+        super::super::ON_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(move || stop.cancel())));
+        let r = vectorcraft_doc::cancel::scope(&token, None, || run.search().run());
+        super::super::ON_READ.with(|hook| *hook.borrow_mut() = None);
+        assert!(token.is_cancelled(), "{cmd}: the run reads the letters");
+        assert!(matches!(r, Err(crate::EngineError::Cancelled)), "{cmd}");
+        assert_eq!(s.doc().unwrap().doc, before, "{cmd}");
+        assert_eq!(s.doc().unwrap().history.undo.len(), undos, "{cmd}: no undo step");
+        let (found, read) = readings(|| run.search().run().unwrap());
+        assert!(read > 0, "{cmd}");
+        found.hand_in(&mut s);
+        let (result, read) = readings(|| s.execute(cmd, run.params()).unwrap());
+        assert_eq!(read, 0, "{cmd}: the command takes the letters read");
+        let letters = if cmd == "type.retype" { &result["texts"] } else { &result["shapes"] };
+        assert_eq!(*letters, if cmd == "type.retype" { json!(["d", "o"]) } else { json!(2) }, "{cmd}: {result}");
     }
 }
 
@@ -1175,7 +1208,7 @@ fn retype_fills_the_shapes_no_loaded_font_matches_from_the_installed_fonts() {
     let groups = vec![vec![]; pieces.len()];
     // The first shape is taken as matched already: the others are looked for.
     let keep = super::super::RetypeIndex::build(&db, db.face("Source Sans 3", "Regular"), &keys(&[pieces[0].path.clone()]));
-    let found = super::super::match_pieces(&pieces, &groups, &[&keep], 0.0, 0.0);
+    let (found, _) = super::super::match_pieces(&pieces, &groups, &[&keep], 0.0, 0.0, false);
     assert!(!found[0].is_empty() && found[1].is_empty() && found[2].is_empty());
     let left = super::super::left_shapes(&pieces, &groups, &found);
     assert_eq!(left.len(), 2);
@@ -1184,7 +1217,7 @@ fn retype_fills_the_shapes_no_loaded_font_matches_from_the_installed_fonts() {
     // The faces found join the index, and every shape is matched again.
     let all_keys = keys(&pieces.iter().map(|pc| pc.path.clone()).collect::<Vec<_>>());
     let extra = super::super::RetypeIndex::build(&db, installed.faces.iter().cloned(), &all_keys);
-    let found = super::super::match_pieces(&pieces, &groups, &[&keep, &extra], 0.0, 0.0);
+    let (found, _) = super::super::match_pieces(&pieces, &groups, &[&keep, &extra], 0.0, 0.0, false);
     let whole = |k: usize| found[k].first().expect("one part").clone();
     assert_eq!(whole(0).first().map(|m| m.face.family.as_str()), Some("Source Sans 3"), "a matched shape keeps its match");
     // and gets the face found too, so its line can be set in the face the others match.
@@ -1361,7 +1394,7 @@ fn a_split_shape_completes_with_loaded_faces_past_the_first_and_installed_ones()
     let groups = super::super::split_groups(&word, &mut budget);
     assert_eq!(groups.len(), 2);
     let shapes = [super::Sought::unpainted(&word, &groups)];
-    let (rest, done, kept) = super::loaded_rest_for(&db, &shapes, &[], 0.0, &compared).unwrap();
+    let (rest, done, kept, _) = super::loaded_rest_for(&db, &shapes, &[], 0.0, &compared).unwrap();
     assert!(rest.is_empty() && done == [false]);
     assert_eq!(kept.len(), 1, "the group with the k is kept for the installed fonts");
     let beside: Vec<&super::super::RetypeIndex> = kept.iter().collect();
@@ -1405,7 +1438,7 @@ fn retype_reads_no_installed_font_for_plain_shapes_alone() {
     let pieces = pieces("W-");
     let groups = vec![vec![]; pieces.len()];
     let keep = super::super::RetypeIndex::build(&db, db.face("Source Sans 3", "Regular"), &keys(&[pieces[0].path.clone()]));
-    let found = super::super::match_pieces(&pieces, &groups, &[&keep], 0.0, 0.0);
+    let (found, _) = super::super::match_pieces(&pieces, &groups, &[&keep], 0.0, 0.0, false);
     let left = super::super::left_shapes(&pieces, &groups, &found);
     assert_eq!(left.len(), 1, "the hyphen is left");
     let installed = super::search_for(&db, &left, 0.0, false).unwrap();
@@ -1464,7 +1497,7 @@ fn a_split_shape_completes_with_loaded_faces_past_the_ones_compared_first() {
     let source = db.face("Source Sans 3", "Regular").unwrap();
     let compared = [source.id(), inter.id()];
     let first = super::super::RetypeIndex::build_near(&db, [source], &keys, &near);
-    let (rest, done, kept) = super::loaded_rest_for(&db, &shapes, &[&first], 0.0, &compared).unwrap();
+    let (rest, done, kept, _) = super::loaded_rest_for(&db, &shapes, &[&first], 0.0, &compared).unwrap();
     assert!(kept.is_empty(), "no split shape is left");
     let families: Vec<&str> = rest.iter().map(|f| f.family.as_str()).collect();
     assert_eq!(families, ["Retype Rest Split Inter 0"], "the copy completes the glyphs of the face compared first");

@@ -698,7 +698,7 @@ fn image_letters_no_candidate_matched_are_compared_with_the_other_loaded_faces()
     db.add_font(vectorcraft_text::test_fonts::named_copy(false, ("Retype Rest S", "Regular", "Version 1.000", "RetypeRestS-Regular")).unwrap());
     let found = vec![vec![]; pieces.len()];
     let rest = |compared: &[u32]| {
-        let faces = super::loaded_rest_for_letters(&db, &pieces, &found, super::image::DEFAULT_TOLERANCE, compared).unwrap();
+        let (faces, _) = super::loaded_rest_for_letters(&db, &pieces, &found, super::image::DEFAULT_TOLERANCE, compared).unwrap();
         faces.iter().map(|f| f.family.clone()).collect::<Vec<_>>()
     };
     assert_eq!(rest(&compared), ["Retype Rest S"]);
@@ -1017,7 +1017,7 @@ fn a_traced_letter_whose_closest_outlines_are_all_other_faces_glyphs_is_matched_
     let build = |faces| vectorcraft_text::retype::RetypeIndex::build_near(db, faces, &keys, &near);
     let index = build(vec![source.clone(), crowd]);
     let groups = vec![vec![]; letters.len()];
-    let mut found = super::match_pieces(&letters, &groups, &[&index], 0.0, tolerance);
+    let (mut found, _) = super::match_pieces(&letters, &groups, &[&index], 0.0, tolerance, false);
     assert!(found[1].is_empty(), "the y matches nothing in the first index");
     let build_shared = |faces, near: &[vectorcraft_text::retype::NearKey]| {
         vectorcraft_text::retype::RetypeIndex::build_near(db, faces, &std::collections::BTreeSet::new(), near)
@@ -1047,6 +1047,137 @@ fn a_traced_letter_whose_closest_outlines_are_all_other_faces_glyphs_is_matched_
     found[2].clear();
     let rescued = super::matched_in_shared_faces(&letters[1..3], &mut found[1..3], |_, _| panic!("unexpected index build"), tolerance, tolerance);
     assert!(rescued.is_empty());
+}
+
+/// The T and the y of "Type" traced from an image, and the y as an outline without a fill. Only near
+/// matching finds these shapes, as their contours are traced ones.
+fn traced_t_and_y(s: &mut Session) -> (super::Piece, super::Piece, super::Piece) {
+    use kurbo::Shape;
+    let (img, _) = lettering(s, json!({"x": 40, "y": 100, "text": "Type", "size": 36, "font": "Source Sans 3", "style": "Regular"}), 3.0);
+    let (mut letters, ..) = super::retype_pieces(&s.doc().unwrap().doc, &[NodeId(img)], Some(128)).unwrap();
+    letters.sort_by(|a, b| a.path.bounding_box().x0.total_cmp(&b.path.bounding_box().x0));
+    assert_eq!(letters.len(), 4, "T, y, p and e");
+    let (t, y) = (letters[0].clone(), letters[1].clone());
+    let outline = super::Piece { image: None, filled: false, ..y.clone() };
+    (t, y, outline)
+}
+
+#[test]
+fn outlines_that_use_up_the_comparisons_leave_an_image_letter_its_share() {
+    use vectorcraft_text::{
+        FontDb,
+        retype::{NEAR_WORK, RetypeIndex},
+    };
+    let mut s = session();
+    let (_, letter, outline) = traced_t_and_y(&mut s);
+    let db = FontDb::with_font_dirs(vec![]);
+    let tolerance = super::image::DEFAULT_TOLERANCE;
+    let (keys, near) = super::lookup_keys(std::iter::once((&letter.path, &[][..])), tolerance);
+    // What matches with `work` comparisons, whether they ran out, and how many were made.
+    let matched = |pieces: &[super::Piece], kept: bool, work: u64| {
+        let index = RetypeIndex::build_near(&db, db.face("Source Sans 3", "Regular"), &keys, &near).with_near_work(work);
+        let groups = vec![vec![]; pieces.len()];
+        let (found, limited) = super::match_pieces(pieces, &groups, &[&index], tolerance, tolerance, kept);
+        let found: Vec<bool> = found.iter().map(|parts| !parts.is_empty()).collect();
+        (found, limited, work - index.near_work_left())
+    };
+    let alone = |pc: &super::Piece| {
+        let (found, limited, made) = matched(std::slice::from_ref(pc), false, NEAR_WORK);
+        assert!(found == [true] && !limited && made > 0, "the shape alone matches nearly");
+        made
+    };
+    let one = alone(&letter).max(alone(&outline));
+    // Eight outlines come before the letter, with comparisons for three shapes.
+    let mut pieces = vec![outline; 8];
+    pieces.push(letter);
+    let (found, limited, _) = matched(&pieces, false, 3 * one);
+    assert!(found[0] && !found[7], "the outlines have comparisons for the first ones only: {found:?}");
+    assert!(found[8], "the image letter has its share");
+    assert!(limited, "the result names the limit");
+    // The outlines past their half take what the letter leaves.
+    let (found, limited, _) = matched(&pieces, false, 12 * one);
+    assert_eq!((found, limited), (vec![true; 9], false));
+    // Letters in the images' other ink are matched later: what is left stays for them.
+    let (found, limited, made) = matched(&pieces, true, 12 * one);
+    assert!(found[8] && !found[7] && limited, "{found:?}");
+    assert!(made < 12 * one, "{made} of {}", 12 * one);
+}
+
+#[test]
+fn comparison_shares_retry_outlines_from_the_cut_after_image_letters() {
+    use vectorcraft_text::{FontDb, retype::RetypeIndex};
+
+    let mut s = session();
+    let (_, letter, _) = traced_t_and_y(&mut s);
+    let db = FontDb::with_font_dirs(vec![]);
+    let (keys, near) = super::lookup_keys(std::iter::once((&letter.path, &[][..])), super::image::DEFAULT_TOLERANCE);
+    let index = RetypeIndex::build_near(&db, db.face("Source Sans 3", "Regular"), &keys, &near).with_near_work(14);
+    let mut calls = Vec::new();
+    let limited = super::in_shares(&[0, 1, 2], &[3], false, &[&index], &mut |i, retry| {
+        let spent = index.take_near_work([4, 4, 1, 1][i]);
+        calls.push((i, retry, spent));
+    });
+
+    assert_eq!(calls, [(0, false, 4), (1, false, 3), (2, false, 0), (3, false, 1), (1, true, 4), (2, true, 1)]);
+    assert!(!limited);
+}
+
+#[test]
+fn outlines_that_use_up_the_shared_face_retry_leave_an_image_letter_its_share() {
+    use vectorcraft_text::{
+        FontDb,
+        retype::{NEAR_WORK, NearKey, RetypeIndex},
+    };
+    let mut s = session();
+    let (t, letter, outline) = traced_t_and_y(&mut s);
+    let db = FontDb::with_font_dirs(vec![]);
+    let tolerance = super::image::DEFAULT_TOLERANCE;
+    let (keys, near) = super::lookup_keys(std::iter::once((&t.path, &[][..])), tolerance);
+    let index = RetypeIndex::build_near(&db, db.face("Source Sans 3", "Regular"), &keys, &near);
+    let (first, _) = super::match_pieces(std::slice::from_ref(&t), &[vec![]], &[&index], tolerance, tolerance, false);
+    assert!(!first[0].is_empty(), "the T gives the retry its face");
+    // The shapes matched after the T with `work` comparisons, and how many are left.
+    let retried = |shapes: &[super::Piece], work: u64| {
+        let pieces: Vec<super::Piece> = std::iter::once(&t).chain(shapes).cloned().collect();
+        let mut found = first.clone();
+        found.resize(pieces.len(), vec![]);
+        let build = |faces, near: &[NearKey]| RetypeIndex::build_near(&db, faces, &std::collections::BTreeSet::new(), near).with_near_work(work);
+        let (rescued, left) = super::shared_face_matches(&pieces, &mut found, build, tolerance, tolerance);
+        (rescued, left.expect("an index for the shapes left"))
+    };
+    let alone = |pc: &super::Piece| {
+        let (rescued, left) = retried(std::slice::from_ref(pc), NEAR_WORK);
+        assert!(rescued.contains(&1) && left < NEAR_WORK, "the shape alone matches nearly");
+        NEAR_WORK - left
+    };
+    let one = alone(&letter).max(alone(&outline));
+    let mut shapes = vec![outline; 8];
+    shapes.push(letter);
+    let (rescued, left) = retried(&shapes, 3 * one);
+    assert!(rescued.contains(&1) && !rescued.contains(&8), "comparisons for the first outlines only: {rescued:?}");
+    assert!(rescued.contains(&9), "the image letter has its share: {rescued:?}");
+    assert_eq!(left, 0);
+    let (rescued, left) = retried(&shapes, 12 * one);
+    assert_eq!(rescued.len(), 9, "{rescued:?}");
+    assert!(left > 0);
+}
+
+#[test]
+fn a_reply_says_when_near_matching_ran_out_of_comparisons() {
+    use vectorcraft_text::{FontDb, retype::NEAR_WORK};
+    let mut s = session();
+    let (img, _) = lettering(&mut s, json!({"x": 40, "y": 100, "text": "Type", "size": 36, "font": "Source Sans 3", "style": "Regular"}), 3.0);
+    let asked = super::Asked::new(&json!({"fonts": ["Source Sans 3"]})).unwrap();
+    let db = FontDb::with_font_dirs(vec![]);
+    for (work, truncated) in [(1, true), (NEAR_WORK, false)] {
+        super::NEAR_LIMIT.with(|limit| limit.set(work));
+        let traced = super::retype_pieces(&s.doc().unwrap().doc, &[NodeId(img)], Some(asked.threshold)).unwrap();
+        let handed = super::installed::Installed::default();
+        let matched = super::match_shapes(&db, &s.doc().unwrap().doc, traced, &asked, Some(handed), false).unwrap();
+        assert_eq!(matched.truncated, truncated, "type.retype with {work} comparisons");
+        let r = s.execute("type.retypeFonts", &json!({"installed": false})).unwrap();
+        assert_eq!(r["truncated"], json!(truncated), "type.retypeFonts with {work} comparisons: {r}");
+    }
 }
 
 #[test]

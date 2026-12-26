@@ -269,6 +269,28 @@ fn an_area_over_a_dark_and_a_light_badge_reads_the_lettering_of_both() {
     }
 }
 
+/// The numbers a scan of an area gives are those the search for similar fonts takes with that area, and
+/// the letters in the image's other ink are among them.
+#[test]
+fn a_similar_search_of_an_area_takes_the_letters_its_scan_numbered() {
+    let mut s = session();
+    let page = stacked_badges(&mut s);
+    let (img, xf) = placed_image(&mut s, &page.encode_png());
+    let b = xf.transform_rect_bbox(Rect::new(0.0, 0.0, f64::from(page.width), f64::from(page.height)));
+    let r = s.execute("type.retypeScan", &json!({"count": 96, "installed": false, "area": [b.x0, b.y0, b.x1, b.y1]})).unwrap();
+    let members: Vec<usize> = r["groups"][0]["members"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap() as usize).collect();
+    let (pieces, ..) = retype_pieces_in(&s.doc().unwrap().doc, &[NodeId(img)], Some(128), Some(b)).unwrap();
+    let light = members.iter().filter(|i| pieces[**i].other.is_some()).count();
+    assert_eq!(light, 4, "the letters of the light word: {r}");
+    let compared = |numbers: &[usize]| -> Vec<BezPath> {
+        let search = super::super::similar::SimilarSearch::prepare_in(&s, Some(b), numbers).unwrap();
+        search.pieces().unwrap().0.into_iter().map(|pc| pc.path).collect()
+    };
+    let scanned: Vec<BezPath> = members.iter().map(|i| pieces[*i].path.clone()).collect();
+    assert_eq!(compared(&members), scanned);
+    assert_ne!(compared(&[]), scanned, "without the numbers the light letters are left out");
+}
+
 #[test]
 fn a_narrow_area_through_two_badges_reads_both_inks() {
     let mut s = session();

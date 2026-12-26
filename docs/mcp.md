@@ -23366,6 +23366,12 @@ per contour plus one. Comparing its outline with one of up to four others that h
 element. The last check, of how far a fitted glyph's outline lies from the shape's, is not counted. The search leaves
 out glyphs it has yet to rank or compare when a budget runs out.
 
+When outlines and letters traced from an image are matched against one index, the outlines take at most half of its
+budget first. The letters take the other half and what the outlines leave, and the outlines that ran short are then
+compared again with the rest. When an image has letters in its other ink, that rest stays for those letters. When an
+index runs out of its budget and a shape stays unmatched, the reply sets `truncated`. Reaching the budget of one
+lookup does not set it.
+
 The 256 outlines can all belong to other fonts. If a whole shape has near matches only in fonts other than the
 preceding line's font and cannot join that line, Retype searches the main indexes for up to 256 of the closest
 outlines in that font per index. The shape joins when one of those glyphs fits the line. An exact match, a split
@@ -23379,7 +23385,7 @@ fonts using the first 1,024 distinct near keys from eligible unmatched shapes. A
 and the sum of the absolute contour areas divided by the square of the total contour length. Once that limit is
 reached, the retry skips a later shape with a new key. A later shape with an already admitted key remains eligible.
 The retry index has its own budget of 2 billion point comparisons, and each lookup in one font has a budget of 50
-million, counted the same way. A recovered shape first tries any matches in the preceding line's font, then the candidates in its
+million, counted the same way. Outlines and image letters share it as they share the budget of a main index. A recovered shape first tries any matches in the preceding line's font, then the candidates in its
 highest-ranked matched font. If it still cannot join, it can also use the preceding line's font lookup described
 above. If the shape starts a line, it uses the highest-ranked font in which it can start one.
 
@@ -25043,7 +25049,7 @@ fonts rank by how many shapes each matches, then by the mean distance left after
 name. `count` is a whole number from 1 to 96 (default 10); any other value is an error. The reply is
 `{fonts: [{family, style, matched}], shapes, more, truncated, installed}`: `matched` is the number of shapes the
 font matches, `shapes` the number of shapes compared, `more` is true when more fonts match than `count`, and
-`truncated` is true when shapes past the limits of `type.retype` were left out. Shapes that `type.retype` would keep as
+`truncated` is true when shapes past the limits of `type.retype` were left out or near matching ran out of comparisons. Shapes that `type.retype` would keep as
 outlines because of their paint still count. A font whose glyphs match the shapes only as combining marks is not
 listed. The command does not change the document and records no undo step. With no searchable outline or readable placed image selected it
 is an error. For outlines, `type.retypeFonts` also compares the installed fonts that are not
@@ -25096,8 +25102,9 @@ cancel) stops the search between files and leaves the document as it was; the fo
 loaded. In the app, Type › Retype and Find Matching Fonts (the Retype panel's button, or `retype.find` run from a
 menu or the command palette) search on a thread of their own: the
 status bar shows "Finding matching fonts…", and a progress window with Cancel (also Esc) opens when the search takes
-longer than 0.4 seconds. Selected images are traced on that thread too, including with `installed: false`, and the
-shapes are matched and the letters that touch or are united are read there.
+longer than 0.4 seconds. Selected images are traced on that thread too, and the shapes are matched and the letters
+that touch or are united are read there, also with `installed: false`. Only a search for plain shapes alone
+(rectangles, triangles) runs at once.
 Cancel runs `retype.cancelSearch {}` → `{cancelled: n}`, stopping image tracing at its next stage, font search
 before its next file or the reading of letters before its next part, after which Retype changes nothing and the list stays as it was. When the search is done, Retype runs, or the panel lists the fonts, with the fonts and letters the
 search found, without reading the installed fonts or the letters again. If fonts were added, or the installed fonts
@@ -25131,7 +25138,7 @@ letter shapes they are found by are Latin.
 is described under [Similar fonts to download](#similar-fonts-to-download). `script` is what the Script menu shows. `searched` is
 false until a search runs and after a reset. `shapes` counts the shapes the fonts were compared with: those of every word in
 the group picked in the [scan mode](#retype-scan-mode), those of the marquee picked, or all of the selection's when no word was found. `truncated` is true when the last search left out shapes past the limits
-of `type.retype` (2,048 shapes, 16 nested groups); the panel then says that some shapes were not compared.
+of `type.retype` (2,048 shapes, 16 nested groups) or ran out of comparisons; the panel then says that some shapes or fonts were not compared.
 `size` is `small`, `medium` or `large`, and `text` is the samples' text (empty for a generic sample). The panel menu's Small, Medium and Large items and the sample field run
 `retype.preview {size?, text?}`. `text` holds at most 100 characters; any other value of either key is an error and
 changes nothing. Reset Retype Panel in the panel menu runs `retype.reset {}`, which clears the list and keeps the script, size
