@@ -526,6 +526,12 @@ impl Session {
             cmd::has_doc(self)
         } else if select_first.is_some() {
             self.enabled_with_selection(spec, self.selection_for_given_ids(given.as_deref()))
+        } else if id == "object.textWrap.release"
+            && let Some(objects) = &given
+        {
+            // A path of a compound path given in `ids` is the object itself; selected, it stands for
+            // the compound path.
+            cmd::textwrap::can_release(self, objects)
         } else if let Some(objects) = given {
             // Objects given as `ids` (or `id`) stand in for the selection: the command is enabled
             // as it is with them selected (#1575).

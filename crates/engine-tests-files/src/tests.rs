@@ -90,6 +90,7 @@ mod textedit;
 pub(super) mod textimport;
 mod trap;
 mod trap_groups;
+mod type_menu_enabled;
 mod type_paste;
 mod typearea;
 pub(super) mod typeclip;
