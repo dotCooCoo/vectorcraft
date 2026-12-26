@@ -632,9 +632,11 @@ fn an_export_with_its_options_open_keeps_its_free_name() {
         save_with(&mut app, &picker, "document.exportSelection", json!({}), (&in_dir(&dir, "card.png"), None));
         let path = dialog_path(&app).expect("the options dialog is open");
         let options = open_dialogs(&app).pop().unwrap().id;
-        app.services.write = Some(Box::new(move |p: &str, b: &[u8]| {
-            if fails { Err("the disk is full".into()) } else { std::fs::write(p, b).map_err(|e| e.to_string()) }
-        }));
+        app.services.write = Some(Box::new(
+            move |p: &str, b: &[u8]| {
+                if fails { Err("the disk is full".into()) } else { std::fs::write(p, b).map_err(|e| e.to_string()) }
+            },
+        ));
         let other = app.run("file.exportAs", json!({"format": "png", "path": path}));
         assert_eq!(other.is_err(), fails, "{other:?}");
         if fails {
