@@ -3677,7 +3677,7 @@ fn flatten_expanded_with(
     // The clipping path of a layer is not among those objects, and flat art in a layer above can cover
     // what it paints, so that paint moves into a group with the art it clips.
     let clip_layers: Vec<NodeId> = d.layers.iter().filter(|l| l.clips()).map(|l| l.id).collect();
-    let covered: Vec<NodeId> = covered_clip_layers(&d, &clip_layers, &roots, o)?.into_iter().flat_map(|c| c.layers).map(|l| l.id).collect();
+    let covered: Vec<NodeId> = covered_clip_layers(&d, &clip_layers, &roots, o, false)?.into_iter().flat_map(|c| c.layers).map(|l| l.id).collect();
     if !covered.is_empty() {
         (roots, _) = group_clip_layers(&mut d, roots, &covered);
     }
@@ -4076,7 +4076,7 @@ pub(super) fn flattened_clip_layers(d: &Document, layers: &[NodeId], roots: &[No
         // Each found layer counts as one object, including the paint of its clipping path.
         objects.extend(found.iter().copied().filter(|id| !inside(d, *id, &found)));
         objects.sort_by_cached_key(|id| art.index_path(*id));
-        let covered = covered_clip_layers(art, &others, &objects, o)?;
+        let covered = covered_clip_layers(art, &others, &objects, o, sources_placed)?;
         if covered.is_empty() {
             break;
         }
@@ -4339,11 +4339,11 @@ fn is_above(object: &[usize], layer: &[usize]) -> bool {
 /// Those of `layers`, clipping layers of `d`, whose clipping path paints something that flat art of
 /// `roots`, objects of `d` in paint order, could cover, or that could cover that flat art. Flat art takes
 /// the place of one of the objects that overlap ([`place_of`]), so a layer counts when one of the
-/// objects that overlap it, or that overlap those, is above it. A layer whose clipping path paints fills
-/// alone does not count when all such objects overlap art in the layer too, unless one of the objects
-/// is below the layer: the plan draws the fills behind that art ([`clipped_by_ancestors`]). Fails only
-/// when canceled.
-fn covered_clip_layers(d: &Document, layers: &[NodeId], roots: &[NodeId], o: &FlattenOptions) -> Result<Vec<CoveredClips>> {
+/// objects that overlap it, or that overlap those, is above it. When `sources_placed` is false, a layer
+/// whose clipping path paints only fills is skipped if all such objects overlap art in the layer and
+/// none are below it. The plan draws the fills behind that art ([`clipped_by_ancestors`]). When
+/// `sources_placed` is true, the clipping layer forms its own compositing run. Fails only when canceled.
+fn covered_clip_layers(d: &Document, layers: &[NodeId], roots: &[NodeId], o: &FlattenOptions, sources_placed: bool) -> Result<Vec<CoveredClips>> {
     let clip = |l: &Node| l.children().and_then(|children| children.first()).cloned();
     let top = roots.last().and_then(|id| d.index_path(*id));
     let painted_layers: Vec<&Node> = layers
@@ -4382,6 +4382,9 @@ fn covered_clip_layers(d: &Document, layers: &[NodeId], roots: &[NodeId], o: &Fl
         set.iter().for_each(|&i| set_of[i] = k);
     }
     let fills_drawn = |l: &Node, members: &[usize]| {
+        if sources_placed {
+            return false;
+        }
         let paint = clip(l).map(|c| c.clip_paint()).unwrap_or_default();
         let held: HashSet<usize> = members.iter().filter(|&&i| path(roots[i]).starts_with(path(l.id))).map(|&i| set_of[i]).collect();
         paint.background.is_none()

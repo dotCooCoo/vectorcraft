@@ -2136,52 +2136,55 @@ fn flattening_the_inner_clipping_layer_keeps_the_outer_clipping_layer() {
     }
 }
 
-/// The stroke of a clipping layer's clipping path shows under the copy of a selected Repeat source in
-/// a layer above after Flatten Transparency outlines the type, also when the type multiplies with the
-/// art under it. The source itself lies beside the clipping layer.
+/// The fill or stroke of a clipping layer's clipping path shows under the copy of a selected Repeat
+/// source in a layer above after Flatten Transparency outlines the type, also when the type
+/// multiplies with the art under it. The source itself lies beside the clipping layer.
 #[test]
-fn flattening_keeps_the_stroke_of_a_clipping_path_under_a_repeat_copy() {
+fn flattening_keeps_the_paint_of_a_clipping_path_under_a_repeat_copy() {
     let _settings = settings_lock();
-    for (opacity, blend) in [(50, "Normal"), (100, "Multiply")] {
-        let (mut s, holder) = painted_clip_under_a_square("empty interior");
-        let above = s
-            .edit("Remove the square", |d, _| {
-                let square = d.layers[2].children().unwrap()[0].id;
-                d.remove(square)?;
-                Ok(d.layers[2].id)
-            })
-            .unwrap();
-        run(&mut s, "layer.setCurrent", json!({"id": above.0}));
-        let font = vectorcraft_text::FALLBACK_FAMILY;
-        let text = run(&mut s, "text.create", json!({"x": -60, "y": 110, "text": "H", "size": 100, "color": "#00ffff", "font": font}))["id"].clone();
-        run(&mut s, "transparency.set", json!({"ids": [text], "opacity": opacity, "blend": blend}));
-        // The copy is 145 pt to the right, with its crossbar over the right side of the stroke.
-        let source = node(&s, text.as_u64().unwrap()).geometric_bounds().unwrap();
-        assert!(source.x1 < 29.0, "{blend}: the source is beside the stroke: {source:?}");
-        run(&mut s, "object.repeat.grid", json!({"ids": [text], "rows": 1, "cols": 2, "hSpacing": 145.0 - source.width()}));
+    let cases = [("empty interior", 145.0, Point::new(120.5, 32.5), 113..127, 38..108), ("fill", 90.0, Point::new(112.5, 50.5), 64..100, 45..105)];
+    for (kind, offset, sample, xs, ys) in cases {
+        for (opacity, blend) in [(50, "Normal"), (100, "Multiply")] {
+            let (mut s, holder) = painted_clip_under_a_square(kind);
+            let above = s
+                .edit("Remove the square", |d, _| {
+                    let square = d.layers[2].children().unwrap()[0].id;
+                    d.remove(square)?;
+                    Ok(d.layers[2].id)
+                })
+                .unwrap();
+            run(&mut s, "layer.setCurrent", json!({"id": above.0}));
+            let font = vectorcraft_text::FALLBACK_FAMILY;
+            let text_params = json!({"x": -60, "y": 110, "text": "H", "size": 100, "color": "#00ffff", "font": font});
+            let text = run(&mut s, "text.create", text_params)["id"].clone();
+            run(&mut s, "transparency.set", json!({"ids": [text], "opacity": opacity, "blend": blend}));
+            let source = node(&s, text.as_u64().unwrap()).geometric_bounds().unwrap();
+            assert!(source.x1 < 29.0, "{kind}, {blend}: the source is beside the clipping path: {source:?}");
+            run(&mut s, "object.repeat.grid", json!({"ids": [text], "rows": 1, "cols": 2, "hSpacing": offset - source.width()}));
 
-        let before = picture(&s);
-        let stroke = pixel(&before, Point::new(120.5, 32.5));
-        let at = |x: i32, y: i32| pixel(&before, Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
-        let even = |x: i32, y: i32| (-1..=1).all(|i| (-1..=1).all(|k| at(x + i, y + k) == at(x, y)));
-        let covered: Vec<(i32, i32)> =
-            (113..127).flat_map(|x| (38..108).map(move |y| (x, y))).filter(|&(x, y)| at(x, y) != stroke && even(x, y)).collect();
-        assert!(covered.len() > 20, "{blend}: the copy is over the stroke at {covered:?}");
+            let before = picture(&s);
+            let paint = pixel(&before, sample);
+            let at = |x: i32, y: i32| pixel(&before, Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+            let even = |x: i32, y: i32| (-1..=1).all(|i| (-1..=1).all(|k| at(x + i, y + k) == at(x, y)));
+            let covered: Vec<(i32, i32)> =
+                xs.clone().flat_map(|x| ys.clone().map(move |y| (x, y))).filter(|&(x, y)| at(x, y) != paint && even(x, y)).collect();
+            assert!(covered.len() > 20, "{kind}, {blend}: the copy is over the clipping path's paint at {covered:?}");
 
-        let params = json!({"ids": [holder.0, text], "textToOutlines": true});
-        let mut preview = params.clone();
-        preview["highlight"] = json!("allAffected");
-        let affected = run(&mut s, "flattener.preview", preview)["regions"].clone();
-        let listed = affected.as_array().unwrap().iter().any(|r| r["id"] == holder.0);
-        assert!(listed, "{blend}: {affected}");
+            let params = json!({"ids": [holder.0, text], "textToOutlines": true});
+            let mut preview = params.clone();
+            preview["highlight"] = json!("allAffected");
+            let affected = run(&mut s, "flattener.preview", preview)["regions"].clone();
+            let listed = affected.as_array().unwrap().iter().any(|r| r["id"] == holder.0);
+            assert!(listed, "{kind}, {blend}: {affected}");
 
-        flatten(&mut s, params);
-        assert!(!node(&s, holder.0).clips(), "{blend}: the clipping path is with the art of the layer");
-        let after = picture(&s);
-        for (x, y) in covered {
-            let (was, is) = (at(x, y), pixel(&after, Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5)));
-            for (a, b) in was.into_iter().zip(is) {
-                assert!(a.abs_diff(b) <= 8, "{blend}, at {x}, {y}: {was:?} became {is:?}");
+            flatten(&mut s, params);
+            assert!(!node(&s, holder.0).clips(), "{kind}, {blend}: the clipping path is with the art of the layer");
+            let after = picture(&s);
+            for (x, y) in covered {
+                let (was, is) = (at(x, y), pixel(&after, Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5)));
+                for (a, b) in was.into_iter().zip(is) {
+                    assert!(a.abs_diff(b) <= 8, "{kind}, {blend}, at {x}, {y}: {was:?} became {is:?}");
+                }
             }
         }
     }
