@@ -103,7 +103,7 @@ pub struct View {
     /// The shapes the last search compared.
     pub shapes: u64,
     /// The last search left out shapes past `type.retype`'s limits (2,048 shapes, 16 nested
-    /// groups).
+    /// groups), or its near matching ran out of comparisons.
     pub truncated: bool,
     /// The script the next search is limited to.
     pub script: Script,
