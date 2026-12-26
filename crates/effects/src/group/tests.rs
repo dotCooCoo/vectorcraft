@@ -3356,6 +3356,35 @@ fn an_instances_stroke_effect_reaches_the_strokes_that_an_envelope_outlines() {
     assert_eq!(urls, ["https://example.com/"]);
 }
 
+/// Under an instance's Offset Path, a blend's drawn art keeps its URL and text wrap once, including as a clipping path.
+#[test]
+fn an_instances_effect_keeps_a_blends_url_and_text_wrap() {
+    let url = "https://example.com/";
+    let wrap = vectorcraft_doc::TextWrap { offset: 9.0, invert: true };
+    let mut blend = squares_blend(30);
+    blend.edit_attrs(|a| a.url = url.into());
+    blend.extras_mut().wrap = Some(wrap);
+    let blend = Arc::new(blend);
+    let under = Node::path(NodeId(5), shapes::rectangle(Rect::new(80.0, 280.0, 360.0, 360.0)), black());
+    let holders = [
+        ("a group member", Node::group(NodeId(20), vec![Arc::clone(&blend)])),
+        ("a clipping path", Node::new(NodeId(20), NodeKind::Group { children: vec![blend, Arc::new(under)], clip: true })),
+    ];
+    let instance = with_effect(instance_of(6, "s"), offset_10());
+    for (what, holder) in holders {
+        let art = drawn_instance_of(&holder, &instance);
+        assert_eq!(live_objects(&art), 0, "{what}");
+        let mut urls = vec![];
+        let mut wraps = vec![];
+        art.walk(&mut |c| {
+            urls.extend(c.url());
+            wraps.extend(c.extras().wrap);
+        });
+        assert_eq!(urls, [url], "{what}");
+        assert_eq!(wraps, [wrap], "{what}");
+    }
+}
+
 /// A Transform effect that copies an instance with the shadow listed before it copies the steps of a blend
 /// in its symbol, and an Offset Path after it reshapes each of them.
 #[test]

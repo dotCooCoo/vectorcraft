@@ -2623,11 +2623,12 @@ pub(crate) fn group_intertwines(doc: Option<&Document>, art: &mut Node) {
 
 /// Replace each visible live object in `art`, the art that symbol instance `n` places, at any depth of
 /// its groups and layers, by the art it draws with its own effects, type in it outlined, as
-/// [`outlined_members`] does in a group, so that the geometry effects of `n` reach it. It keeps its
-/// attributes, such as its URL. One that is or shapes a clipping path becomes the region it clips to
-/// ([`clipping_member_replaced`]). The members of a compound shape, or of a group or layer with a visible
-/// Pathfinder, geometry or 3D effect, stay for those operations to evaluate, and Intertwine groups stay
-/// for [`group_intertwines`]. A member that the generation budget refuses stays live and draws
+/// [`outlined_members`] does in a group, so that the geometry effects of `n` reach it. The replacement
+/// carries the object's attributes, such as its URL, and its text wrap options. An object that is or
+/// shapes a clipping path becomes the region it clips to ([`clipping_member_replaced`]). The members
+/// of a compound shape, or of a group or layer with a visible Pathfinder, geometry or 3D effect,
+/// stay for those operations to evaluate, and Intertwine groups stay for [`group_intertwines`].
+/// A member that the generation budget refuses stays live and draws
 /// without the instance's geometry effects. The caller holds one generation budget for all members
 /// ([`sharing_generation`]). With effects
 /// on the active fill or stroke of `n`, the filled paths that were strokes are marked
@@ -2653,7 +2654,18 @@ fn live_members_as_art(
             return None;
         }
         let art = art.children_mut()?.pop()?;
-        Some(if clips { art } else { Arc::new(with_attributes(Arc::unwrap_or_clone(art), c)) })
+        if !vectorcraft_doc::live::is_live(c) {
+            return Some(art);
+        }
+        let mut art = Arc::unwrap_or_clone(art);
+        // A live object's own geometry effects can supply its attributes, and its clipping region can supply its text wrap.
+        if art.extras().attrs != c.extras().attrs {
+            art = with_attributes(art, c);
+        }
+        if art.extras().wrap != c.extras().wrap {
+            art.take_text_wrap(c);
+        }
+        Some(Arc::new(art))
     };
     // Marks that a caller around asked for stay for it.
     let rows = !marks_strokes() && (has_item_geometry(n) || has_instance_row_raster(n));
