@@ -2136,6 +2136,171 @@ fn flattening_the_inner_clipping_layer_keeps_the_outer_clipping_layer() {
     }
 }
 
+/// The stroke of a clipping layer's clipping path shows under the copy of a selected Repeat source in
+/// a layer above after Flatten Transparency outlines the type, also when the type multiplies with the
+/// art under it. The source itself lies beside the clipping layer.
+#[test]
+fn flattening_keeps_the_stroke_of_a_clipping_path_under_a_repeat_copy() {
+    let _settings = settings_lock();
+    for (opacity, blend) in [(50, "Normal"), (100, "Multiply")] {
+        let (mut s, holder) = painted_clip_under_a_square("empty interior");
+        let above = s
+            .edit("Remove the square", |d, _| {
+                let square = d.layers[2].children().unwrap()[0].id;
+                d.remove(square)?;
+                Ok(d.layers[2].id)
+            })
+            .unwrap();
+        run(&mut s, "layer.setCurrent", json!({"id": above.0}));
+        let font = vectorcraft_text::FALLBACK_FAMILY;
+        let text = run(&mut s, "text.create", json!({"x": -60, "y": 110, "text": "H", "size": 100, "color": "#00ffff", "font": font}))["id"].clone();
+        run(&mut s, "transparency.set", json!({"ids": [text], "opacity": opacity, "blend": blend}));
+        // The copy is 145 pt to the right, with its crossbar over the right side of the stroke.
+        let source = node(&s, text.as_u64().unwrap()).geometric_bounds().unwrap();
+        assert!(source.x1 < 29.0, "{blend}: the source is beside the stroke: {source:?}");
+        run(&mut s, "object.repeat.grid", json!({"ids": [text], "rows": 1, "cols": 2, "hSpacing": 145.0 - source.width()}));
+
+        let before = picture(&s);
+        let stroke = pixel(&before, Point::new(120.5, 32.5));
+        let at = |x: i32, y: i32| pixel(&before, Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+        let even = |x: i32, y: i32| (-1..=1).all(|i| (-1..=1).all(|k| at(x + i, y + k) == at(x, y)));
+        let covered: Vec<(i32, i32)> =
+            (113..127).flat_map(|x| (38..108).map(move |y| (x, y))).filter(|&(x, y)| at(x, y) != stroke && even(x, y)).collect();
+        assert!(covered.len() > 20, "{blend}: the copy is over the stroke at {covered:?}");
+
+        let params = json!({"ids": [holder.0, text], "textToOutlines": true});
+        let mut preview = params.clone();
+        preview["highlight"] = json!("allAffected");
+        let affected = run(&mut s, "flattener.preview", preview)["regions"].clone();
+        let listed = affected.as_array().unwrap().iter().any(|r| r["id"] == holder.0);
+        assert!(listed, "{blend}: {affected}");
+
+        flatten(&mut s, params);
+        assert!(!node(&s, holder.0).clips(), "{blend}: the clipping path is with the art of the layer");
+        let after = picture(&s);
+        for (x, y) in covered {
+            let (was, is) = (at(x, y), pixel(&after, Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5)));
+            for (a, b) in was.into_iter().zip(is) {
+                assert!(a.abs_diff(b) <= 8, "{blend}, at {x}, {y}: {was:?} became {is:?}");
+            }
+        }
+    }
+}
+
+/// The art of [`painted_clip_under_a_square`] for `kind` with the green square at `square`, in the
+/// layer under the clipping layer when `low`, and a violet square at 50% that a clipping layer on top
+/// of all others clips to `clipped`. → the session and the clipping layer with the painted path.
+fn painted_clip_with_clipped_art_above(kind: &str, square: Rect, low: bool, clipped: Rect) -> (Session, NodeId) {
+    use craft_geom::shapes::rectangle;
+    use vectorcraft_doc::{Appearance, LayerColor};
+
+    let (mut s, holder) = painted_clip_under_a_square(kind);
+    s.edit("Clipped art above", |d, _| {
+        let id = d.layers[2].children().unwrap()[0].id;
+        let mut lower = d.node(id).unwrap().clone();
+        let NodeKind::Path { path, .. } = &mut lower.kind else { panic!("the square is a path") };
+        *path = rectangle(square);
+        d.remove(id)?;
+        let layer = if low { 0 } else { 2 };
+        Arc::make_mut(&mut d.layers[layer]).children_mut().unwrap().push(Arc::new(lower));
+
+        let mut clip = Node::path(d.alloc_id(), rectangle(clipped), Appearance::default());
+        clip.set_clipping_path(true);
+        let violet = Appearance::basic(Paint::solid(Color::from_hex("#8000ff").unwrap()), Paint::None, 0.0);
+        let mut art = Node::path(d.alloc_id(), rectangle(Rect::new(0.0, 0.0, 200.0, 200.0)), violet);
+        art.opacity = 0.5;
+        let mut top = Node::layer(d.alloc_id(), "Top", LayerColor::Preset(3));
+        top.set_clips(true);
+        *top.children_mut().unwrap() = vec![Arc::new(clip), Arc::new(art)];
+        d.layers.push(Arc::new(top));
+        Ok(())
+    })
+    .unwrap();
+    (s, holder)
+}
+
+/// When art above a clipping layer flattens below it, the layer keeps its clipping path if the
+/// stroke falls in the gap between two pieces of visible art. Either the art or its clip can
+/// define the gap.
+#[test]
+fn a_clipping_layer_keeps_its_clipping_path_between_pieces_of_art_above() {
+    use craft_geom::shapes::rectangle;
+
+    let _settings = settings_lock();
+    let square = Rect::new(100.0, 60.0, 160.0, 100.0);
+    for (case, child) in [("two pieces of art", 1), ("two pieces of the clipping path", 0)] {
+        let (mut s, holder) = painted_clip_with_clipped_art_above("empty interior", square, true, Rect::new(95.0, 60.0, 190.0, 100.0));
+        s.edit("Two pieces", |d, _| {
+            let id = d.layers[3].children().unwrap()[child].id;
+            let NodeKind::Path { path, .. } = &mut d.node_mut(id).unwrap().kind else { panic!("the child is a path") };
+            *path = rectangle(Rect::new(95.0, 60.0, 105.0, 100.0));
+            path.subpaths.extend(rectangle(Rect::new(140.0, 60.0, 180.0, 100.0)).subpaths);
+            Ok(())
+        })
+        .unwrap();
+        let layer = node(&s, holder.0);
+        let before = picture(&s);
+        run(&mut s, "select.all", json!({}));
+        let (_, vector, _) = flatten(&mut s, json!({}));
+        assert!(vector > 0, "{case}");
+        let after = node(&s, holder.0);
+        assert!(after.clips(), "{case}");
+        assert_eq!(after.children(), layer.children(), "{case}");
+        assert!(changed(&before, &picture(&s)) < 0.01, "{case}: the picture changed");
+    }
+}
+
+/// Flat art of clipped and unclipped objects goes in the place of the unclipped one. A clipping layer
+/// above that place keeps its clipping path while none of the art over it is over the paint of the path.
+/// It flattens when flat art goes above it, or when art from above goes under that paint. The art looks
+/// the same in each case, in files without transparency too.
+#[test]
+fn a_clipping_layer_flattens_by_the_place_of_the_flat_art() {
+    let _settings = settings_lock();
+    let (right, left) = (Rect::new(100.0, 60.0, 160.0, 100.0), Rect::new(20.0, 60.0, 60.0, 100.0));
+    let apart = Rect::new(150.0, 60.0, 190.0, 100.0);
+    for (case, kind, square, low, clipped, keeps) in [
+        ("flat art below", "empty interior", right, true, apart, true),
+        ("flat art above", "empty interior", right, false, apart, false),
+        ("art over the stroke", "empty interior", right, true, Rect::new(115.0, 60.0, 190.0, 100.0), false),
+        ("art over the fill", "fill", left, true, Rect::new(50.0, 60.0, 90.0, 100.0), false),
+    ] {
+        let (mut s, holder) = painted_clip_with_clipped_art_above(kind, square, low, clipped);
+        let layer = node(&s, holder.0);
+        let before = picture(&s);
+        let same = |after: &Rendered, what: &str| {
+            // At least 5 pt from every edge.
+            for (x, y) in [(10, 10), (35, 80), (45, 80), (55, 80), (75, 80), (80, 45), (105, 80), (125, 80), (140, 80), (155, 80), (175, 80)] {
+                let at = Point::new(f64::from(x), f64::from(y));
+                let (was, is) = (pixel(&before, at), pixel(after, at));
+                for (a, b) in was.into_iter().zip(is) {
+                    assert!(a.abs_diff(b) <= 8, "{case}, {what}, at {x}, {y}: {was:?} became {is:?}");
+                }
+            }
+        };
+        for (format, file) in files_without_transparency(&mut s) {
+            let after = Renderer::new().render_region(&file, Rect::new(0.0, 0.0, 200.0, 200.0), 1.0, true);
+            same(&after, format);
+        }
+
+        let layers: Vec<u64> = s.doc().unwrap().doc.layers.iter().map(|l| l.id.0).collect();
+        let affected = run(&mut s, "flattener.preview", json!({"ids": layers, "highlight": "allAffected"}))["regions"].clone();
+        let listed = affected.as_array().unwrap().iter().any(|r| r["id"] == holder.0);
+        assert_eq!(listed, !keeps, "{case}: {affected}");
+
+        let (_, vector, _) = flatten(&mut s, json!({"ids": layers}));
+        assert!(vector > 0, "{case}");
+        let after = node(&s, holder.0);
+        assert_eq!(after.clips(), keeps, "{case}");
+        if keeps {
+            assert_eq!(after.children(), layer.children(), "{case}");
+        }
+        let flat = picture(&s);
+        same(&flat, "flattened");
+        assert!(changed(&before, &flat) < 0.01, "{case}: the picture changed");
+    }
+}
+
 /// Without `ids`, a targeted layer adds no art that isn't selected: a template sublayer stays.
 #[test]
 fn a_targeted_layer_leaves_its_template_sublayer() {
