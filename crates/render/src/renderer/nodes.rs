@@ -704,12 +704,7 @@ impl Renderer {
     /// The kept region of a clipping path or of art that effects are drawn around. If `grid` is set,
     /// live type clips where a drawing with that view and edge smoothing puts its glyphs
     /// ([`Self::drawn_clip_of`]).
-    pub(crate) fn clip_on_grid(
-        &mut self,
-        doc: &Document,
-        a: &Arc<Node>,
-        grid: Option<(Affine, AntiAlias)>,
-    ) -> Option<Arc<(BezPath, FillRule)>> {
+    pub(crate) fn clip_on_grid(&mut self, doc: &Document, a: &Arc<Node>, grid: Option<(Affine, AntiAlias)>) -> Option<Arc<(BezPath, FillRule)>> {
         let key = Arc::as_ptr(a) as usize;
         if let Some((node, region, fallback, text, inlines)) = self.clips.get(&key, self.stamp)
             && Arc::ptr_eq(node, a)
