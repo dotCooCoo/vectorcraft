@@ -1715,7 +1715,8 @@ fn placed_paints(
             match out.get(&key) {
                 Some(first) => {
                     let same = match (first, item.paint()) {
-                        (Paint::Gradient(a), Paint::Gradient(b)) => same_place(a, b),
+                        // A file may define a name again: with other stops it is another gradient.
+                        (Paint::Gradient(a), Paint::Gradient(b)) => same_place(a, b) && a.gradient == b.gradient,
                         (first, paint) => first == paint,
                     };
                     if !same || moved.contains_key(&key) {
@@ -2397,30 +2398,39 @@ fn only_images(look: &Node, depth: usize) -> bool {
     }
 }
 
-/// Where `look`, the drawn look of an object with style `st`, has its gradients and patterns, and
-/// those it places in more than one way, as the topmost has each ([`placed_paints`]), and the names of
-/// those it draws, not only on copies, hidden objects and objects, fills and strokes that are hidden
-/// or at 0% opacity. A style's
+/// The gradients and patterns of a drawn look, by name ([`placed_paints`]).
+struct LookPlacements {
+    /// Where the look has each.
+    placed: HashMap<String, Paint>,
+    /// Those it places in more than one way, as the topmost has each.
+    moved: HashMap<String, Paint>,
+    /// Those it draws, not only on copies, hidden objects and objects, fills and strokes that are
+    /// hidden or at 0% opacity, each at the one place where it draws it (`None`: at more than one).
+    /// Empty when the style has no gradient on a stroke, which alone is placed by them.
+    drawn: HashMap<String, Option<Paint>>,
+}
+
+/// Where `look`, the drawn look of an object with style `st`, has its gradients and patterns. A style's
 /// gradients are written in a space of the object's bounds that isn't documented; its drawn look has
 /// each where the app placed it. `stacked` is for several fills and strokes, `as_look` for Zig Zag
 /// with a look that draws.
-fn look_placements(
-    look: &Node,
-    st: &crate::import::ai::style::ArtStyle,
-    paints: &StylePaints,
-    stacked: bool,
-    as_look: bool,
-) -> (HashMap<String, Paint>, HashMap<String, Paint>, HashSet<String>) {
+fn look_placements(look: &Node, st: &crate::import::ai::style::ArtStyle, paints: &StylePaints, stacked: bool, as_look: bool) -> LookPlacements {
     use crate::import::ai::style::StyleItem;
     let none = HashSet::new();
     let copies = paints.copies.unwrap_or(&none);
     let (mut placed, mut moved) = (HashMap::new(), HashMap::new());
     placed_paints(look, &mut placed, &mut moved, stacked, &|n: &Node| paints.drawn_in(look, n), &|_| true, 0);
     // Nothing at 0% opacity in the look draws. The look's own opacity is the object's.
-    let mut shown = HashMap::new();
+    let (mut shown, mut shown_moved) = (HashMap::new(), HashMap::new());
     let shows = |n: &Node| paints.drawn_in(look, n) && (n.id == look.id || n.opacity > 0.0);
-    placed_paints(look, &mut shown, &mut HashMap::new(), stacked, &shows, &item_shows, 0);
-    let drawn = shown.into_keys().collect();
+    if st.items.iter().any(|i| matches!(i, StyleItem::Stroke { paint: Paint::Gradient(_), .. })) {
+        placed_paints(look, &mut shown, &mut shown_moved, stacked, &shows, &item_shows, 0);
+    }
+    let one_place = |(key, paint)| {
+        let one = !shown_moved.contains_key(&key);
+        (key, one.then_some(paint))
+    };
+    let drawn = shown.into_iter().map(one_place).collect();
     // What the look only has on copies and hidden objects is placed as they have it, except under
     // Zig Zag and for a stack when the look draws something: only a fill the style turns off, which
     // a look doesn't draw, is then placed so. Where the look draws one of the others, its copies and
@@ -2450,7 +2460,7 @@ fn look_placements(
             placed.entry(key).or_insert(paint);
         }
     }
-    (placed, moved, drawn)
+    LookPlacements { placed, moved, drawn }
 }
 
 /// Gradient `name`, which the drawn look doesn't have (hidden, say): fitted to the object's bounds at
@@ -2489,12 +2499,16 @@ fn stroke_gradient(
     g: &vectorcraft_color::gradient::GradientPaint,
     shows: bool,
     look: &Node,
-    (placed, moved, drawn): &(HashMap<String, Paint>, HashMap<String, Paint>, HashSet<String>),
+    LookPlacements { placed, moved, drawn }: &LookPlacements,
     paints: &StylePaints,
 ) -> Option<Paint> {
     let name = g.swatch.as_deref()?;
     let shown = paints.names.get(Global::Gradient, name);
-    // At more than one place in the look, which one is the stroke's isn't known.
+    // At more than one place in the look, which one is the stroke's isn't known. A stroke that shows is
+    // among what the look draws: what the look has elsewhere at 0% opacity isn't the stroke's.
+    if shows && let Some(place) = drawn.get(shown) {
+        return place.clone();
+    }
     if moved.contains_key(shown) {
         return None;
     }
@@ -2502,7 +2516,7 @@ fn stroke_gradient(
     let copies = paints.copies.unwrap_or(&none);
     match placed.get(shown) {
         // A copy or a hidden object says nothing of a stroke that shows beside what the look draws.
-        Some(p) if !shows || drawn.contains(shown) || !draws_opaque(look, copies, !look.visible) => Some(p.clone()),
+        Some(p) if !shows || !draws_opaque(look, copies, !look.visible) => Some(p.clone()),
         // A stroke that shows has its gradient in the look, unless the look draws it another way (along
         // the stroke, say) or draws nothing (type of spaces).
         _ if shows && look.visual_bounds().is_some() => None,
@@ -2554,7 +2568,7 @@ fn styled(object: &Node, look: &Node, st: &crate::import::ai::style::ArtStyle, p
         _ => None,
     };
     let placements = look_placements(look, st, paints, stacked, as_look);
-    let (placed, moved, _) = &placements;
+    let LookPlacements { placed, moved, .. } = &placements;
     // A stack's gradients are each its own swatch, placed where the drawn look has it: one fitted
     // to the object's bounds instead could lie elsewhere, so such a stack keeps its drawn look. So
     // are its patterns, each once, and each placed one way in the look: `placed_paints` keeps the
@@ -3467,6 +3481,24 @@ mod tests {
             (placed(GradientKind::Linear, 0.004, 0.0, 1.0), placed(GradientKind::Linear, 0.0075, 0.0, 1.0), true, "a short line rounded"),
         ] {
             assert_eq!((same_place(&a, &b), same_place(&b, &a)), (same, same), "{what}: {a:?} {b:?}");
+        }
+    }
+
+    /// A gradient whose name the file defines again with other stops isn't at one place in the look.
+    #[test]
+    fn gradients_of_one_name_and_other_stops_are_not_one_placement() {
+        use vectorcraft_color::gradient::{GradientGeom, GradientPaint};
+        let geom = GradientGeom { start: (0.0, 0.0).into(), end: (10.0, 0.0).into(), aspect: 1.0, focal: None };
+        let sky = |midpoint: f32| {
+            let mut gradient = Gradient::default();
+            gradient.stops[0].midpoint = midpoint;
+            Paint::Gradient(Box::new(GradientPaint { geom: Some(geom), swatch: Some("Sky".into()), ..GradientPaint::new(gradient) }))
+        };
+        for (other, conflicts) in [(0.5, 0), (0.25, 1)] {
+            let look = Node::group(NodeId(1), vec![square(2, sky(0.5)), square(3, sky(other))]);
+            let (mut placed, mut moved) = (HashMap::new(), HashMap::new());
+            placed_paints(&look, &mut placed, &mut moved, false, &|_| true, &|_| true, 0);
+            assert_eq!((placed.len(), moved.len()), (1, conflicts), "{other}");
         }
     }
 
