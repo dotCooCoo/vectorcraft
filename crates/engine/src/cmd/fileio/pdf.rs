@@ -894,9 +894,9 @@ fn write_pages(
     let (flat, flattened, flat_notes) = flat?;
     vectorcraft_doc::cancel::check()?;
     let artwork = super::export::trim_raster_export_source(flat.as_ref().unwrap_or(doc), regions);
-    // Flattened art takes the place of linked objects: the links cover the objects `doc` holds.
+    // PDF 1.3 links use unflattened artwork cropped to the page regions.
     if flat.is_some() {
-        opts.links_from = Some(doc.clone());
+        opts.links_from = Some(super::export::trim_raster_export_source(doc, regions).into_owned());
     }
     let r = super::super::rasterfx::export_pdf_with_report(&artwork, &opts).map_err(|e| pdf_error(cmd, e))?;
     Ok((r, flattened, flat_notes, fallback))
