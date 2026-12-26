@@ -24,7 +24,7 @@ use vectorcraft_doc::{
 };
 
 use super::copies::{MAX_TRIES, long_text};
-use super::paints::{DefinitionsMark, StylePatterns, keeps_its_place};
+use super::paints::{DefinitionsMark, GradientDefs, StylePatterns, keeps_its_place};
 use super::{ImageEffects, Writer, Xy, blend_code, compound_path, hide, texts};
 use crate::ai_ops;
 use crate::ps;
@@ -1319,7 +1319,7 @@ impl Writer<'_> {
         if patterned && !self.style_patterns_fit(&orig.appearance) {
             return None;
         }
-        let (appearance, path) = placed_appearance(n, orig)?;
+        let (appearance, path) = placed_appearance(n, orig, &self.gradients)?;
         let mark = self.definitions_mark();
         let rule = object_rule(orig);
         let parts = path.as_ref().map_or(0, |p| subpaths(p).len());
@@ -2267,13 +2267,14 @@ fn type_of(n: &Node) -> Option<&TextObject> {
 /// anywhere else: moved by an effect, or painting a fill and a stroke, whose boxes differ. A placed
 /// gradient that the look doesn't have (hidden, say) gives `None` too: the reader fits it to the
 /// type. So does a gradient that repeats or reflects, whose stops the look repeats over each piece's
-/// own box, and one too small for the written decimals ([`keeps_its_place`]).
+/// own box, and one too small for the written decimals ([`keeps_its_place`]). `defs`: the
+/// definitions, which name the gradients.
 ///
 /// The reader takes a pattern's place from the look by the pattern's name too, whether a fill or a
 /// stroke, the type's own or its characters', has it there: `None` when the look has a pattern of the
 /// type's own fills and strokes at another place. A pattern that the look doesn't have (hidden, say)
 /// is placed by the style.
-fn type_paints(n: &Node, orig: &Node, t: &TextObject) -> Option<(Appearance, BezPath)> {
+fn type_paints(n: &Node, orig: &Node, t: &TextObject, defs: &GradientDefs) -> Option<(Appearance, BezPath)> {
     let bounds = t.xf.transform_rect_bbox(vectorcraft_text::layout(vectorcraft_text::FontDb::global(), t).bounds);
     let mut placed = (*orig.appearance).clone();
     placed.pin_gradients(bounds);
@@ -2303,9 +2304,8 @@ fn type_paints(n: &Node, orig: &Node, t: &TextObject) -> Option<(Appearance, Bez
             return None;
         }
         let place = placed.geom?;
-        // Gradients written with the same stops share a name in the file.
-        let written = super::paints::curve_as_stops(&placed.gradient);
-        let mut same = drawn.gradients.iter().filter(|g| super::paints::curve_as_stops(&g.gradient) == written).peekable();
+        // Gradients written with the same stops share a name in the file, unless they are of two swatches.
+        let mut same = drawn.gradients.iter().filter(|g| defs.one_definition(g, placed)).peekable();
         let fitted = same.peek().is_none();
         if (fitted && (own.geom.is_some() || shows())) || !same.all(|g| g.geom.is_some_and(|g| same_place(&g, &place))) {
             return None;
@@ -2329,14 +2329,14 @@ struct LookPaints<'n> {
 /// stroke, several gradients outside a stack ([`paint_stack`]), or one in a stack on an outline that
 /// the object's effects leave empty, or too small there for the written decimals
 /// ([`keeps_its_place`]), which has no place in the drawn look for the reader to take.
-fn placed_appearance<'n>(n: &Node, orig: &'n Node) -> Option<(Cow<'n, Appearance>, Option<BezPath>)> {
+fn placed_appearance<'n>(n: &Node, orig: &'n Node, defs: &GradientDefs) -> Option<(Cow<'n, Appearance>, Option<BezPath>)> {
     let gradients = || orig.appearance.items.iter().filter(|i| matches!(i.paint(), Paint::Gradient(_)));
     let graded = gradients().next().is_some();
     let patterned = orig.appearance.items.iter().any(|i| matches!(i.paint(), Paint::Pattern { .. }));
     if (graded || patterned)
         && let NodeKind::Text(t) = &orig.kind
     {
-        let (placed, bounds) = type_paints(n, orig, t)?;
+        let (placed, bounds) = type_paints(n, orig, t, defs)?;
         return Some((Cow::Owned(placed), Some(bounds)));
     }
     let stack = paint_stack(orig);

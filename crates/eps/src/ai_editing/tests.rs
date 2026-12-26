@@ -13937,6 +13937,35 @@ fn types_own_gradients_keep_their_swatches() {
     assert_eq!(links, [Some("Dusk".to_owned()), Some("Dawn".to_owned()), Some("Glow".to_owned())], "the hidden fill's too");
 }
 
+/// Two gradient swatches with the same stops are two gradients in the file: type that paints a fill
+/// with one and a stroke, or a fill placed elsewhere, with the other stays type, each linked to its
+/// swatch and where the type draws it.
+#[test]
+fn type_with_two_swatches_of_the_same_stops_stays_type() {
+    use vectorcraft_color::gradient::GradientGeom;
+    let by_hand = GradientGeom { start: (30.0, 60.0).into(), end: (60.0, 50.0).into(), aspect: 1.0, focal: None };
+    let dusk = |geom| gradient_paint(sunset(), geom, Some("Dusk"));
+    let others = [AppearanceItem::Stroke(StrokeLayer::new(dusk(None), 2.0)), AppearanceItem::Fill(FillLayer::new(dusk(Some(by_hand))))];
+    for other in others {
+        let mut want = None;
+        let (got, warnings, _) = read_one(|doc| {
+            let swatch = |name: &str| Swatch { name: name.into(), paint: gradient_paint(sunset(), None, None), global: false, spot: false };
+            doc.swatches = vec![swatch("Dawn"), swatch("Dusk")].into();
+            doc.swatch_groups = vec![].into();
+            let mut n = label(doc, 20.0, 60.0, "Two");
+            let dawn = AppearanceItem::Fill(FillLayer::new(gradient_paint(sunset(), None, Some("Dawn"))));
+            n.appearance = Appearance { items: vec![dawn, other], ..Appearance::default() }.into();
+            want = Some(n.clone());
+            n
+        });
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(matches!(got.kind, NodeKind::Text(_)), "{got:?}");
+        let links: Vec<_> = got.appearance.items.iter().map(|i| if let Paint::Gradient(g) = i.paint() { g.swatch.clone() } else { None }).collect();
+        assert_eq!(links, [Some("Dawn".to_owned()), Some("Dusk".to_owned())]);
+        assert_type_appearance(&got, &want.unwrap(), "two swatches");
+    }
+}
+
 /// The frames of a thread keep gradients of their own: a fill on the first, a fill and a stroke on
 /// the second and none on the third.
 #[test]
