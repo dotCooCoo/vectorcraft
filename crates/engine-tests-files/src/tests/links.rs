@@ -3439,11 +3439,9 @@ fn a_psd_notes_a_missing_image_at_no_opacity_in_a_layer_of_its_own() {
     std::fs::remove_file(&photo).unwrap();
     open(&mut s, &saved);
     assert_eq!(s.doc().unwrap().doc.node(id).unwrap().opacity, 0.0);
-    for (p, noted) in [
-        (json!({"format": "psd", "maxEditability": true}), 1),
-        (json!({"format": "psd"}), 0),
-        (json!({"format": "psd", "layers": false}), 0),
-    ] {
+    for (p, noted) in
+        [(json!({"format": "psd", "maxEditability": true}), 1), (json!({"format": "psd"}), 0), (json!({"format": "psd", "layers": false}), 0)]
+    {
         assert_eq!(preview_notes(&mut s, &p), noted, "{p}");
     }
 }
