@@ -2994,6 +2994,51 @@ mod tests {
         assert_eq!(masks(&group), Err(KNOCKOUT_BRUSHES), "an otherwise identical unsampled copy still draws the brushed paint");
     }
 
+    /// A PDF page outside the frame still draws and reports baked artwork that reaches it.
+    #[test]
+    fn a_page_past_the_placed_frame_keeps_the_baked_art() {
+        use vectorcraft_doc::{ImageBlob, LinkInfo, PlacedDocument, placed_document::SourceArt};
+
+        let (source, _, frame) = brushed_art();
+        let p = PlacedDocument {
+            link: LinkInfo::new("square.vectorcraft"),
+            key: "pdf-baked-past-frame".into(),
+            bounding: true,
+            page_box: Default::default(),
+            width: frame.width(),
+            height: frame.height(),
+            xf: Affine::translate((-60.0, 0.0)),
+            placement: Default::default(),
+        };
+        let look = Appearance::basic(Paint::solid(vectorcraft_color::Color::BLACK), Paint::None, 0.0);
+        let art = Node::path(NodeId(0), shapes::rectangle(Rect::new(2.0, 2.0, 18.0, 18.0)), look);
+        let blob = ImageBlob::new("application/json", vec![48]);
+        vectorcraft_doc::placed_document::prime(&p, blob.bytes.clone(), (source, art.clone(), frame));
+        let mut d = Document::new(20.0, 20.0);
+        d.images.insert(p.key.clone(), blob);
+        let id = d.alloc_id();
+        d.insert(d.default_layer(), 0, Node::new(id, NodeKind::PlacedDocument(Box::new(p.clone())))).unwrap();
+        d.mount_placed_resources([p.clone()]);
+        let mut moved = art;
+        moved.transform(Affine::translate((60.0, 0.0)), false);
+        d.bake_placed_art(&p.key, moved);
+        let page = d.artboards[0].rect;
+
+        let settings = crate::PdfSettings::default();
+        let mut exporter = Exporter::new(&d, &settings);
+        let mut pdf = krilla::Document::new();
+        let mut written = pdf.start_page_with(krilla::page::PageSettings::from_wh(20.0, 20.0).unwrap());
+        let mut surface = Surface::page(written.surface(), 20.0);
+        exporter.node(&mut surface, &d.layers[0], page, false);
+        surface.finish();
+        written.finish();
+        assert!(crate::import(&pdf.finish().unwrap()).unwrap().art_bounds().is_some());
+
+        assert!(crate::print::prints_art_in(&d, page));
+        let _source = SourceArt::show();
+        assert!(!crate::print::prints_art_in(&d, page));
+    }
+
     /// A placed file read as one square with a 3 pt brushed stroke.
     fn brushed_art() -> (Document, Node, Rect) {
         let mut d = Document::new(40.0, 20.0);

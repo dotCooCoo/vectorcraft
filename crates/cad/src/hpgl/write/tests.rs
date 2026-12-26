@@ -423,6 +423,20 @@ fn a_placed_file_whose_baked_art_does_not_fit_is_drawn_as_the_file_has_it() {
     }
 }
 
+/// A plot region outside the frame still draws baked lines that reach it.
+#[test]
+fn a_region_past_the_placed_frame_plots_the_baked_lines() {
+    let (d, region) = crate::tests::with_moved_placed_file("hpgl-baked-past-frame");
+    let draw = || {
+        let mut walk = Walk::new(&d, region, 0.1);
+        walk.node(&d.layers[0], false);
+        walk.runs.len()
+    };
+    assert!(draw() > 0);
+    let _source = vectorcraft_doc::placed_document::SourceArt::show();
+    assert_eq!(draw(), 0);
+}
+
 /// A line shorter than a plotter unit draws nothing and takes no pen.
 #[test]
 fn a_line_that_draws_nothing_takes_no_pen() {

@@ -121,6 +121,8 @@ pub(crate) struct ArtBox {
     /// direction ([`crate::live::max_char_reach`]). They stretch with the transform that places the
     /// art, where the other paint keeps its reach.
     pub(crate) char_reach: f64,
+    /// How far baked placed artwork can paint past its frames.
+    baked_outset: f64,
     /// How far the letters of the area type and type on a path in the art can stand from the frames
     /// and paths that `geometric` measures them by ([`Node::letters_past_bounds`]).
     pub(crate) letters_past: f64,
@@ -288,6 +290,8 @@ pub struct SymbolBoxes<'a> {
     /// The art boxes measured so far, by symbol name (`None` for a symbol whose instances are
     /// measured by [`SYMBOL_SQUARE`]).
     measured: RefCell<HashMap<String, Option<ArtBox>>>,
+    /// File-space bounds, stroke outset and brush padding by placement key and baked art limit.
+    baked_files: RefCell<HashMap<(String, usize), Option<(Rect, f64, f64)>>>,
     /// How deep symbols nest in the art of each symbol checked so far, by symbol name
     /// ([`Self::depth`]).
     depths: RefCell<HashMap<String, Option<usize>>>,
@@ -595,6 +599,7 @@ impl Document {
             doc: self,
             names: OnceCell::new(),
             measured: RefCell::default(),
+            baked_files: RefCell::default(),
             depths: RefCell::default(),
             depth_objects: Cell::new(0),
             outlined_layers: RefCell::default(),
@@ -668,6 +673,9 @@ impl Document {
     /// [`Self::kept_symbol_boxes`], taking the kept measurements, or with `copy` copying them.
     fn kept_boxes(&self, copy: bool) -> KeptBoxes<'_> {
         let mut boxes = self.symbol_boxes();
+        if self.has_baked_placed_art() {
+            return KeptBoxes { boxes, key: None, also: None };
+        }
         let inputs = crate::hit::clip_region_inputs();
         let found = KEPT
             .try_with(|k| {
@@ -752,6 +760,91 @@ impl<'a> SymbolBoxes<'a> {
     pub fn document(&self) -> &'a Document {
         self.note(Reads::Symbols);
         self.doc
+    }
+
+    /// The reach of baked artwork in the placement's coordinates.
+    pub(crate) fn baked_file_reach(&self, p: &crate::PlacedDocument) -> Option<Rect> {
+        let limit = self.doc.baked_placed_limit()?;
+        let baked = self.doc.baked_placed_art(&p.key);
+        let xf = p.art_xf(self.doc.mounted_placement(p)?.frame)?;
+        let key = (p.key.clone(), limit);
+        let cached = self.baked_files.borrow().get(&key).copied();
+        let (bounds, outset, brush) = match cached {
+            Some(bounds) => bounds?,
+            None => {
+                // Break cycles while measuring nested placements.
+                self.baked_files.borrow_mut().insert(key.clone(), None);
+                let source = (baked.is_none() && self.doc.has_baked_placed_descendant(&p.key))
+                    .then(|| self.doc.placed_source_art(&p.key).map(Arc::new))
+                    .flatten();
+                let art = baked.or(source.as_ref());
+                let measured = art.and_then(|art| {
+                    let bounds = art.reach_bounds_with(self)?;
+                    let outset = crate::live::max_outset_turned(std::slice::from_ref(art), Some(self), true);
+                    let brush = widest_brush(art, self).map_or(0.0, brush_pad);
+                    Some((bounds, outset, brush))
+                });
+                self.baked_files.borrow_mut().insert(key, measured);
+                measured?
+            }
+        };
+        // Some writers scale stroke weights uniformly even when the art is stretched.
+        let stretch = crate::image_quad::max_stretch(xf);
+        let pad = if stretch > 0.0 { outset * (stretch - xf.determinant().abs() / stretch).max(0.0) } else { 0.0 };
+        let pad = pad + brush * stretch.max(1.0);
+        let bounds = xf.transform_rect_bbox(bounds).inflate(pad, pad);
+        bounds.is_finite().then_some(bounds)
+    }
+
+    /// The extra reach of baked placements in this artwork, including nested symbols and copies.
+    pub(crate) fn baked_outset(&self, n: &Node) -> f64 {
+        if !self.doc.has_baked_placed_art() {
+            return 0.0;
+        }
+        match &n.kind {
+            NodeKind::PlacedDocument(p) => self.baked_file_reach(p).map_or(0.0, |b| outset_past(p.bounds(), b)),
+            NodeKind::SymbolInstance { symbol, xf } => self.art(symbol).map_or(0.0, |art| {
+                let shown = self.shown_art(n, symbol).map_or(0.0, |shown| shown.baked_outset);
+                let stretch = self.placed_stretch(symbol, *xf).max(1.0);
+                art.baked_outset.max(shown) * stretch * n.art_stroke_scale().max(1.0) * std::f64::consts::SQRT_2
+            }),
+            NodeKind::Repeat(r) => self.baked_copy_outset(r),
+            NodeKind::Blend { children, spec } => {
+                let outset = children.iter().map(|c| self.baked_outset(c)).fold(0.0, f64::max);
+                if outset == 0.0 {
+                    return 0.0;
+                }
+                n.geometric(Some(self))
+                    .zip(crate::blend::rail_reach(children, spec, Some(self)))
+                    .map_or(outset, |(frame, reach)| outset.max(outset_past(frame, reach)))
+            }
+            _ => n.editing_children().iter().map(|c| self.baked_outset(c)).fold(0.0, f64::max),
+        }
+    }
+
+    /// Extra room for baked artwork after an unclipped Repeat places its copies.
+    pub(crate) fn baked_copy_outset(&self, r: &crate::RepeatSpec) -> f64 {
+        if !self.doc.has_baked_placed_art() || r.clips_copies() {
+            return 0.0;
+        }
+        let reach: Vec<_> = r.repeated().iter().map(|c| self.baked_outset(c)).collect();
+        r.reach_of_copies(self, &reach) * std::f64::consts::SQRT_2
+    }
+
+    /// A conservative box for the baked artwork an instance places through its transform or cells.
+    pub(crate) fn placed_baked_box(&self, inst: &Node, name: &str, xf: Affine, frame: Affine) -> Option<Rect> {
+        if !self.art_strokes() {
+            return None;
+        }
+        let outset = self.baked_outset(inst);
+        if outset == 0.0 {
+            return None;
+        }
+        let art = self.art(name)?;
+        let map = self.slice_map(name, xf);
+        let bounds = map.map_or_else(|| xf.transform_rect_bbox(art.frame), |map| map.placement_bounds(art.frame));
+        let pad = outset * max_stretch(frame).max(1.0);
+        Some(frame.transform_rect_bbox(bounds).inflate(pad, pad))
     }
 
     /// A copy of the document with the symbols, patterns, images and swatches of its placed files
@@ -1021,14 +1114,25 @@ impl<'a> SymbolBoxes<'a> {
         if let Some(known) = self.inline_drawn.borrow().get(&key) {
             return *known;
         }
+        // Baked files can lead back to this inline symbol through another symbol.
+        if self.doc.has_baked_placed_art() {
+            self.inline_drawn.borrow_mut().insert(key.clone(), None);
+        }
         let drawn = self.depth(name).and(self.symbol_art(name)).and_then(|art| {
             let [a, b, c, d] = linear;
             let mut placed = Node::clone(&self.drawn_art(name, art));
-            self.doc.inline_placement(name, Affine::new([a, b, c, d, 0.0, 0.0])).place(&mut placed);
+            let placement = self.doc.inline_placement(name, Affine::new([a, b, c, d, 0.0, 0.0]));
+            let outset = self.baked_outset(&placed) * max_stretch(placement.xf).max(1.0) * std::f64::consts::SQRT_2;
+            let baked =
+                (outset > 0.0).then(|| placed.geometric(Some(self)).map(|b| placement.xf.transform_rect_bbox(b).inflate(outset, outset))).flatten();
+            placement.place(&mut placed);
             let mut work = MAX_INLINE_ART_WORK;
             self.expand_instances(&mut placed, &mut work);
-            placed.visual(None)
+            craft_geom::union_opt(placed.visual(None), baked)
         });
+        if self.doc.has_baked_placed_art() {
+            self.inline_drawn.borrow_mut().remove(&key);
+        }
         if self.inline_drawn.borrow().len() < MAX_MEASURED_PLACEMENTS {
             self.inline_drawn.borrow_mut().insert(key, drawn);
         }
@@ -1409,6 +1513,7 @@ impl<'a> SymbolBoxes<'a> {
             letters_leave: all.letters_leave,
             brush: all.brush,
             estimated: true,
+            baked_outset: self.baked_outset(art),
             ..whole
         }
     }
@@ -2071,7 +2176,7 @@ impl<'a> SymbolBoxes<'a> {
         if !self.brush_art.get() {
             return 0.0;
         }
-        self.instance_brush_width(inst, name).map_or(0.0, |w| 16.0 * w.max(1.0) + 8.0)
+        self.instance_brush_width(inst, name).map_or(0.0, brush_pad)
     }
 
     /// Can the art of the symbol named `name` be placed and walked ([`Self::depth`])? It may still
@@ -2964,6 +3069,16 @@ fn without_undrawn_members<const N: usize>(copies: [&Node; N], painted: bool) ->
     Some(out)
 }
 
+/// The uniform padding that grows `frame` to contain `art`.
+fn outset_past(frame: Rect, art: Rect) -> f64 {
+    (frame.x0 - art.x0).max(frame.y0 - art.y0).max(art.x1 - frame.x1).max(art.y1 - frame.y1).max(0.0)
+}
+
+/// How far brush artwork can paint past a stroke of width `w`.
+fn brush_pad(w: f64) -> f64 {
+    16.0 * w.max(1.0) + 8.0
+}
+
 /// [`ArtBox::brush`] of `art`: the widest stroke ([`crate::StrokeLayer::brush_weight`]) of the
 /// objects in it with a visible brushed stroke, their type paths' included, and of the brushed
 /// strokes its instances draw
@@ -3096,6 +3211,7 @@ fn art_box(art: &Arc<Node>, shown: &Arc<Node>, symbols: &SymbolBoxes) -> Option<
         visual,
         reach,
         char_reach,
+        baked_outset: symbols.baked_outset(shown),
         letters_past: letters_past(shown, symbols),
         letters_leave: leaves_frame(shown, symbols),
         scales_art_strokes,
@@ -4437,6 +4553,87 @@ mod tests {
         scaled.scale_art_strokes(2.0);
         let b = scaled.visual_bounds_with(&plain).unwrap();
         assert_eq!(scaled.visual_bounds_with(&brushed), Some(b.inflate(40.0, 40.0)));
+    }
+
+    /// Mount a square file with its frame at the origin and substitute the given artwork.
+    fn bake_square(d: &mut Document, key: &str, art: Node, xf: Affine) -> crate::PlacedDocument {
+        let frame = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let p = crate::PlacedDocument {
+            link: crate::LinkInfo::new("square.vectorcraft"),
+            key: key.into(),
+            bounding: true,
+            page_box: Default::default(),
+            width: frame.width(),
+            height: frame.height(),
+            xf,
+            placement: Default::default(),
+        };
+        let mut source = Document::new(20.0, 20.0);
+        let square = rect(&mut source, frame, 0.0);
+        let blob = crate::ImageBlob::new("application/json", vec![48]);
+        crate::placed_document::prime(&p, blob.bytes.clone(), (source, square, frame));
+        d.images.insert(p.key.clone(), blob);
+        d.mount_placed_resources([p.clone()]);
+        d.bake_placed_art(key, art);
+        p
+    }
+
+    /// Quick paint bounds hold baked artwork through nested, turned and sliced instances.
+    #[test]
+    fn quick_boxes_hold_baked_art_in_rotated_and_scaled_instances() {
+        let mut d = Document::new(200.0, 200.0);
+        let beyond = Rect::new(75.0, 8.0, 85.0, 12.0);
+        let art = rect(&mut d, beyond, 0.0);
+        let p = bake_square(&mut d, "symbol-baked", art, Affine::IDENTITY);
+        let placed = Node::new(d.alloc_id(), NodeKind::PlacedDocument(Box::new(p)));
+        symbol(&mut d, "File", vec![placed]);
+        let inner = instance(&mut d, "File", Affine::scale(1.5));
+        symbol(&mut d, "Holder", vec![inner]);
+        let xf = Affine::rotate(0.6) * Affine::scale_non_uniform(3.0, 2.0);
+        let outer = instance(&mut d, "Holder", xf);
+        let check = |d: &Document, drawn: Rect| {
+            let boxes = d.symbol_boxes().quick();
+            let geometric = outer.geometric_bounds_with(&boxes).unwrap();
+            assert!(!geometric.overlaps(drawn));
+            for b in [outer.visual_bounds_with(&boxes), outer.reach_bounds_with(&boxes)] {
+                let b = b.unwrap().inflate(1e-9, 1e-9);
+                assert_eq!(b.union(drawn), b);
+            }
+            let _source = crate::placed_document::SourceArt::show();
+            let source = d.symbol_boxes().quick();
+            assert_eq!(outer.geometric_bounds_with(&source), Some(geometric));
+            assert!(!outer.visual_bounds_with(&source).unwrap().overlaps(drawn));
+        };
+        check(&d, (xf * Affine::scale(1.5)).transform_rect_bbox(beyond));
+
+        d.set_symbol_nine_slice("Holder", Some(crate::SymbolNineSlice::default()));
+        let placed = d.place_symbol_art("Holder", &d.symbols[1].art, xf).unwrap();
+        let mut drawn = None;
+        placed.walk(&mut |n| {
+            if let NodeKind::SymbolInstance { xf, .. } = &n.kind {
+                drawn = Some(xf.transform_rect_bbox(beyond));
+            }
+        });
+        let boxes = d.symbol_boxes().quick();
+        for b in [outer.visual_bounds_with(&boxes), outer.reach_bounds_with(&boxes)] {
+            let b = b.unwrap().inflate(1e-9, 1e-9);
+            assert_eq!(b.union(drawn.unwrap()), b);
+        }
+    }
+
+    /// The brush on a baked path reaches past its placement frame at the placement's scale.
+    #[test]
+    fn quick_boxes_hold_brushed_baked_art_past_the_frame() {
+        let mut d = Document::new(200.0, 200.0);
+        let mut art = rect(&mut d, Rect::new(16.0, 8.0, 18.0, 12.0), 2.0);
+        art.appearance.stroke_mut().unwrap().brush = Some("Brush".into());
+        let p = bake_square(&mut d, "brush-baked", art, Affine::scale(3.0));
+        let placed = Node::new(d.alloc_id(), NodeKind::PlacedDocument(Box::new(p)));
+        let boxes = d.symbol_boxes().quick().with_brush_art();
+        let visual = placed.visual_bounds_with(&boxes).unwrap();
+        let reach = placed.reach_bounds_with(&boxes).unwrap();
+        assert!(visual.x1 > 120.0 && reach.x1 > 120.0);
+        assert!(placed.geometric_bounds_with(&boxes).unwrap().x1 < 120.0);
     }
 
     #[test]

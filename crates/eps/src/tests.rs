@@ -411,6 +411,39 @@ fn the_bounding_box_is_y_up_from_the_origin() {
     assert!(off.contains("[1 0 0 -1 -300 50] cm") && !off.contains(" rg\n"), "nothing drawn: {off}");
 }
 
+/// An EPS region outside the frame still draws baked artwork that reaches it.
+#[test]
+fn an_eps_region_keeps_baked_placed_art_past_the_frame() {
+    use vectorcraft_doc::{LinkInfo, PlacedDocument, placed_document::SourceArt};
+
+    let frame = Rect::new(0.0, 0.0, 200.0, 200.0);
+    let p = PlacedDocument {
+        link: LinkInfo::new("red.vectorcraft"),
+        key: "eps-baked-past-frame".into(),
+        bounding: true,
+        page_box: Default::default(),
+        width: frame.width(),
+        height: frame.height(),
+        xf: Affine::IDENTITY,
+        placement: Default::default(),
+    };
+    let mut source = Document::new(frame.width(), frame.height());
+    let art = red_rect(&mut source);
+    let blob = ImageBlob::new("application/json", vec![48]);
+    vectorcraft_doc::placed_document::prime(&p, blob.bytes.clone(), (source, art, frame));
+    let mut d = doc_with(|d| vec![Node::new(d.alloc_id(), NodeKind::PlacedDocument(Box::new(p.clone())))]);
+    d.images.insert(p.key.clone(), blob);
+    d.mount_placed_resources([p.clone()]);
+    let mut art = d.placed_file_art(&p.key).unwrap();
+    art.transform(Affine::translate((200.0, 0.0)), false);
+    d.bake_placed_art(&p.key, art);
+    let o = EpsOptions { region: Rect::new(240.0, 50.0, 360.0, 110.0), ..opts(&d) };
+    let draws = || crate::scene::Scene::new(&d, &o).run().body.contains("1 0 0 rg");
+    assert!(draws());
+    let _source = SourceArt::show();
+    assert!(!draws());
+}
+
 fn gradient_doc(kind: GradientKind) -> Document {
     let stops = vec![
         GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)),

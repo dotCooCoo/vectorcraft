@@ -927,7 +927,12 @@ impl Node {
                     }
                     _ => acc,
                 });
-                craft_geom::union_opt(b, spec.spine.as_ref().and_then(|s| s.bounds()).map(|r| r.inflate(o, o)))
+                let b = craft_geom::union_opt(b, spec.spine.as_ref().and_then(|s| s.bounds()).map(|r| r.inflate(o, o)));
+                if symbols.is_some_and(|s| children.iter().any(|key| s.baked_outset(key) > 0.0)) {
+                    craft_geom::union_opt(b, crate::blend::rail_reach(children, spec, symbols))
+                } else {
+                    b
+                }
             }
             NodeKind::Envelope { content, kind, frame, options, .. } => {
                 let o = crate::live::max_outset_enveloped(content, symbols);
@@ -971,7 +976,9 @@ impl Node {
                 });
                 let o = self.appearance.outset() + symbols.map_or(0.0, |s| s.scaled_brush_pad(self, symbol));
                 let shown = symbols.and_then(|s| s.shown_by_paint(self, symbol, *xf, Affine::IDENTITY, true));
-                self.projected(craft_geom::union_opt(Some(b), shown)).map(|b| b.inflate(o, o))
+                let baked = symbols.and_then(|s| s.placed_baked_box(self, symbol, *xf, Affine::IDENTITY));
+                let drawn = craft_geom::union_opt(craft_geom::union_opt(Some(b), shown), baked);
+                self.projected(drawn).map(|b| b.inflate(o, o))
             }
             NodeKind::Text(t) => {
                 // Character paint can extend past the glyphs. The type path has its own paint.
@@ -983,6 +990,11 @@ impl Node {
                 let object_outset = self.appearance.outset().max(path_outset).max(char_outset).max(inline_outset);
                 let chars = self.char_stroke_outsets();
                 self.geometric(symbols).map(|b| b.inflate(object_outset.max(chars.x), object_outset.max(chars.y)))
+            }
+            NodeKind::PlacedDocument(p) => {
+                let o = self.appearance.outset();
+                let frame = p.bounds().inflate(o, o);
+                Some(symbols.and_then(|s| s.baked_file_reach(p)).map_or(frame, |b| frame.union(b.inflate(o, o))))
             }
             // An image is measured by its frame, without its own fills and strokes.
             NodeKind::Image(_) => self.geometric(symbols),

@@ -98,7 +98,7 @@ pub(crate) fn with_placed_file(key: &str, baked: Option<usize>) -> Document {
     let p = vectorcraft_doc::PlacedDocument {
         link: vectorcraft_doc::LinkInfo::new("lines.vectorcraft"),
         key: key.into(),
-        bounding: false,
+        bounding: true,
         page_box: Default::default(),
         width: 100.0,
         height: 100.0,
@@ -117,6 +117,26 @@ pub(crate) fn with_placed_file(key: &str, baked: Option<usize>) -> Document {
         d.bake_placed_art(key, lines(n));
     }
     d
+}
+
+/// A placed file whose baked lines have moved outside its frame.
+pub(crate) fn with_moved_placed_file(key: &str) -> (Document, Rect) {
+    let mut d = with_placed_file(key, None);
+    let mut art = d.placed_file_art(key).unwrap();
+    art.transform(Affine::translate((110.0, 0.0)), false);
+    d.bake_placed_art(key, art);
+    (d, Rect::new(130.0, 0.0, 150.0, 5.0))
+}
+
+/// A DXF crop outside the frame still draws baked lines that reach it.
+#[test]
+fn dxf_crop_keeps_baked_placed_lines_past_the_frame() {
+    let (d, region) = with_moved_placed_file("dxf-baked-past-frame");
+    let options = DxfOptions { region, crop: true, ..opts(&d) };
+    let write = || crate::scene::Scene::new(&d, &options).run();
+    assert!(!kinds(&write()).is_empty());
+    let _source = vectorcraft_doc::placed_document::SourceArt::show();
+    assert!(kinds(&write()).is_empty());
 }
 
 /// A placed file whose baked art makes more objects than an expansion may is written as the file has

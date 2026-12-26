@@ -808,6 +808,58 @@ mod tests {
         assert_ne!(resources_key(&doc.symbol_boxes(), 0, 0, &n).0, resources_key(&scoped.symbol_boxes(), 0, 0, &n).0);
     }
 
+    /// An envelope draws baked artwork that reaches past its surface.
+    #[test]
+    fn an_envelope_draws_baked_placed_art_past_its_surface() {
+        use craft_geom::Rect;
+        use vectorcraft_doc::live::{EnvelopeKind, EnvelopeOptions};
+        use vectorcraft_doc::placed_document::{SourceArt, prime};
+        use vectorcraft_doc::{Appearance, ImageBlob, LinkInfo, NodeId, PlacedDocument};
+
+        let frame = Rect::new(0.0, 0.0, 20.0, 20.0);
+        let p = PlacedDocument {
+            link: LinkInfo::new("square.vectorcraft"),
+            key: "render-baked-past-frame".into(),
+            bounding: true,
+            page_box: Default::default(),
+            width: frame.width(),
+            height: frame.height(),
+            xf: Affine::IDENTITY,
+            placement: Default::default(),
+        };
+        let mut doc = Document::new(20.0, 20.0);
+        let art = Node::path(NodeId(0), craft_geom::shapes::rectangle(frame), Appearance::default_art());
+        let blob = ImageBlob::new("application/json", vec![48]);
+        prime(&p, blob.bytes.clone(), (doc.clone(), art.clone(), frame));
+        doc.images.insert(p.key.clone(), blob);
+        vectorcraft_brush::scope_placed_brushes(&mut doc);
+        doc.mount_placed_resources([p.clone()]);
+        let mut moved = art;
+        moved.transform(Affine::translate((45.0, 0.0)), false);
+        doc.bake_placed_art(&p.key, moved);
+
+        let envelope = Node::new(
+            doc.alloc_id(),
+            NodeKind::Envelope {
+                content: vec![Arc::new(Node::new(NodeId(0), NodeKind::PlacedDocument(Box::new(p))))],
+                kind: Box::new(EnvelopeKind::Warp { style: "arc".into(), bend: 5.0, h: 0.0, v: 0.0, horizontal: true, version: 1 }),
+                frame: Box::new(Affine::IDENTITY),
+                options: EnvelopeOptions::default(),
+                fidelity: 50.0,
+                editing: false,
+            },
+        );
+        let surface = envelope.geometric_bounds().unwrap();
+        let art = vectorcraft_effects::expanded_live_group(Some(&doc), &envelope);
+        let region = art.geometric_bounds().unwrap().inflate(1.0, 1.0);
+        assert!(!surface.overlaps(region));
+        doc.insert(doc.default_layer(), 0, envelope).unwrap();
+        let draws = || crate::Renderer::new().render_region(&doc, region, 1.0, false).pixels.chunks_exact(4).any(|pixel| pixel[3] != 0);
+        assert!(draws());
+        let _source = SourceArt::show();
+        assert!(!draws());
+    }
+
     #[test]
     fn a_mesh_patch_of_slivers_leaves_no_holes_with_hard_edges() {
         // GUARDS: patches that narrow to slivers (here fanning out from nearly one point) draw as many sub-pixel quads;

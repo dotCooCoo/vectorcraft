@@ -2802,7 +2802,9 @@ impl RepeatSpec {
 
     /// How far the paint of the sources reaches past the copies in the frame `to_frame`.
     fn paint_outset(&self, symbols: &SymbolBoxes<'_>, to_frame: Affine) -> f64 {
-        crate::live::max_outset_turned(self.repeated(), Some(symbols), self.turns_copies() || !keeps_axes(to_frame))
+        let paint = crate::live::max_outset_turned(self.repeated(), Some(symbols), self.turns_copies() || !keeps_axes(to_frame));
+        let baked = symbols.baked_copy_outset(self);
+        if baked > 0.0 { paint + baked * crate::image_quad::max_stretch(to_frame).max(1.0) } else { paint }
     }
 
     /// The farthest paint that reaches `reach[i]` past the `i`th source ([`Self::repeated`]) can

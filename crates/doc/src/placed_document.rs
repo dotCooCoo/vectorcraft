@@ -2008,6 +2008,30 @@ impl Document {
         Some(named_art(read.as_ref()?, key, scoped_brushes || names_brush_owners()))
     }
 
+    /// Whether this document can currently draw any baked placed artwork.
+    pub(crate) fn has_baked_placed_art(&self) -> bool {
+        self.baked_placed_limit().is_some()
+    }
+
+    /// The current object limit for showing baked placed artwork, if it can be drawn.
+    pub(crate) fn baked_placed_limit(&self) -> Option<usize> {
+        let named = self.placed_reads.brush_dependencies.is_some() || !names_brush_owners();
+        if named && !self.placed_reads.baked.is_empty() { MOST_BAKED.get() } else { None }
+    }
+
+    /// Whether mounted art below this file can draw baked artwork.
+    pub(crate) fn has_baked_placed_descendant(&self, key: &str) -> bool {
+        let mut start = prefix(key);
+        for _ in nesting(key)..MAX_DEPTH {
+            if self.placed_reads.baked.range(start.clone()..).take_while(|(key, _)| key.starts_with(&start)).any(|(key, _)| self.baked(key).is_some())
+            {
+                return true;
+            }
+            start.insert_str(0, RESOURCE_PREFIX);
+        }
+        false
+    }
+
     /// What [`Self::bake_placed_art`] set for the file mounted under `key`. `None` where brushed strokes
     /// are to name their files ([`BrushOwners`]) and those of the baked art do not, because it was baked
     /// before [`Self::scope_placed_brushes`], and where a [`SourceArt`] of this thread hides it.

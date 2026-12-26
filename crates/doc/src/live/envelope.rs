@@ -404,6 +404,18 @@ fn content_box(n: &Arc<Node>, stroked: bool, to: Affine, blank_type_box: bool) -
     content_box_in(n, stroked, to, &typed, blank_type_box)
 }
 
+/// Whether this tree can draw a placement directly or through a symbol.
+fn can_draw_baked_file(n: &Node, symbols: &SymbolBoxes) -> bool {
+    if !symbols.document().has_baked_placed_art() {
+        return false;
+    }
+    let mut draws = false;
+    n.walk(&mut |c| {
+        draws |= matches!(c.kind, NodeKind::PlacedDocument(_) | NodeKind::SymbolInstance { .. });
+    });
+    draws
+}
+
 /// The geometric [`content_box`] of what `n` draws, with symbol instances measured by their art
 /// from `symbols` and without hidden objects. Clipped art keeps the box of its clipping path, to
 /// which instances add nothing.
@@ -414,6 +426,9 @@ fn drawn_content_box(n: &Arc<Node>, to: Affine, blank_type_box: bool, symbols: &
     match &n.kind {
         NodeKind::Group { clip: false, .. } | NodeKind::Layer { clip: false, .. } | NodeKind::Intertwine { .. } => {
             n.editing_children().iter().fold(None, |acc, c| craft_geom::union_opt(acc, drawn_content_box(c, to, blank_type_box, symbols)))
+        }
+        NodeKind::PlacedDocument(_) | NodeKind::SymbolInstance { .. } if can_draw_baked_file(n, symbols) => {
+            moved_into(n, to).visual_bounds_with(symbols)
         }
         NodeKind::SymbolInstance { .. } | NodeKind::Blend { .. } | NodeKind::Repeat(_) | NodeKind::Envelope { .. } => {
             geometric_with_drawn_envelopes(&moved_into(n, to), symbols)
@@ -443,8 +458,16 @@ pub(crate) fn geometric_with_drawn_envelopes(n: &Node, symbols: &SymbolBoxes) ->
         }
         NodeKind::Group { clip: false, .. } => union(n.editing_children()),
         NodeKind::Intertwine { children } => union(children),
-        NodeKind::Blend { children, spec } => craft_geom::union_opt(union(children), spec.spine.as_ref().and_then(|s| s.bounds())),
-        NodeKind::Repeat(r) if !r.clips_copies() && r.repeated().iter().any(|c| holds_enveloped_instances(c)) => {
+        NodeKind::Blend { children, spec } => {
+            let b = craft_geom::union_opt(union(children), spec.spine.as_ref().and_then(|s| s.bounds()));
+            if children.iter().any(|c| symbols.baked_outset(c) > 0.0) {
+                craft_geom::union_opt(b, crate::blend::rail_reach(children, spec, Some(symbols)))
+            } else {
+                b
+            }
+        }
+        NodeKind::PlacedDocument(_) | NodeKind::SymbolInstance { .. } if can_draw_baked_file(n, symbols) => n.visual_bounds_with(symbols),
+        NodeKind::Repeat(r) if !r.clips_copies() && r.repeated().iter().any(|c| holds_enveloped_instances(c) || can_draw_baked_file(c, symbols)) => {
             // As the copies are measured without envelopes: where each one is drawn for exact
             // geometry and for a Template, and otherwise by the placed boxes of the sources.
             let exact = symbols.measures_exact_geometry();
@@ -465,7 +488,8 @@ pub(crate) fn geometric_with_drawn_envelopes(n: &Node, symbols: &SymbolBoxes) ->
             });
             // Without work left, the estimate for the copies takes in how far their nested Grids reach.
             if copies.is_none() || (exact && symbols.geometric_work_limit_hit()) {
-                craft_geom::union_opt(copies, n.geometric(Some(symbols)))
+                let pad = symbols.baked_copy_outset(r);
+                craft_geom::union_opt(copies, n.geometric(Some(symbols)).map(|b| b.inflate(pad, pad)))
             } else {
                 copies
             }
@@ -1066,7 +1090,7 @@ pub(crate) fn envelope_drawn_bounds(
 ) -> Option<Rect> {
     let surface = envelope_bounds(content, kind, frame, options);
     let past_the_surface = || {
-        if !content.iter().any(|c| c.visible && crate::inline::holds_instances(c)) {
+        if !content.iter().any(|c| c.visible && (crate::inline::holds_instances(c) || can_draw_baked_file(c, symbols))) {
             return None;
         }
         let to_frame = if usable_frame(frame) { frame.inverse() } else { Affine::IDENTITY };
