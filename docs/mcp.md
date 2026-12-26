@@ -3574,11 +3574,13 @@ conflict if a retained embedded font cannot draw the glyphs shown in that line. 
 the retained font can draw only as separate letters. The replacement of a span that covers several lines or styles is
 divided over them by VectorCraft's own rule: where the glyphs draw its characters, each line and style takes those its
 glyphs draw, and otherwise each takes a share of its whole words, or lines alone take whole characters when there are
-fewer words than lines. A replacement that can't be divided goes to the first line or style that shows something. Where
+fewer words than lines. A replacement that can't be divided goes to the first line or style that shows something, and
+the text of an invisible glyph goes to the visible one after it; it stays with the invisible one where the visible
+glyphs are in a retained embedded font and can't draw the whole replacement, and those come in as outlines. Where
 other art, a clip or a transparency change comes between its glyphs, only the glyphs before that share the replacement.
-A stroke drawn after that over the first glyph of a part comes in as editable type of its own with the text of that
-part. One over only the other glyphs of the part comes in as an outline, and so does one in a retained embedded font
-that doesn't draw all of the part.
+Strokes drawn after that over every glyph of a part, all alike, come in as editable type of their own with the text of
+that part. Strokes over only some glyphs of the part, or unlike each other, come in as outlines, and so does a glyph
+drawn after that whose text only invisible glyphs have.
 A glyph with ink in a retained embedded font stays as outlines on a line that doesn't hold its characters. If the
 conflicting line has no painted ink, the importer reports the conflict and adds no artwork for the line. A line that also
 contains a Type 3 glyph keeps its existing text import behavior and does not report a retained-font glyph conflict.
