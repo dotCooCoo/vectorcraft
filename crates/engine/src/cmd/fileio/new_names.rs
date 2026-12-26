@@ -36,12 +36,14 @@ pub struct NewNames(Arc<Mutex<Vec<String>>>);
 
 impl NewNames {
     /// Takes `path` over from the names in force on this thread, when it is noted there ([`expect_new`]).
-    /// They keep it when these names hold it already.
-    pub fn claim(&self, path: &str) {
+    /// They keep it when `keep` is true or these names hold it already.
+    pub fn claim(&self, path: &str, keep: bool) {
         if self.run(|| expects_new(path)) || !expects_new(path) {
             return;
         }
-        settle_new(path);
+        if !keep {
+            settle_new(path);
+        }
         self.0.lock().unwrap_or_else(PoisonError::into_inner).push(path.to_string());
     }
 
@@ -61,6 +63,19 @@ impl NewNames {
     /// Lets go of the names → them.
     pub fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Moves the noted names into the names in force on this thread and returns them.
+    pub fn hand_back(&self) -> Vec<String> {
+        let returned = self.take();
+        with_names(|names| {
+            for path in &returned {
+                if !names.contains(path) {
+                    names.push(path.clone());
+                }
+            }
+        });
+        returned
     }
 }
 
@@ -210,11 +225,11 @@ mod tests {
         let (first, second) = (NewNames::default(), NewNames::default());
         for names in [&first, &second] {
             expect_new(path);
-            names.claim(path);
+            names.claim(path, false);
             assert!(!expects_new(path), "a claimed name leaves the list");
         }
         expect_new(path);
-        second.claim(path);
+        second.claim(path, false);
         assert!(expects_new(path), "a save that holds the name leaves the pick of another");
         first.run(|| write_file(path, b"first")).unwrap();
         assert!(first.take().is_empty(), "the name is written");
@@ -272,6 +287,29 @@ mod tests {
         assert!(!refused.contains(NAME_TAKEN), "{refused}");
         assert_eq!(std::fs::read_link(&link).unwrap(), target);
         assert!(!target.exists());
+    }
+
+    /// A link to a missing file that appears at a noted name leaves the name noted through transfers.
+    #[cfg(unix)]
+    #[test]
+    fn a_noted_name_survives_transfers_after_a_link_appears() {
+        let dir = vectorcraft_testkit::TempDir::new("expect-new-link-transfer");
+        let (target, link) = (dir.join("target.svg"), dir.join("link.svg"));
+        let path = link.to_str().unwrap();
+        let names = NewNames::default();
+        expect_new(path);
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        names.claim(path, true);
+        assert!(expects_new(path));
+        assert_eq!(names.run(|| names.hand_back()), [path]);
+        assert!(names.run(|| expects_new(path)));
+
+        settle_new(path);
+        assert_eq!(names.hand_back(), [path]);
+        assert!(expects_new(path));
+        settle_new(path);
+        assert!(names.take().is_empty());
     }
 
     /// A link another program puts at a free name, to a file that is there, is kept like a file.

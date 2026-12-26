@@ -744,13 +744,10 @@ impl Allowance {
     /// Applies the newer save's answer for each path it marks free or allows to be replaced.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn join(&mut self, newer: Self) {
-        let free = newer.free.take();
-        self.files.retain(|path| !free.contains(path));
-        self.finished.retain(|(path, _)| !free.contains(path) && !newer.files.contains(path));
         self.free.run(|| {
-            for path in free {
-                fileio::expect_new(&path);
-            }
+            let free = newer.free.hand_back();
+            self.files.retain(|path| !free.contains(path));
+            self.finished.retain(|(path, _)| !free.contains(path) && !newer.files.contains(path));
             for path in newer.files {
                 fileio::settle_new(&path);
                 if !self.files.contains(&path) {
@@ -792,10 +789,7 @@ pub(super) fn claim_names(app: &mut VectorcraftApp, path: Option<&str>) -> filei
     let allowed = &app.saves.replace_files_ok;
     names.run(|| allowed.iter().for_each(|f| fileio::settle_new(f)));
     if let Some(path) = path.filter(|path| fileio::expects_new(path) && !allowed.iter().any(|f| f == path)) {
-        names.claim(path);
-        if file_asks::holds_picked(app) {
-            fileio::expect_new(path);
-        }
+        names.claim(path, file_asks::holds_picked(app));
     }
     names
 }
@@ -809,13 +803,10 @@ pub(super) fn run_with_names<T>(app: &mut VectorcraftApp, names: fileio::NewName
     r
 }
 
-/// Notes `names` as names picked while no file was there ([`fileio::expect_new`]), for a save or an
+/// Restores `names` as names picked while no file was there ([`fileio::expect_new`]), for a save or an
 /// export that asks something else before it writes, or that can't ask.
 pub(super) fn note_picked(app: &mut VectorcraftApp, names: &fileio::NewNames) {
-    for path in names.take() {
-        fileio::expect_new(&path);
-        app.file_asks.picked_free.push(path);
-    }
+    app.file_asks.picked_free.extend(names.hand_back());
 }
 
 /// Lets the save that runs again replace `files`, which the OK of the replace question allowed.
