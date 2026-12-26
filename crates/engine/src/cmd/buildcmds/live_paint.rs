@@ -979,20 +979,19 @@ pub(super) fn lp_fill(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok((gid, fid, count))
             })?
         }
-        None => {
-            let (gid, fid, count) = s.edit("Live Paint Bucket", |d, sel| {
-                let gid = make_live(d, sel, &roots)?.0;
-                let (fid, targets) = targets_in(d, gid)?;
-                let count = targets.len();
-                for target in targets {
-                    bucket_paint(&mut d.node_mut(target).ok_or(EngineError::NoNode(target))?.appearance, true, &paint, 0.0);
-                }
-                Ok((gid, fid, count))
-            })?;
-            move_isolation_from_sources(s, gid)?;
-            (gid, fid, count)
-        }
+        None => s.edit("Live Paint Bucket", |d, sel| {
+            let gid = make_live(d, sel, &roots)?.0;
+            let (fid, targets) = targets_in(d, gid)?;
+            let count = targets.len();
+            for target in targets {
+                bucket_paint(&mut d.node_mut(target).ok_or(EngineError::NoNode(target))?.appearance, true, &paint, 0.0);
+            }
+            Ok((gid, fid, count))
+        })?,
     };
+    if live.is_none() {
+        move_isolation_from_sources(s, g)?;
+    }
     s.remember_paint(&paint);
     Ok(json!({ "group": g.0, "face": face.0, "count": count }))
 }
