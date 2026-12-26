@@ -2041,10 +2041,9 @@ fn a_blend_start_for_a_path_of_a_compound_path_is_refused() {
 /// refuse them and change nothing.
 #[test]
 fn commands_that_need_two_objects_refuse_the_paths_of_one_compound_path() {
-    for (command, reason) in [
-        ("object.blend.make", "select at least two objects"),
-        ("object.envelope.makeWithTopObject", "select the content and a path on top"),
-    ] {
+    for (command, reason) in
+        [("object.blend.make", "select at least two objects"), ("object.envelope.makeWithTopObject", "select the content and a path on top")]
+    {
         let (mut s, _, members, _) = compound();
         let (before, steps) = (s.doc().unwrap().doc.clone(), s.doc().unwrap().history.undo.len());
         let err = s.execute(command, &json!({"ids": [members[0].0, members[1].0]})).unwrap_err();
