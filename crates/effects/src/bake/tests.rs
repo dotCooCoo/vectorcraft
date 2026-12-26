@@ -3464,9 +3464,9 @@ fn a_hidden_repeater_in_symbol_art_that_the_export_writes_is_charged() {
     }
 }
 
-/// An instance's effect reshapes the copies of a distorted Repeater that is placed right in its symbol's
-/// art, and they are not charged again when the art is baked. With room for one object fewer, the
-/// Repeater stays live.
+/// An instance's Offset Path reshapes the 10 pt copies of a distorted Repeater that is placed right in its
+/// symbol's art, by 1 pt on each side, and they are not charged again when the art is baked. With room for
+/// one object fewer, the Repeater stays live.
 #[test]
 fn a_repeater_that_an_instance_reshapes_is_charged_once() {
     let mut d = doc_with(offset_instance(900, "Copies"));
@@ -3476,7 +3476,14 @@ fn a_repeater_that_an_instance_reshapes_is_charged_once() {
     assert!(cost > 0 && cost < 2 * alone, "{cost} in the instance, {alone} on its own");
     for (limit, live) in [(cost, false), (cost - 1, true)] {
         let out = with_repeater_allowance(limit, || bake(&d, None)).unwrap();
-        assert_eq!(holds_live(out.node(NodeId(900)).unwrap()), live, "room for {limit} of {cost}");
+        let n = out.node(NodeId(900)).unwrap();
+        assert_eq!(holds_live(n), live, "room for {limit} of {cost}");
+        if !live {
+            let mut widths = vec![];
+            n.walk(&mut |c| widths.extend(c.path_data().and_then(|p| p.bounds()).map(|b| b.width())));
+            let count = |width: f64| widths.iter().filter(|w| (**w - width).abs() < 1e-6).count();
+            assert!(count(12.0) > 1 && count(10.0) == 0, "{widths:?}");
+        }
     }
 }
 

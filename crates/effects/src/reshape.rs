@@ -2698,7 +2698,9 @@ fn live_members_replaced(n: &Node, evaluate: &dyn Fn(&Arc<Node>, bool) -> Option
 
 /// `c`, a clipping path or a member of one, with its live objects evaluated for [`live_members_replaced`].
 /// The operands of a compound shape or a Pathfinder effect in it stay for that operation to take, and the
-/// members beside it are evaluated one by one.
+/// members beside it are evaluated one by one. Without such an operation, `c` is evaluated whole, as in a
+/// group with the same effect. That includes the art that a nested clip group clips, which takes the effect
+/// too and shows with it once the clipping path is released.
 fn clipping_member_replaced(c: &Arc<Node>, evaluate: &dyn Fn(&Arc<Node>, bool) -> Option<Arc<Node>>) -> Option<Arc<Node>> {
     if !vectorcraft_doc::live::subtree_has_live(c) {
         return None;

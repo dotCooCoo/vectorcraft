@@ -3310,11 +3310,12 @@ fn an_instances_stroke_effect_reaches_the_strokes_that_an_envelope_outlines() {
         let mut stroke = StrokeLayer::new(Paint::None, 1.0);
         stroke.effects.push(moved(0.0, stroke_by));
         n.appearance.items = vec![AppearanceItem::Fill(fill), AppearanceItem::Stroke(stroke)];
-        // The vertical moves that each path takes from the fill and the stroke of the instance.
+        // The vertical moves that each path takes from the fill and the stroke of the instance. The outline
+        // of the stroke is a compound path, whose members have no fill or stroke of their own.
         let mut moves = vec![];
         drawn_instance_of(&Node::new(NodeId(20), holder), &n).walk(&mut |c| {
             assert!(!c.extras().outlined_text_stroke, "no mark is left");
-            if matches!(c.kind, NodeKind::Path { .. } | NodeKind::Compound { .. }) {
+            if matches!(c.kind, NodeKind::Path { .. } | NodeKind::Compound { .. }) && !c.appearance.items.is_empty() {
                 let effects = c.appearance.items.iter().flat_map(|i| i.effects());
                 moves.push(effects.filter_map(|e| e.params["moveV"].as_f64()).sum::<f64>());
             }
