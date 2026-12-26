@@ -1241,8 +1241,8 @@ fn an_open_menu_of_the_panel_is_not_described() {
 fn a_recent_pictures_more_actions_menu_is_not_described() {
     let (mut rig, _state) = Rig::making();
     // The row is below the end of the panel, where its button has no height until the form is scrolled away.
-    let form = named(&rig.settle()).into_iter().find(|(_, _, name, _)| name == "Model").expect("the form").3;
-    rig.frame(0.1, vec![Event::PointerMoved(form)]);
+    let panel = rig.app.artcraft_generate.drawn.as_ref().unwrap().place;
+    rig.frame(0.1, vec![Event::PointerMoved(panel.center())]);
     rig.frame(0.1, vec![craft::ui::testing::pointer::wheel(-400.0)]);
     rig.click("More Actions");
     let shown = named(&rig.settle());
