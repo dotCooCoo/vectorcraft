@@ -240,7 +240,8 @@ fn the_type_options_items_follow_the_kind_of_the_selected_type() {
     app.run("file.new", json!({})).unwrap();
     let menu = menu_nodes("Type");
     let [area_options] = &ids_labelled(&menu, "Area Type Options…")[..] else { panic!("one Area Type Options item") };
-    let [path_options] = &ids_labelled(&menu, "Type on a Path Options…")[..] else { panic!("one Type on a Path Options item") };
+    let on_a_path = submenu_nodes(&menu, "Type on a Path").unwrap_or_default();
+    let [path_options] = &ids_labelled(on_a_path, "Type on a Path Options…")[..] else { panic!("one Type on a Path Options item") };
     let path = app.run("path.create", json!({"d": "M60 150 L340 150"})).unwrap()["id"].clone();
     let on_path = app.run("text.createInPath", json!({"path": path, "mode": "onPath", "text": "Along", "at": [60, 150]})).unwrap()["id"].clone();
     app.run("select.set", json!({"ids": [on_path]})).unwrap();
