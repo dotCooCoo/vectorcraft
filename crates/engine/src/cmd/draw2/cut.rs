@@ -982,7 +982,13 @@ fn erase_target(
         Ok(false) => return Ok(outline(pd)),
         Err(e) => Some(e),
     };
-    let region = &match scoped_cutter(doc, id, region) {
+    let scoped = scoped_cutter(doc, id, region).or_else(|e| {
+        // Contours of the compound path away from this member do not affect the fill inside it.
+        let Some(bounds) = pd.bounds().map(craft_geom::shapes::rectangle) else { return Err(e) };
+        let within = po::try_boolean(region, FillRule::NonZero, &bounds, FillRule::NonZero, BoolOp::Intersect, po::DEFAULT_PRECISION)?;
+        scoped_cutter(doc, id, &within)
+    });
+    let region = &match scoped {
         Ok(painted) => painted,
         Err(e) if fills_part_of(&eraser_fill_operand(pd.clone()), rule, region)? => return Err(refused(e)),
         Err(_) => return Ok(None),
@@ -1367,9 +1373,12 @@ mod eraser_area_tests {
         let hole = rectangle(Rect::new(600.0, 350.0, 700.0, 450.0));
         let surround = rectangle(Rect::new(580.0, 330.0, 720.0, 470.0));
         let rule = FillRule::EvenOdd;
-        let members = [&bars, &square, &hole, &surround];
+        // A frame around the bars, whose bounds take them in.
+        let mut frame = rectangle(Rect::new(-5.0, -5.0, 556.0, 556.0));
+        frame.subpaths.extend(rectangle(Rect::new(-2.0, -2.0, 553.0, 553.0)).subpaths);
+        let members = [&bars, &square, &hole, &surround, &frame];
         let children: Vec<_> = members.into_iter().map(|p| Arc::new(Node::path(doc.alloc_id(), p.clone(), Appearance::default()))).collect();
-        let (bars_id, square_id, hole_id) = (children[0].id, children[1].id, children[2].id);
+        let (bars_id, square_id, hole_id, frame_id) = (children[0].id, children[1].id, children[2].id, children[4].id);
         let compound = Node::new(doc.alloc_id(), NodeKind::Compound { children, rule });
         let layer = doc.layers[0].id;
         doc.insert(Some(layer), 0, compound).unwrap();
@@ -1379,14 +1388,21 @@ mod eraser_area_tests {
         let pieces = erase(square_id, &square, Rect::new(640.0, 90.0, 660.0, 210.0)).unwrap().unwrap();
         assert_eq!(pieces.len(), 2);
         assert!(pieces.iter().all(|p| (po::area(p, FillRule::NonZero) - 4000.0).abs() < 1e-6));
-        assert!(erase(square_id, &square, Rect::new(555.0, 120.0, 575.0, 140.0)).unwrap().is_none());
+        assert!(erase(square_id, &square, Rect::new(565.0, 120.0, 585.0, 140.0)).unwrap().is_none());
         assert!(erase(hole_id, &hole, Rect::new(620.0, 370.0, 640.0, 390.0)).unwrap().is_none());
-        // Under a cutter that meets all of the bars, a member it reaches is an error and one it misses stays whole.
+        // A cutter that meets all of the bars cuts a member away from them, and erases nothing in the hole.
         let over_bars = Rect::new(-1.0, -1.0, 551.0, 551.0);
-        for (id, member, cutter) in [(bars_id, &bars, over_bars), (square_id, &square, Rect::new(-1.0, -1.0, 650.0, 551.0))] {
+        let wide = Rect::new(-1.0, -1.0, 650.0, 551.0);
+        let pieces = erase(square_id, &square, wide).unwrap().unwrap();
+        assert_eq!(pieces.len(), 1);
+        assert!((po::area(&pieces[0], FillRule::NonZero) - 5000.0).abs() < 1e-6);
+        assert!(erase(hole_id, &hole, wide).unwrap().is_none());
+        assert!(erase(square_id, &square, over_bars).unwrap().is_none());
+        // The bounds of the frame take in the bars: a cutter that reaches it is an error, and one inside it erases nothing.
+        assert!(erase(frame_id, &frame, over_bars).unwrap().is_none());
+        for (id, member, cutter) in [(bars_id, &bars, over_bars), (frame_id, &frame, Rect::new(-4.0, -4.0, 551.0, 551.0))] {
             let error = erase(id, member, cutter).unwrap_err().to_string();
             assert_eq!(error, "the shapes cross themselves and each other too often to combine", "{cutter:?}");
         }
-        assert!(erase(square_id, &square, over_bars).unwrap().is_none());
     }
 }
