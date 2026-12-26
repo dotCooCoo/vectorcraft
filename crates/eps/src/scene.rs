@@ -1757,7 +1757,7 @@ impl<'a> Scene<'a> {
         if !g.stops.iter().any(prints) || !g.stops.iter().zip(g.reached_stops()).any(|(s, r)| r && prints(s)) {
             return vec![];
         }
-        self.doc.spot_ink_names().into_iter().filter(|n| vectorcraft_doc::inks::spot_color(self.doc, n).is_some()).collect()
+        self.doc.spot_ink_names().into_iter().filter(|n| !PROCESS_PLATES.contains(&n.as_str())).collect()
     }
 
     /// Warn when a Registration stop of `g`, written in process colors, would print on spot plates.
