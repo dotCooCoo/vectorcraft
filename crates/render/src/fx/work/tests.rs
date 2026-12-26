@@ -235,6 +235,7 @@ fn a_shadow_over_one_that_lost_its_symbols_is_drawn_again() {
     let cold = draw(&mut r, &d, 1, &plain());
     assert!(drew(&cold, 10), "the instance draws over its shadows");
     let warm = draw(&mut r, &d, 0, &plain());
+    assert!(!warm.pixels.is_empty());
     assert!(warm.pixels.iter().all(|&v| v == 0), "a fresh frame has no room for the instance");
 }
 
