@@ -14306,6 +14306,35 @@ fn types_own_gradients_keep_their_swatches() {
     assert_eq!(links, [Some("Dusk".to_owned()), Some("Dawn".to_owned()), Some("Glow".to_owned())], "the hidden fill's too");
 }
 
+/// Two gradient swatches with the same stops are two gradients in the file: type that paints a fill
+/// with one and a stroke, or a fill placed elsewhere, with the other stays type, each linked to its
+/// swatch and where the type draws it.
+#[test]
+fn type_with_two_swatches_of_the_same_stops_stays_type() {
+    use vectorcraft_color::gradient::GradientGeom;
+    let by_hand = GradientGeom { start: (30.0, 60.0).into(), end: (60.0, 50.0).into(), aspect: 1.0, focal: None };
+    let dusk = |geom| gradient_paint(sunset(), geom, Some("Dusk"));
+    let others = [AppearanceItem::Stroke(StrokeLayer::new(dusk(None), 2.0)), AppearanceItem::Fill(FillLayer::new(dusk(Some(by_hand))))];
+    for other in others {
+        let mut want = None;
+        let (got, warnings, _) = read_one(|doc| {
+            let swatch = |name: &str| Swatch { name: name.into(), paint: gradient_paint(sunset(), None, None), global: false, spot: false };
+            doc.swatches = vec![swatch("Dawn"), swatch("Dusk")].into();
+            doc.swatch_groups = vec![].into();
+            let mut n = label(doc, 20.0, 60.0, "Two");
+            let dawn = AppearanceItem::Fill(FillLayer::new(gradient_paint(sunset(), None, Some("Dawn"))));
+            n.appearance = Appearance { items: vec![dawn, other], ..Appearance::default() }.into();
+            want = Some(n.clone());
+            n
+        });
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(matches!(got.kind, NodeKind::Text(_)), "{got:?}");
+        let links: Vec<_> = got.appearance.items.iter().map(|i| if let Paint::Gradient(g) = i.paint() { g.swatch.clone() } else { None }).collect();
+        assert_eq!(links, [Some("Dawn".to_owned()), Some("Dusk".to_owned())]);
+        assert_type_appearance(&got, &want.unwrap(), "two swatches");
+    }
+}
+
 /// The frames of a thread keep gradients of their own: a fill on the first, a fill and a stroke on
 /// the second and none on the third.
 #[test]
@@ -14597,6 +14626,29 @@ fn a_tile_past_the_object_limit_isnt_written_for_each_type_object() {
         let few = save(2, beside);
         assert!((1..=3).contains(&few), "{few}");
         assert_eq!(save(8, beside), few);
+    }
+}
+
+/// Hidden paint that no art style holds isn't lost without a word: type with a hidden fill or stroke of
+/// a pattern that the document lacks is written as its outlines, with the warning, and so is a thread
+/// with such a frame.
+#[test]
+fn hidden_paint_that_cant_be_written_is_reported() {
+    let fill = AppearanceItem::Fill(FillLayer { visible: false, ..FillLayer::new(patterned("Missing", Affine::IDENTITY)) });
+    let stroke = AppearanceItem::Stroke(StrokeLayer { visible: false, ..StrokeLayer::new(patterned("Missing", Affine::IDENTITY), 2.0) });
+    for item in [fill, stroke] {
+        let hidden = Appearance { items: vec![item], ..Appearance::default() };
+        let mut alone = one_swatch_document(200.0, 100.0);
+        let mut n = label(&mut alone, 20.0, 60.0, "Hidden");
+        n.appearance = hidden.clone().into();
+        put(&mut alone, n);
+        let (mut threaded, ids) = threaded_slices(&["One story ", "in two"]);
+        threaded.node_mut(ids[1]).unwrap().appearance = hidden.into();
+        for (doc, what) in [(alone, "alone"), (threaded, "in a thread")] {
+            let out = export_ai_editing(&doc, &opts()).unwrap();
+            assert_eq!(out.warnings, [writer::TYPE], "{what}");
+            assert!(!shown(&out.program).contains("/AI11Text :"), "{what}");
+        }
     }
 }
 
