@@ -795,11 +795,9 @@ fn a_visible_glyph_that_draws_only_part_of_the_replacement_leaves_it_in_invisibl
 /// take the replacement away from that type, and the visible letter after the space is an outline.
 #[test]
 fn a_painted_space_on_the_invisible_line_leaves_the_replacement_there_in_a_kept_font() {
-    for (replacement, show) in [
-        ("A", "3 Tr (A) Tj 0 Tr ( B) Tj"),
-        ("A", "0 Tr ( ) Tj 3 Tr (A) Tj 0 Tr (B) Tj"),
-        ("i", "3 Tr (i) Tj 0 Tr 1 0 0 1 20 700 Tm ( B) Tj"),
-    ] {
+    for (replacement, show) in
+        [("A", "3 Tr (A) Tj 0 Tr ( B) Tj"), ("A", "0 Tr ( ) Tj 3 Tr (A) Tj 0 Tr (B) Tj"), ("i", "3 Tr (i) Tj 0 Tr 1 0 0 1 20 700 Tm ( B) Tj")]
+    {
         let content = format!("/Span << /ActualText ({replacement}) >> BDC {show} EMC");
         let report = import_with_report(&kept_pdf(&content), &ImportOptions::default()).unwrap();
         assert_eq!(lines(&report), [replacement], "{content}: {:?}", report.warnings);
@@ -829,9 +827,8 @@ fn a_space_with_an_outline_must_match_the_replacement_in_a_kept_font() {
     let (letter, space) = (kept_glyph('A').0, kept_glyph('W').0);
     let mappings = format!("<{letter:04X}> <0041> <{space:04X}> <0020>");
     for (replacement, taken) in [("A", false), ("A ", true)] {
-        let content = format!(
-            "/Span << /ActualText ({replacement}) >> BDC 3 Tr <{letter:04X}> Tj 0 Tr 1 0 0 1 20 600 Tm <{letter:04X}{space:04X}> Tj EMC"
-        );
+        let content =
+            format!("/Span << /ActualText ({replacement}) >> BDC 3 Tr <{letter:04X}> Tj 0 Tr 1 0 0 1 20 600 Tm <{letter:04X}{space:04X}> Tj EMC");
         let bytes = kept_cid_pdf(&content, "", "Identity-H", 2, &mappings);
         let report = import_with_report(&bytes, &ImportOptions::default()).unwrap();
         assert_eq!(lines(&report), [replacement], "{content}: {:?}", report.warnings);
