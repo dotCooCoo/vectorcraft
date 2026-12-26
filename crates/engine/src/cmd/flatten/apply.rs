@@ -86,6 +86,10 @@ pub(super) struct Flat {
     /// The text wrap options all the wrap objects among its objects have, which what they become
     /// keeps. `None` when they differ or there are none.
     wrap: Option<TextWrap>,
+    /// Whether art underneath shows through the replacement as it does through its objects.
+    /// The replacement keeps alpha, and its objects neither read the backdrop nor composite
+    /// in a knockout context.
+    shows_art_under: bool,
 }
 
 /// The visible open paths in `n` (as plain art) that only paint nothing because Don't Fill Open Paths
@@ -495,6 +499,8 @@ fn plan_keeping(
         // the fills of the clipping paths around it and the objects under it in the same kind of
         // layer. Composited over nothing, it keeps its alpha and they show through.
         let backdrop = !o.preserve_alpha;
+        let in_knockout = |i: usize| own_layers(src, roots[i], None).into_iter().fold(src.page_knockout, |knockout, a| a.knocks_out(knockout));
+        let shows_art_under = !backdrop && !g.iter().any(|&i| reads_backdrop(&plain[i]) || in_knockout(i));
         let state = g.last().map(|&i| layer_state(src, roots[i]));
         let top = g.last().map(|&i| roots[i]);
         // A blend mode of a layer or group around the group alone would blend the art under it
@@ -567,7 +573,17 @@ fn plan_keeping(
             if !hidden.is_empty() {
                 let (outlines, wrap) = (outlines(&hidden), shared_wrap(&hidden));
                 let roots = hidden.iter().map(|&i| roots[i]).collect();
-                out.flat.push(Flat { roots, regions: vec![], area: None, raster: None, lines: None, outlines, covered: vec![], wrap });
+                out.flat.push(Flat {
+                    roots,
+                    regions: vec![],
+                    area: None,
+                    raster: None,
+                    lines: None,
+                    outlines,
+                    covered: vec![],
+                    wrap,
+                    shows_art_under,
+                });
             }
             out.kept.extend(left.iter().map(|&i| roots[i]));
             continue;
@@ -655,7 +671,7 @@ fn plan_keeping(
         }
         // Text wrap is for the document, not for a file made from it.
         let covered = if o.in_layers { under_opaque } else { vec![] };
-        out.flat.push(Flat { roots: ids, regions: flat_regions, area, raster, lines, outlines: outlines(&g), covered, wrap });
+        out.flat.push(Flat { roots: ids, regions: flat_regions, area, raster, lines, outlines: outlines(&g), covered, wrap, shows_art_under });
     }
     let mut resolved = std::collections::BTreeMap::new();
     for flat in &mut out.flat {
@@ -4080,8 +4096,12 @@ pub(super) fn flattened_clip_layers(d: &Document, layers: &[NodeId], roots: &[No
         if covered.is_empty() {
             break;
         }
-        let joined: HashSet<_> = covered.iter().flat_map(|c| c.objects.iter().map(|&(id, _)| id)).collect();
-        objects.retain(|id| joined.contains(id));
+        // Selected art between placed copies and the art under them does not keep the two apart, so the
+        // plan of placed sources needs all the objects.
+        if !sources_placed {
+            let joined: HashSet<_> = covered.iter().flat_map(|c| c.objects.iter().map(|&(id, _)| id)).collect();
+            objects.retain(|id| joined.contains(id));
+        }
         let plan = effects::stroke::without_lobe_fallback(|| {
             if sources_placed { plan_placed_sources(art, &objects, o, false) } else { plan(art, &objects, o, false, None) }
         })?;
@@ -4164,7 +4184,8 @@ struct EnclosingClips {
 
 impl CoveredClips {
     /// The layers whose clipping path looks different once `flat` takes the place of its objects
-    /// ([`place_of`]): the paint of the path is under flat art above the layer, or it goes over objects
+    /// ([`place_of`]): the paint of the path is under flat art above the layer that does not show it as
+    /// before ([`Flat::shows_art_under`]) or that holds art from under it, or the paint goes over objects
     /// that flat art below the layer holds and that were drawn over that paint. `paths` has the index
     /// path of each layer and of each root of `flat`. Fails when canceled.
     fn changed_by_flat_art<'a>(
@@ -4185,7 +4206,8 @@ impl CoveredClips {
             let over_paint = |id: NodeId| paths.get(&id).is_some_and(|p| if p.starts_with(layer) { paints_behind } else { p > layer });
             let flat = flat.iter().filter_map(|&(f, place)| {
                 if is_above(place, layer) {
-                    return (!l.drawn_above).then_some((f, None));
+                    let all_above = || f.roots.iter().all(|id| paths.get(id).is_some_and(|p| is_above(p, layer)));
+                    return (!l.drawn_above && !(f.shows_art_under && all_above())).then_some((f, None));
                 }
                 if place.starts_with(layer) {
                     return None;

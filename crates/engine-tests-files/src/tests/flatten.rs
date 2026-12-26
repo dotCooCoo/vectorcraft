@@ -2138,13 +2138,19 @@ fn flattening_the_inner_clipping_layer_keeps_the_outer_clipping_layer() {
 
 /// The fill or stroke of a clipping layer's clipping path shows under the copy of a selected Repeat
 /// source in a layer above after Flatten Transparency outlines the type, also when the type
-/// multiplies with the art under it. The source itself lies beside the clipping layer.
+/// multiplies with the art under it. The source itself lies beside the clipping layer. Over art of a
+/// layer between the two, the flat copy keeps its opacity unless it multiplies, so the paint shows
+/// through it and the layer keeps its clipping path.
 #[test]
 fn flattening_keeps_the_paint_of_a_clipping_path_under_a_repeat_copy() {
+    use vectorcraft_doc::{Appearance, LayerColor};
+
     let _settings = settings_lock();
     let cases = [("empty interior", 145.0, Point::new(120.5, 32.5), 113..127, 38..108), ("fill", 90.0, Point::new(112.5, 50.5), 64..100, 45..105)];
+    let looks = [(50, "Normal", false, false), (100, "Multiply", false, false), (50, "Normal", true, true), (100, "Multiply", true, false)];
     for (kind, offset, sample, xs, ys) in cases {
-        for (opacity, blend) in [(50, "Normal"), (100, "Multiply")] {
+        for (opacity, blend, art_between, keeps) in looks {
+            let case = format!("{kind}, {blend}, art between the layers: {art_between}");
             let (mut s, holder) = painted_clip_under_a_square(kind);
             let above = s
                 .edit("Remove the square", |d, _| {
@@ -2159,8 +2165,24 @@ fn flattening_keeps_the_paint_of_a_clipping_path_under_a_repeat_copy() {
             let text = run(&mut s, "text.create", text_params)["id"].clone();
             run(&mut s, "transparency.set", json!({"ids": [text], "opacity": opacity, "blend": blend}));
             let source = node(&s, text.as_u64().unwrap()).geometric_bounds().unwrap();
-            assert!(source.x1 < 29.0, "{kind}, {blend}: the source is beside the clipping path: {source:?}");
+            assert!(source.x1 < 29.0, "{case}: the source is beside the clipping path: {source:?}");
             run(&mut s, "object.repeat.grid", json!({"ids": [text], "rows": 1, "cols": 2, "hSpacing": offset - source.width()}));
+            let mut ids = vec![json!(holder.0), text];
+            if art_between {
+                // Under the feet of the copy.
+                let bar = s
+                    .edit("Art between the layers", |d, _| {
+                        let yellow = Appearance::basic(Paint::solid(Color::from_hex("#ffe000").unwrap()), Paint::None, 0.0);
+                        let bar = Node::path(d.alloc_id(), craft_geom::shapes::rectangle(Rect::new(64.0, 98.0, 135.0, 108.0)), yellow);
+                        let id = bar.id;
+                        let mut layer = Node::layer(d.alloc_id(), "Between", LayerColor::Preset(3));
+                        layer.children_mut().unwrap().push(Arc::new(bar));
+                        d.layers.insert(2, Arc::new(layer));
+                        Ok(id)
+                    })
+                    .unwrap();
+                ids.push(json!(bar.0));
+            }
 
             let before = picture(&s);
             let paint = pixel(&before, sample);
@@ -2168,23 +2190,88 @@ fn flattening_keeps_the_paint_of_a_clipping_path_under_a_repeat_copy() {
             let even = |x: i32, y: i32| (-1..=1).all(|i| (-1..=1).all(|k| at(x + i, y + k) == at(x, y)));
             let covered: Vec<(i32, i32)> =
                 xs.clone().flat_map(|x| ys.clone().map(move |y| (x, y))).filter(|&(x, y)| at(x, y) != paint && even(x, y)).collect();
-            assert!(covered.len() > 20, "{kind}, {blend}: the copy is over the clipping path's paint at {covered:?}");
+            let over_paint = covered.iter().filter(|&&(_, y)| y < 95).count();
+            assert!(over_paint > 20, "{case}: the copy is over the clipping path's paint at {covered:?}");
 
-            let params = json!({"ids": [holder.0, text], "textToOutlines": true});
+            let params = json!({"ids": ids, "textToOutlines": true});
             let mut preview = params.clone();
             preview["highlight"] = json!("allAffected");
             let affected = run(&mut s, "flattener.preview", preview)["regions"].clone();
             let listed = affected.as_array().unwrap().iter().any(|r| r["id"] == holder.0);
-            assert!(listed, "{kind}, {blend}: {affected}");
+            assert_eq!(listed, !keeps, "{case}: {affected}");
 
             flatten(&mut s, params);
-            assert!(!node(&s, holder.0).clips(), "{kind}, {blend}: the clipping path is with the art of the layer");
+            assert_eq!(node(&s, holder.0).clips(), keeps, "{case}: the layer keeps its clipping path");
             let after = picture(&s);
             for (x, y) in covered {
                 let (was, is) = (at(x, y), pixel(&after, Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5)));
                 for (a, b) in was.into_iter().zip(is) {
-                    assert!(a.abs_diff(b) <= 8, "{kind}, {blend}, at {x}, {y}: {was:?} became {is:?}");
+                    assert!(a.abs_diff(b) <= 8, "{case}, at {x}, {y}: {was:?} became {is:?}");
                 }
+            }
+        }
+    }
+}
+
+/// With `preserveAlpha`, the paint of a clipping layer's clipping path shows through see-through art of
+/// a layer above, so the layer keeps the path. It flattens when that art multiplies, or when the flat
+/// art holds art of the layer, which the stroke of the path is drawn over.
+#[test]
+fn preserve_alpha_keeps_a_clipping_path_that_shows_through_flat_art() {
+    let _settings = settings_lock();
+    for (kind, blend, keeps) in [("fill", "Normal", true), ("fill", "Multiply", false), ("stroke", "Normal", false)] {
+        let case = format!("{kind}, {blend}");
+        let (mut s, holder) = painted_clip_under_a_square(kind);
+        let square = s.doc().unwrap().doc.layers[2].children().unwrap()[0].id;
+        run(&mut s, "transparency.set", json!({"ids": [square.0], "blend": blend}));
+        let before = picture(&s);
+
+        let params = json!({"ids": [holder.0, square.0], "preserveAlpha": true});
+        let mut preview = params.clone();
+        preview["highlight"] = json!("allAffected");
+        let affected = run(&mut s, "flattener.preview", preview)["regions"].clone();
+        let listed = affected.as_array().unwrap().iter().any(|r| r["id"] == holder.0);
+        assert_eq!(listed, !keeps, "{case}: {affected}");
+
+        let (_, vector, _) = flatten(&mut s, params);
+        assert!(vector > 0, "{case}");
+        assert_eq!(node(&s, holder.0).clips(), keeps, "{case}: the layer keeps its clipping path");
+        assert_clip_paint_shows(&before, &picture(&s), &case);
+    }
+}
+
+/// A clipping layer under art that knocks out part of its paint flattens with `preserveAlpha` too.
+#[test]
+fn preserve_alpha_flattens_a_clipping_path_under_knockout_art() {
+    let _settings = settings_lock();
+    for (case, shaped) in [("knockout shape", true), ("Knockout Off group", false)] {
+        let (mut s, holder) = painted_clip_under_a_square("fill");
+        s.edit("Art on a knockout page", |d, _| {
+            d.page_knockout = true;
+            let group_id = d.alloc_id();
+            let children = Arc::make_mut(&mut d.layers[2]).children_mut().unwrap();
+            if shaped {
+                Arc::make_mut(&mut children[0]).knockout_shape = true;
+            } else {
+                let mut group = Node::group(group_id, std::mem::take(children));
+                group.knockout = vectorcraft_doc::Knockout::Off;
+                children.push(Arc::new(group));
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        let before = picture(&s);
+        let above = s.doc().unwrap().doc.layers[2].id;
+        flatten(&mut s, json!({"ids": [holder.0, above.0], "preserveAlpha": true}));
+        assert!(!node(&s, holder.0).clips(), "{case}: the clipping path flattens with the layer's art");
+
+        let after = picture(&s);
+        // The red clip fill and blue clipped art away from the square keep their colors.
+        for p in [Point::new(80.5, 55.5), Point::new(50.5, 80.5)] {
+            let (was, is) = (pixel(&before, p), pixel(&after, p));
+            for (a, b) in was.into_iter().zip(is) {
+                assert!(a.abs_diff(b) <= 8, "{case}, at {p:?}: {was:?} became {is:?}");
             }
         }
     }
