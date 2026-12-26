@@ -1760,6 +1760,112 @@ fn live_paint_merge_takes_the_compound_path_of_a_path_given_by_id() {
     assert_eq!(kept, members);
 }
 
+/// Live Paint Fill given a path of a compound path by id, alone or with another object, makes the
+/// whole compound path live, as for the selected path: the edges have the compound path's stroke,
+/// and the clicked face takes the fill. It is one undo step.
+#[test]
+fn live_paint_fill_takes_the_compound_path_of_a_path_given_by_id() {
+    use vectorcraft_tools::builder::{edges, is_live_paint};
+
+    for with_loose in [false, true] {
+        let (mut selected, _, members, loose) = compound();
+        let mut ids = vec![members[0].0];
+        if with_loose {
+            ids.push(loose.0);
+        }
+        run(&mut selected, "select.set", json!({ "ids": ids }));
+        run(&mut selected, "livePaint.fill", json!({"point": [5, 20], "color": "#ff0000"}));
+        let expected = layers_and_tile(&selected);
+
+        let (mut s, compound, members, _) = compound();
+        run(&mut s, "select.none", json!({}));
+        let before = layers_and_tile(&s);
+        let steps = s.doc().unwrap().history.undo.len();
+        let filled = run(&mut s, "livePaint.fill", json!({"ids": ids, "point": [5, 20], "color": "#ff0000"}));
+        assert_eq!(layers_and_tile(&s), expected, "with the loose object: {with_loose}");
+        assert_eq!(s.doc().unwrap().history.undo.len(), steps + 1);
+        assert_eq!(paint(&s, NodeId(filled["face"].as_u64().unwrap()), true), solid("#ff0000"));
+
+        let d = &s.doc().unwrap().doc;
+        let group = d.node(NodeId(filled["group"].as_u64().unwrap())).unwrap();
+        assert!(is_live_paint(group));
+        assert!(d.ancestry(compound).unwrap().contains(&group.id), "the compound path is in the Live Paint group");
+        let kept: Vec<NodeId> = d.node(compound).unwrap().children().unwrap().iter().map(|c| c.id).collect();
+        assert_eq!(kept, members);
+        let edges: Vec<NodeId> = edges(group).iter().map(|e| e.id).collect();
+        assert!(!edges.is_empty());
+        for edge in edges {
+            assert_eq!(paint(&s, edge, false), solid("#000000"), "with the loose object: {with_loose}");
+        }
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(layers_and_tile(&s), before);
+    }
+}
+
+/// The Live Paint Bucket reads a selected path of a compound path as the compound path: a click on
+/// another path of it makes the compound path live, and a triple-click whose first click makes the
+/// group compares the fill of the compound path, so a far face with that fill is painted too.
+#[test]
+fn the_live_paint_bucket_takes_the_compound_path_of_a_selected_path() {
+    use vectorcraft_tools::builder::{live_paint_at, visible_face_at};
+    use vectorcraft_tools::{PointerEvent, PointerKind};
+
+    // x = 45 is in the second path only, and x = 5 in the first only.
+    for x in [45.0, 5.0] {
+        let (mut s, compound, members, loose) = compound();
+        run(&mut s, "select.set", json!({"ids": [members[0].0, loose.0]}));
+        assert_eq!(s.doc().unwrap().selection.objects, [members[0], loose]);
+        let v = ViewInfo::default();
+        s.select_tool("livePaintBucket", v).unwrap();
+        s.paint.fill = Paint::solid(Color::from_hex("#00ff00").unwrap());
+        for kind in [
+            PointerKind::Down,
+            PointerKind::Up,
+            PointerKind::Down,
+            PointerKind::Up,
+            PointerKind::DoubleClick,
+            PointerKind::Down,
+            PointerKind::Up,
+            PointerKind::TripleClick,
+        ] {
+            s.pointer(&PointerEvent::new(kind, x, 20.0), v).unwrap();
+        }
+        let d = &s.doc().unwrap().doc;
+        let group = live_paint_at(d, craft_geom::Point::new(x, 20.0)).expect("the click made a Live Paint group");
+        assert!(d.ancestry(compound).unwrap().contains(&group), "x = {x}: the compound path is in the Live Paint group");
+        let faces = [x, 120.0].map(|x| visible_face_at(d.node(group).unwrap(), craft_geom::Point::new(x, 20.0)).unwrap().id);
+        assert_eq!(faces.map(|f| paint(&s, f, true)), [solid("#00ff00"), solid("#00ff00")], "x = {x}");
+    }
+}
+
+/// With a layer and a rectangle in it selected, a click of the Live Paint Bucket makes the
+/// rectangle live and fills it.
+#[test]
+fn the_live_paint_bucket_fills_a_rectangle_selected_with_its_layer() {
+    use vectorcraft_tools::builder::{live_paint_at, visible_face_at};
+    use vectorcraft_tools::{PointerEvent, PointerKind};
+
+    let mut s = Session::new();
+    run(&mut s, "file.new", json!({"width": 200, "height": 100}));
+    let loose = rect(&mut s, 10.0);
+    let layer = s.doc().unwrap().doc.layers[0].id;
+    run(&mut s, "select.set", json!({"ids": [layer.0, loose.0]}));
+    assert_eq!(s.doc().unwrap().selection.objects, [layer, loose]);
+
+    let v = ViewInfo::default();
+    s.select_tool("livePaintBucket", v).unwrap();
+    s.paint.fill = Paint::solid(Color::from_hex("#00ff00").unwrap());
+    let point = craft_geom::Point::new(30.0, 20.0);
+    for kind in [PointerKind::Down, PointerKind::Up] {
+        s.pointer(&PointerEvent::new(kind, point.x, point.y), v).unwrap();
+    }
+
+    let d = &s.doc().unwrap().doc;
+    let group = live_paint_at(d, point).expect("the click made a Live Paint group");
+    let face = visible_face_at(d.node(group).unwrap(), point).unwrap().id;
+    assert_eq!(paint(&s, face, true), solid("#00ff00"));
+}
+
 /// A Repeater's `boundary` that names a path of a compound path is the compound path.
 #[test]
 fn a_repeater_boundary_given_as_a_path_of_a_compound_path_is_the_compound_path() {

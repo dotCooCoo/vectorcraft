@@ -3,7 +3,7 @@ use super::lookup::{
     connected_edges, connected_edges_through, edges, face_at, faces, flood_faces, is_live_paint, leaf_shapes, live_paint_at_where, lp_stroke_paint,
     node_outline, visible_edge_near_where, visible_edges_along, visible_face_at,
 };
-use super::map::{BuilderMap, HIGHLIGHT_RED, sorted_roots};
+use super::map::{BuilderMap, HIGHLIGHT_RED, whole_roots};
 use super::{
     Action, Arc, BezPath, CLICK_TOL_PX, Cursor, Document, EDGE_NAME, FACE_NAME, FillRule, Mods, Node, NodeId, Overlay, Point, PointerEvent,
     PointerKind, Rect, Tool, ToolContext, ToolKey, Value, color_swatches, json, json_ids, path_contains, pick_swatch, plain, swatch_chips,
@@ -766,7 +766,7 @@ impl Tool for LivePaintBucketTool {
                     return self.begin_fill("livePaint.fill", json!({ "group": g.0, "point": point }), p);
                 }
                 if self.cache.at(cx, p).is_some() {
-                    let roots = sorted_roots(cx.doc, &cx.selection.objects);
+                    let roots = whole_roots(cx.doc, &cx.selection.objects);
                     let made = made_leaves(cx.doc, &roots);
                     let before = made_face_fill(&made, p);
                     self.note_press(Some(LpPress { part: None, at: p, before, also: vec![], dragged: vec![], dragged_made: None }));

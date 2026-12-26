@@ -869,7 +869,7 @@ pub(super) fn lp_fill(s: &mut Session, p: &Value) -> Result<Value> {
     crate::cmd::paint::check_keep_model(p, C)?;
     let paint = paint_from(s, p)?.unwrap_or_else(|| s.paint.fill.clone());
     let group = object_param(p, "group", C)?;
-    let roots = if group.is_none() { root_ids(s, p)? } else { vec![] };
+    let roots = if group.is_none() { whole_root_ids(s, p)? } else { vec![] };
     // The faces the click or drag paints in Live Paint group `gid`: the visible face at the point,
     // the faces its scope adds, and every visible face the drag crosses; → (the face at the point,
     // the faces).
