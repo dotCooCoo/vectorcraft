@@ -1172,6 +1172,16 @@ fn outline_children(d: &mut Document, n: &Node, t: &TextObject, lay: &vectorcraf
     children
 }
 
+/// Give `piece`, a part of `text` as it is separated, the attributes of `text` when it is `owner`, and
+/// take them off it when it is not.
+fn give_attributes_to_owner(piece: &mut Node, text: &Node, owner: NodeId) {
+    if piece.id == owner {
+        stand_in_once(piece, text);
+    } else {
+        drop_copied_attributes(piece, text);
+    }
+}
+
 /// Outline `texts`, type among the selected `roots` and what they hold, in one undo step. The other
 /// roots stay selected, with the outlines in place of the type.
 fn outline_selected_texts(s: &mut Session, roots: Vec<NodeId>, texts: Vec<NodeId>) -> Result<Value> {
@@ -1242,11 +1252,7 @@ fn outline_selected_texts(s: &mut Session, roots: Vec<NodeId>, texts: Vec<NodeId
                     }
                     pieces.insert(id);
                     let piece = d.node_mut(id).ok_or(EngineError::NoNode(id))?;
-                    if id == owner {
-                        stand_in_once(piece, &n);
-                    } else {
-                        drop_copied_attributes(piece, &n);
-                    }
+                    give_attributes_to_owner(piece, &n, owner);
                     if matches!(piece.kind, NodeKind::Text(_)) {
                         queue.push_front((id, seed, if id == parts.id { runs.take() } else { None }));
                     } else {
