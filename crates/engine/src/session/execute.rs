@@ -441,6 +441,18 @@ impl Session {
         r
     }
 
+    /// The guide commands take ruler guides by index; an object command given one's id is refused.
+    fn refuse_ruler_guides(&self, id: &str, ids: &[NodeId]) -> Result<()> {
+        if TAKES_GUIDE_IDS.contains(&id) {
+            return Ok(());
+        }
+        let Some(st) = self.active() else { return Ok(()) };
+        match ids.iter().find(|i| st.doc.node(**i).is_some_and(|n| n.is_ruler_guide())) {
+            Some(NodeId(guide)) => Err(cmd::bad(id, format!("id {guide} is a ruler guide, not an object"))),
+            None => Ok(()),
+        }
+    }
+
     fn execute_spec(
         &mut self,
         spec: &'static CommandSpec,
@@ -498,13 +510,8 @@ impl Session {
         // the artboards the journal recorded need only a document too, whatever is selected and
         // whichever tool is chosen, and so does Change Case given the characters the journal recorded.
         let given = given_ids(spec.params, params);
-        // The guide commands take ruler guides by index; an object command given one's id is refused.
-        if !TAKES_GUIDE_IDS.contains(&id)
-            && let (Some(ids), Some(st)) = (&given, self.active())
-            && let Some(guide) = ids.iter().find(|i| st.doc.node(**i).is_some_and(|n| n.is_ruler_guide()))
-        {
-            let value = guide.0;
-            return Err(cmd::bad(id, format!("id {value} is a ruler guide, not an object")));
+        if let Some(ids) = &given {
+            self.refuse_ruler_guides(id, ids)?;
         }
         // Selection-only commands apply `select.set` before running. Check enablement against
         // the objects that selection will keep, including when the requested list is empty.
