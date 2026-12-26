@@ -61,6 +61,9 @@ struct SaveDone {
     after_reply: bool,
     /// A control request answered the changed-on-disk question, so the rest of the save is automation's.
     answered_by_control: bool,
+    /// What the write may replace, and the names it creates only while no file is there, when the OK of
+    /// a replace question started the save.
+    allowance: Allowance,
     then: Option<Done>,
 }
 
@@ -737,6 +740,28 @@ pub(crate) struct Allowance {
     free: fileio::NewNames,
 }
 
+impl Allowance {
+    /// Applies the newer save's answer for each path it marks free or allows to be replaced.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn join(&mut self, newer: Self) {
+        let free = newer.free.take();
+        self.files.retain(|path| !free.contains(path));
+        self.finished.retain(|(path, _)| !free.contains(path) && !newer.files.contains(path));
+        self.free.run(|| {
+            for path in free {
+                fileio::expect_new(&path);
+            }
+            for path in newer.files {
+                fileio::settle_new(&path);
+                if !self.files.contains(&path) {
+                    self.files.push(path);
+                }
+            }
+        });
+        self.finished.extend(newer.finished);
+    }
+}
+
 /// Takes what the save or export running now may replace, and the names it holds as free.
 pub(crate) fn take_allowance(app: &mut VectorcraftApp) -> Allowance {
     Allowance {
@@ -1088,7 +1113,15 @@ fn proceed(app: &mut VectorcraftApp, step: SaveStep<SaveKey>) -> Result<Value, S
         // stamp alone changed, as when a cloud-sync folder puts the same bytes back as a new file,
         // is written over without asking, #10734): its bytes changed.
         SaveStep::AskChangedOnDisk { key, path } => ask_changed_on_disk(app, document_uid(&key), &path),
-        SaveStep::Write { key, path, target, file_type } => write_step(app, document_uid(&key), &path.to_string_lossy(), target, file_type),
+        SaveStep::Write { key, path, target, file_type } => {
+            let uid = document_uid(&key);
+            let allowance = app.saves.done.get_mut(&uid).map(|done| std::mem::take(&mut done.allowance)).unwrap_or_default();
+            let outer = take_allowance(app);
+            give_allowance(app, allowance);
+            let r = write_step(app, uid, &path.to_string_lossy(), target, file_type);
+            give_allowance(app, outer);
+            r
+        }
         SaveStep::Cancelled { key } => {
             let key = document_uid(&key);
             terminate(app, key, Err("cancelled".into()));
@@ -1108,7 +1141,7 @@ fn write_step(app: &mut VectorcraftApp, uid: u64, path: &str, target: SaveTarget
     if app.session.active_index() != Some(index) {
         app.run("document.activate", json!({ "index": index }))?;
     }
-    let (mode, params, ask, suggested, retrying, retry, picked_ext) = {
+    let (mode, params, ask, suggested, retrying, retry, picked_ext, compared_stamp) = {
         let done = app.saves.done.get_mut(&uid).ok_or(file_asks::closed())?;
         // `None` without a picked type: the typed or suggested extension decides (Windows reports no type).
         let picked_ext = file_type.and_then(|i| done.filters.get(i)).and_then(|f| f.extensions.first().cloned());
@@ -1116,10 +1149,18 @@ fn write_step(app: &mut VectorcraftApp, uid: u64, path: &str, target: SaveTarget
         // ends after the request.
         let by_control = done.asked.1 || done.answered_by_control;
         let retry = done.retry.take().filter(|_| !by_control);
-        (done.mode, done.params.clone(), done.ask_options, done.suggested.clone(), done.retrying, retry, picked_ext)
+        (done.mode, done.params.clone(), done.ask_options, done.suggested.clone(), done.retrying, retry, picked_ext, done.compared_stamp)
     };
+    // The comparison or the save panel has asked about the file at `path` itself.
+    app.saves.free_names.run(|| fileio::settle_new(path));
     let own = target == SaveTarget::InPlace && app.session.active().is_some_and(|st| st.path.as_deref() == Some(path));
     if own {
+        // The write asks about a change to the file made after its comparison started.
+        if let Some(stamp) = compared_stamp
+            && let Some((_, version)) = app.saves.finished_before.iter_mut().find(|(finished, _)| finished == path)
+        {
+            *version = Some(stamp);
+        }
         // The document's own file, whatever a save panel answered with this name before.
         fileio::settle_new(path);
         let r = plan(app, mode, &params).and_then(|plan| write_plan(app, plan, (save_command(mode), params), retry, false));
@@ -1279,6 +1320,7 @@ fn start_flow(app: &mut VectorcraftApp, first: &SavePlan, s: Start<'_>) -> Resul
         asked: (ScopeHandle::capture(), app.automation_asked()),
         after_reply: app.automation_asked() && !app.file_asks.automated() && app.dialog_work.after_reply(),
         answered_by_control: false,
+        allowance: take_allowance(app),
         then,
     };
     app.saves.done.insert(uid, done);
@@ -3375,6 +3417,31 @@ mod tests {
 
     use super::{NO_FILE_TO_SAVE, SaveMode, plan, write_plan};
     use crate::{Services, VectorcraftApp};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_newer_save_allowance_decides_for_each_path() {
+        use super::{Allowance, fileio};
+
+        let mut older = Allowance {
+            files: vec!["free.eps".into(), "allowed.eps".into()],
+            finished: vec![("free.eps".into(), None), ("allowed.eps".into(), None)],
+            ..Allowance::default()
+        };
+        older.free.run(|| fileio::expect_new("finished.eps"));
+        let newer = Allowance {
+            files: vec!["allowed.eps".into(), "finished.eps".into()],
+            finished: vec![("finished.eps".into(), None)],
+            ..Allowance::default()
+        };
+        newer.free.run(|| fileio::expect_new("free.eps"));
+
+        older.join(newer);
+
+        assert_eq!(older.files, ["allowed.eps", "finished.eps"]);
+        assert_eq!(older.finished, [("finished.eps".to_owned(), None)]);
+        assert_eq!(older.free.take(), ["free.eps"]);
+    }
 
     #[test]
     fn save_path_picker_reports_failure_and_keeps_cancellation_silent() {

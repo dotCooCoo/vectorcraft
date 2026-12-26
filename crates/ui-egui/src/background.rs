@@ -732,8 +732,8 @@ fn may_queue(app: &VectorcraftApp) -> Result<(), String> {
     Ok(())
 }
 
-/// [`queue`], unless the person asked for the same request (`key`) of the document in front and it is queued
-/// already. A control client's request is made with its own file access, so it stands for no other one.
+/// [`queue`], unless the same request (`key`) for the document in front is already queued. The queued save
+/// takes any replace allowance from the repeat. Control requests queue separately under their own file access.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn queue_once(
     app: &mut VectorcraftApp,
@@ -745,12 +745,18 @@ pub(crate) fn queue_once(
 ) -> Result<Value, String> {
     let doc = app.session.active().ok_or("no document")?.uid;
     may_queue(app)?;
-    let repeats = !app.automation_asked() && app.background.queue.iter().any(|q| q.doc == doc && q.key == key && !q.automated);
-    if !repeats {
-        queue_for(app, doc, waits, kind, label, start);
-        if let Some(added) = app.background.just_queued() {
-            added.key = key;
+    if !app.automation_asked()
+        && let Some(at) = app.background.queue.iter().position(|q| q.doc == doc && q.key == key && !q.automated)
+    {
+        if !app.saves.replace_files_ok.is_empty() {
+            let allowance = crate::io::save::take_allowance(app);
+            app.background.queue[at].allowance.join(allowance);
         }
+        return Ok(queued_reply());
+    }
+    queue_for(app, doc, waits, kind, label, start);
+    if let Some(added) = app.background.just_queued() {
+        added.key = key;
     }
     Ok(queued_reply())
 }
