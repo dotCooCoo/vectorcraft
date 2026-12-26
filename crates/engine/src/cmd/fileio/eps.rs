@@ -585,7 +585,8 @@ mod tests {
         doc.color_profiles.cmyk = Some(cms::FOGRA51_CMYK.into());
         let fills = |front: &str| {
             cms::with_active(cms::for_document(None, Some(front)), || {
-                let out = encode(&doc, &json!({"format": "eps", "editableEps": true, "previewFormat": "none", "thumbnails": false})).unwrap();
+                let params = json!({"format": "eps", "editableEps": true, "previewFormat": "none", "thumbnails": false});
+                let out = encode(&doc, &params, LinkBase::default()).unwrap();
                 let read = vectorcraft_eps::import_with(&out.files[0].1, true).unwrap().document;
                 let mut fills = vec![];
                 read.walk(|n| fills.extend(n.appearance.items.iter().filter(|i| i.is_fill()).filter_map(|i| i.paint().color())));
