@@ -3171,18 +3171,23 @@ fn drawn_instance_of(art: &Node, n: &Node) -> Node {
     crate::reshape(Some(&doc_with_symbols(vec![("s", art.clone())])), n, Some(art)).unwrap()
 }
 
-/// An instance's Offset Path, Warp or Transform reshapes a blend, an envelope and a repeat in its symbol
-/// as it does in a group with the same effect, after their own effects, also in a group of the symbol
-/// and in an instance of another symbol, and the instance is as large as that group.
+/// An instance's Offset Path, Warp or Transform reshapes a blend, an envelope, a repeat and a gradient
+/// mesh in its symbol as it does in a group with the same effect, after their own effects, also in a
+/// group of the symbol, and the instance is as large as that group.
 #[test]
 fn an_instances_own_effect_reaches_the_live_objects_in_its_symbol() {
+    use vectorcraft_doc::live::{GradientMesh, MeshAppearance};
+
     let moved = || effect("distort.transform", serde_json::json!({"moveH": 30}));
+    let square = shapes::rectangle(Rect::new(300.0, 300.0, 340.0, 340.0));
+    let mesh = GradientMesh::for_path(&square, 1, 1, Color::BLACK, MeshAppearance::Flat, 0.0).unwrap();
     let live = [
         ("a blend", squares_blend(30)),
         ("a blend with its own effect", with_effect(squares_blend(30), offset_10())),
         ("an envelope", arc_envelope(41, square_at_100())),
         ("a repeat", one_cell(square_at_100())),
         ("a blend in a repeat", one_cell(squares_blend(30))),
+        ("a gradient mesh", Node::new(NodeId(30), NodeKind::Mesh(mesh))),
     ];
     for (what, live) in live {
         let art = Node::group(NodeId(20), vec![Arc::new(square_at_100()), Arc::new(live.clone())]);
@@ -3213,7 +3218,7 @@ fn an_instances_own_effect_reaches_the_live_objects_in_its_symbol() {
 
 /// An instance without effects keeps the live objects in its symbol, and under an instance's Offset Path
 /// a hidden one stays, one in a compound shape is for that shape to evaluate, and a clipping path that
-/// is a blend clips to its steps.
+/// is a blend clips to its steps, each offset, as in a group with the same effect.
 #[test]
 fn an_instances_own_effect_leaves_hidden_live_objects_and_shapes_clipping_ones() {
     let doc = doc_with_symbols(vec![("s", squares_blend(30))]);
@@ -3230,12 +3235,27 @@ fn an_instances_own_effect_leaves_hidden_live_objects_and_shapes_clipping_ones()
 
     let under = Node::path(NodeId(5), shapes::rectangle(Rect::new(100.0, 250.0, 200.0, 400.0)), black());
     let clipped = Node::new(NodeId(20), NodeKind::Group { children: vec![Arc::new(squares_blend(30)), Arc::new(under)], clip: true });
-    let art = offset(clipped);
-    let mut groups = vec![];
-    art.walk(&mut |c| groups.extend(c.clips().then(|| c.children().unwrap()[0].clone())));
-    let [clip] = &groups[..] else { panic!("one clip group, not {groups:?}") };
-    let region = craft_geom::Shape::bounding_box(&crate::clip_outline(clip).unwrap().0);
-    assert!((region.y0..=region.y1).contains(&320.0) && region.width() > 239.0, "{region:?}");
+    // The region that the clip group in `art` clips to.
+    let region = |art: &Node| {
+        let mut groups = vec![];
+        art.walk(&mut |c| groups.extend(c.clips().then(|| c.children().unwrap()[0].clone())));
+        let [clip] = &groups[..] else { panic!("one clip group, not {groups:?}") };
+        assert_eq!(live_objects(clip), 0);
+        crate::clip_outline(clip).unwrap()
+    };
+    let (group_clip, _) = region(&drawn_group(&doc_with_symbols(vec![]), vec![clipped.clone()], offset_10()));
+    let (symbol_clip, rule) = region(&offset(clipped));
+    let in_group = craft_geom::Shape::bounding_box(&group_clip);
+    let in_symbol = craft_geom::Shape::bounding_box(&symbol_clip);
+    assert!(near(in_symbol, in_group), "{in_symbol:?}, not {in_group:?}");
+    // The steps, from x 100 to 340 and y 300 to 340, each offset by 10 pt.
+    assert!(near(in_symbol, Rect::new(90.0, 290.0, 350.0, 350.0)), "{in_symbol:?}");
+
+    // The clip includes the middle step's offset margin and leaves both gaps open.
+    let contains = |x| craft_geom::hit::fill_contains(&symbol_clip, rule, Point::new(x, 320.0));
+    assert!(contains(195.0), "the clip includes the middle step's offset margin");
+    assert!(!contains(170.0), "the clip leaves the gap before the middle step open");
+    assert!(!contains(270.0), "the clip leaves the gap after the middle step open");
 }
 
 /// Under an instance's own effect and those of its fill and stroke, the stroke that an envelope with
@@ -3380,6 +3400,49 @@ fn an_instances_fill_effect_keeps_blends_live_when_generation_refuses_them() {
     let drawn = with_generation_budget(MAX_GENERATED, || drawn_instance_of(&symbol, &instance));
     assert_eq!(live_objects(&drawn), 0);
     assert_eq!(paths_and_rest(&drawn).0.len(), 6);
+}
+
+/// Expand Appearance keeps an instance whose fill has an effect when generation refuses a blend in its
+/// symbol. A hidden blend counts too, as it would show without that effect once it is shown again.
+#[test]
+fn expanding_keeps_an_instance_whose_fill_effect_a_refused_blend_would_lose() {
+    use vectorcraft_doc::live::{MAX_GENERATED, with_generation_budget};
+
+    let mut instance = instance_of(6, "s");
+    let mut fill = FillLayer::new(Paint::None);
+    fill.effects.push(effect("distort.transform", serde_json::json!({"moveH": 30})));
+    instance.appearance.items.push(AppearanceItem::Fill(fill));
+    for visible in [true, false] {
+        let blend = Node { visible, ..squares_blend(30) };
+        let symbol = Node::group(NodeId(21), vec![Arc::new(square_at_100()), Arc::new(blend)]);
+        let doc = doc_with_symbols(vec![("s", symbol.clone())]);
+        let expanded = |limit| with_generation_budget(limit, || crate::expand_outlined(Some(&doc), &instance, Some(&symbol)));
+        assert!(expanded(0).is_none(), "visible: {visible}");
+        let art = expanded(MAX_GENERATED).unwrap();
+        assert_eq!(live_objects(&art), 0, "visible: {visible}");
+        let [placed] = art.children().unwrap().as_slice() else { panic!("expected one placed symbol group") };
+        let [square, blend_art] = placed.children().unwrap().as_slice() else { panic!("expected a square and the blend art") };
+        let NodeKind::Path { path, .. } = &square.kind else { panic!("expected the companion square") };
+        assert!(square.visible && near(path.bounds().unwrap(), Rect::new(100.0, 100.0, 200.0, 200.0)));
+        assert_eq!(blend_art.visible, visible);
+
+        let steps = blend_art.children().unwrap();
+        assert_eq!(steps.len(), 3, "visible: {visible}");
+        // The move stays on each step's fill. The underlying paths keep their original positions.
+        let mut bounds = Vec::new();
+        for step in steps {
+            let NodeKind::Path { path, .. } = &step.kind else { panic!("expected a blend step path") };
+            bounds.push(path.bounds().unwrap());
+            let fill = step.appearance.fill().unwrap();
+            let effects: Vec<_> = fill.effects.iter().map(|effect| (effect.id.as_str(), effect.params["moveH"].as_f64())).collect();
+            assert_eq!(effects, [("distort.transform", Some(30.0))], "blend visible: {visible}");
+            assert!(fill.effects[0].visible, "fill move is hidden, blend visible: {visible}");
+        }
+        bounds.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        for (bounds, x) in bounds.into_iter().zip([100.0, 200.0, 300.0]) {
+            assert!(near(bounds, Rect::new(x, 300.0, x + 40.0, 340.0)), "{bounds:?}");
+        }
+    }
 }
 
 /// Instances nested in symbols count toward the same total, so symbols that each show the one before
