@@ -260,12 +260,13 @@ fn write_checked_in(
         }
         let copied = io::copy(&mut from, &mut to).and_then(|_| sync_file(&to));
         let ours = names_file(&to);
-        if copied.is_err() {
-            if matches!(ours, Ok(true)) {
-                // Best effort: remove only the incomplete new output.
-                let _ = rustix::fs::unlinkat(&dir, &name, AtFlags::empty());
+        if let Err(e) = copied {
+            if !matches!(ours, Ok(true)) {
+                return Err(e);
             }
-            return copied;
+            let aside = Path::new(&tmp_name).with_extension("part");
+            let shown = |file: &Path| now(file.as_os_str());
+            return Err(remove_incomplete(e, std::os::fd::AsFd::as_fd(&dir), (Path::new(&name), &aside), &to, &shown));
         }
         if ours? { Ok(()) } else { Err(mark_name_taken(io::ErrorKind::AlreadyExists.into())) }
     };
@@ -841,8 +842,9 @@ fn create_private(path: &Path) -> io::Result<File> {
 /// content is copied into it. A file already there is still never replaced, but a crash or a power
 /// failure during the copy leaves a partial file. On Unix, what another program writes into the new
 /// file itself during the copy is not kept apart from the content. A failed copy removes the new
-/// file unless another program has put its own file there. Cleanup attempts to remove the temporary
-/// file and ignores removal errors.
+/// file unless another program has put its own file there. On Unix a file put there right before the
+/// removal is kept too, and where it can't be moved back to `path` the error says where it is.
+/// Cleanup attempts to remove the temporary file and ignores removal errors.
 pub fn write_new_with(path: &Path, fill: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     write_new_linking(path, fill, |tmp, path| std::fs::hard_link(tmp, path))
 }
@@ -1046,15 +1048,66 @@ fn copy_to_new(from: &Path, path: &Path, mut to: File) -> io::Result<()> {
     }
     let copied = File::open(from).and_then(|mut f| io::copy(&mut f, &mut to)).and_then(|_| sync_file(&to));
     let ours = names_file(path, &to);
-    drop(to);
-    if copied.is_err() {
-        if matches!(ours, Ok(true)) {
+    if let Err(e) = copied {
+        if !matches!(ours, Ok(true)) {
+            return Err(e);
+        }
+        #[cfg(unix)]
+        {
+            let Ok(aside) = temp_path(path) else { return Err(e) };
+            return Err(remove_incomplete(e, rustix::fs::CWD, (path, &aside), &to, &Path::to_path_buf));
+        }
+        #[cfg(not(unix))]
+        {
+            // The name stays on this file until it is closed, and Windows removes no open one.
+            drop(to);
             // Best effort: the part copied is all there is to clean up.
             let _ = std::fs::remove_file(path);
+            return Err(e);
         }
-        return copied;
     }
     if ours? { Ok(()) } else { Err(mark_name_taken(io::ErrorKind::AlreadyExists.into())) }
+}
+
+/// Remove the incomplete file that `to` is open on from `name` in the folder `dir`, after the copy into
+/// it failed with `error`, and give the error to report. No system call removes a name only while it is
+/// a given file, so the file at `name` is first moved to `aside`, over an empty file made here to hold
+/// that name, and removed there only when it is the one `to` is open on. A file that another program put
+/// at `name` meanwhile is moved back. When it can't be, it stays at `aside`, and the error says so, with
+/// the path that `shown` gives. It also says where an incomplete file that can't be moved or removed is.
+#[cfg(unix)]
+fn remove_incomplete(
+    error: io::Error,
+    dir: std::os::fd::BorrowedFd<'_>,
+    (name, aside): (&Path, &Path),
+    to: &File,
+    shown: &dyn Fn(&Path) -> PathBuf,
+) -> io::Error {
+    use rustix::fs::{AtFlags, Mode, OFlags};
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_REMOVE.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
+    let noted = |note: String| io::Error::new(error.kind(), RecoveryError(format!("{error} ({note})")));
+    let left_at = |file: &Path| noted(format!("an incomplete file may be left at {}", shown(file).display()));
+    let hold = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    if rustix::fs::openat(dir, aside, hold, Mode::RUSR | Mode::WUSR).is_err() {
+        return left_at(name);
+    }
+    if let Err(e) = rustix::fs::renameat(dir, name, dir, aside) {
+        // Best effort: the empty file that held the name.
+        let _ = rustix::fs::unlinkat(dir, aside, AtFlags::empty());
+        // Nothing is at `name` when another program moved or removed it.
+        return if e == rustix::io::Errno::NOENT { error } else { left_at(name) };
+    }
+    let moved = rustix::fs::statat(dir, aside, AtFlags::SYMLINK_NOFOLLOW);
+    if matches!((moved, rustix::fs::fstat(to)), (Ok(a), Ok(b)) if (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)) {
+        return if rustix::fs::unlinkat(dir, aside, AtFlags::empty()).is_ok() { error } else { left_at(aside) };
+    }
+    match rename_no_replace_at(dir, aside, name) {
+        Ok(()) => error,
+        Err(_) => noted(format!("the file that another program put at {} is now {}", shown(name).display(), shown(aside).display())),
+    }
 }
 
 /// Whether the file at `path` itself (not one a link there leads to) is the open `file`. Always
@@ -1158,6 +1211,9 @@ thread_local! {
     /// Tests: run once right before the content is copied into a new file.
     #[cfg(unix)]
     static BEFORE_COPY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Tests: run once right before the incomplete file of a failed copy is moved aside.
+    #[cfg(unix)]
+    static BEFORE_REMOVE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A symbolic link keeps pointing at its file: write the file it names.
@@ -2888,6 +2944,63 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), b"theirs", "fails: {fails}");
             std::fs::remove_dir_all(d).unwrap();
         }
+    }
+
+    /// Another program's file that takes the name right before the incomplete file of a failed copy is
+    /// removed is kept: at its name where the volume can move it back without replacing anything, else
+    /// under the name that the error gives. The same through the open folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_copy_keeps_a_file_put_there_right_before_the_cleanup() {
+        for (checked, refused) in [(false, false), (false, true), (true, true)] {
+            let (d, root, _) = checked_folders("copy-taken-late");
+            let (folder, from, theirs) = (root.join("inside"), d.join("from"), d.join("theirs"));
+            let (path, name) = (folder.join("doc.txt"), folder.join("doc.txt"));
+            let moves_back = !refused && flushes_without_links(&folder) == 1;
+            std::fs::write(&from, b"ours").unwrap();
+            std::fs::write(&theirs, b"theirs").unwrap();
+            BEFORE_REMOVE.with(|h| *h.borrow_mut() = Some(Box::new(move || std::fs::rename(&theirs, &name).unwrap())));
+            RENAME_REFUSED.with(|c| c.set(refused));
+            LINK_REFUSED.with(|c| c.set(checked));
+            // The checked write flushes its temporary file first, and the copy after it.
+            FLUSHES_LEFT.with(|c| c.set(Some(u32::from(checked))));
+            let r = if checked {
+                write_new_checked(&path, |f| f.write_all(b"ours"), under(&root))
+            } else {
+                copy_to_new(&from, &path, create_held(&path).unwrap())
+            };
+            FLUSHES_LEFT.with(|c| c.set(None));
+            LINK_REFUSED.with(|c| c.set(false));
+            RENAME_REFUSED.with(|c| c.set(false));
+            let what = format!("checked {checked}, refused {refused}");
+            assert!(BEFORE_REMOVE.with(|h| h.borrow_mut().take()).is_none(), "{what}: the other program's file came before the cleanup");
+            let error = r.unwrap_err();
+            let left = leftovers(&folder, "");
+            assert_eq!(left.len(), 1, "{what}: only the other program's file: {left:?}");
+            assert_eq!(std::fs::read(folder.join(&left[0])).unwrap(), b"theirs", "{what}");
+            assert_eq!(left[0] == "doc.txt", moves_back, "{what}: {left:?}");
+            assert_eq!(error.to_string().contains(&left[0]), !moves_back, "{what}: {error}");
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    /// The cleanup never moves the incomplete file over a file that is at the other name already: it
+    /// leaves both and says where the incomplete one is.
+    #[cfg(unix)]
+    #[test]
+    fn the_cleanup_of_a_failed_copy_replaces_no_file() {
+        let d = dir("copy-cleanup-name-taken");
+        let (path, aside) = (d.join("new.otf"), d.join("aside"));
+        let mut to = create_held(&path).unwrap();
+        to.write_all(b"part").unwrap();
+        std::fs::write(&aside, b"theirs").unwrap();
+        let failed = io::Error::from(io::ErrorKind::StorageFull);
+        let error = remove_incomplete(failed, rustix::fs::CWD, (&path, &aside), &to, &Path::to_path_buf);
+        assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+        assert!(error.to_string().contains("new.otf"), "{error}");
+        assert_eq!(std::fs::read(&aside).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(&path).unwrap(), b"part");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// A link of that name, even one to nothing, is never replaced or written through.
