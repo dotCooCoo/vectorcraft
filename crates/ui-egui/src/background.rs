@@ -612,8 +612,10 @@ fn start(
             &*jobs,
             "vectorcraft-save",
             Box::new(move |lane| {
+                let mut write = |p: &str, b: &[u8]| write(p, b).inspect(|()| fileio::settle_new(p));
+                let work = || fileio::NewNames::default().run(|| work(&mut write));
                 let r = scope
-                    .run(|| vectorcraft_engine::guard::catch_panic(|| work(&mut |p: &str, b: &[u8]| write(p, b).inspect(|()| fileio::settle_new(p)))))
+                    .run(|| vectorcraft_engine::guard::catch_panic(work))
                     .unwrap_or_else(|msg| Err(format!("internal error: {msg} (please report this bug)")));
                 // The app may have quit meanwhile: nothing to hand it to.
                 let _ = tx.send((id, r));
@@ -644,7 +646,7 @@ fn start(
         return Ok(json!({ "background": true, "status": status }));
     }
     let services = &mut app.services;
-    let r = work(&mut |p: &str, b: &[u8]| crate::io::write_to(services, p, b));
+    let r = fileio::NewNames::default().run(|| work(&mut |p: &str, b: &[u8]| crate::io::write_to(services, p, b)));
     then(app, r)
 }
 
