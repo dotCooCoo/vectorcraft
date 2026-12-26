@@ -2760,11 +2760,7 @@ fn holds_operation(n: &Node) -> bool {
 /// Runs `f` with a shared generation budget when `live` is true.
 /// Keeps an active budget or starts one with [`vectorcraft_doc::live::MAX_GENERATED`].
 fn sharing_generation<T>(live: bool, f: impl FnOnce() -> T) -> T {
-    if live {
-        vectorcraft_doc::live::with_generation_budget(vectorcraft_doc::live::MAX_GENERATED, f)
-    } else {
-        f()
-    }
+    if live { vectorcraft_doc::live::with_generation_budget(vectorcraft_doc::live::MAX_GENERATED, f) } else { f() }
 }
 
 /// `art`, the art of the symbol named `symbol`, as an instance placed by `xf` shows it, through the
