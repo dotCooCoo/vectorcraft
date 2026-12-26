@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import Font Outlines",
             [],
             None,
-            "{path, characters, faceIndex?, collectionSha256?} or {name, dataBase64, characters, faceIndex?, collectionSha256?} opens an editable drawing with selected characters from one TTF, OTF, WOFF 1.0, or WOFF2 font, or a physical face in a TTC or OTC collection. A collection requires faceIndex from document.fontCollectionFaces; collectionSha256, when supplied, must match the collection's current bytes. WOFF and WOFF2 data may expand to at most 32 MiB; a WOFF2 font collection is rejected. Enter 1 to 256 distinct characters with outlines. The drawing saves the normalized advances and left bearings. A TrueType composite with inherited metrics saves its inherited advance and the positioned outline's left bearing. Inline data records no source path. Export to a different file to preserve the original font.",
+            "{path, characters, glyphs?, faceIndex?, collectionSha256?, sourceSha256?} or {name, dataBase64, characters, glyphs?, faceIndex?, collectionSha256?, sourceSha256?} opens an editable drawing with selected characters from one TTF, OTF, WOFF 1.0, or WOFF2 font, a physical face in a TTC or OTC collection, or a UFO 3 source: a UFOZ archive, or a path to a UFO folder. From a UFO source, glyphs lists the names of glyphs without a character, characters and glyphs hold 1 to 256 together, and either can be left out. The drawing of a UFO source also has its components, kerning and font information. Only a UFO source accepts sourceSha256. Pass the string returned by document.fontFileCoverage to require the same source when importing. A collection requires faceIndex from document.fontCollectionFaces; collectionSha256, when supplied, must match the collection's current bytes. WOFF and WOFF2 data may expand to at most 32 MiB; a WOFF2 font collection is rejected. Enter 1 to 256 distinct characters with outlines. The drawing saves the normalized advances and left bearings. A TrueType composite with inherited metrics saves its inherited advance and the positioned outline's left bearing. Inline data records no source path. Export to a different file to preserve the original font.",
             always,
             crate::font_import::command
         ),
@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Font Collection Faces",
             [],
             None,
-            "{path} or {name, dataBase64} lists the physical faces of a TTC or OTC up to 32 MiB in collection order, without creating a drawing or installing fonts. Returns {collection: true, sha256, faces: [{index, family: text|null, style: text|null, namesPartial: bool, format: ttf|otf|null}]} or {collection: false} for a standalone file. Use index and sha256 as faceIndex and collectionSha256 when importing. Format is the indicated supported outline kind, not a guarantee of valid glyph outlines.",
+            "{path} or {name, dataBase64} lists the physical faces of a TTC or OTC up to 32 MiB in collection order, without creating a drawing or installing fonts. Returns {collection: true, sha256, faces: [{index, family: text|null, style: text|null, namesPartial: bool, format: ttf|otf|null}]} or {collection: false} for a standalone file or a UFO source. Use index and sha256 as faceIndex and collectionSha256 when importing. Format is the indicated supported outline kind, not a guarantee of valid glyph outlines.",
             always,
             crate::font_import::list_faces
         ),
@@ -36,7 +36,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Font File Character Coverage",
             [],
             None,
-            "{path, faceIndex?} or {name, dataBase64, faceIndex?} reads the nominal Unicode characters of a selected standalone TTF, OTF, WOFF, or WOFF2 font or a physical TTC or OTC face, up to 32 MiB. Collection files require faceIndex from document.fontCollectionFaces; standalone files use zero. Returns {faceIndex, characters, coveragePartial}. The characters are in code-point order, limited to 131,072 mappings; some fonts have incomplete or symbol coverage. This does not create a drawing or install the font. Import checks actual visible outlines separately.",
+            "{path, faceIndex?} or {name, dataBase64, faceIndex?} reads the nominal Unicode characters of a selected standalone TTF, OTF, WOFF, or WOFF2 font, a physical TTC or OTC face, or a UFOZ archive, up to 32 MiB, or of a UFO folder at path. Collection files require faceIndex from document.fontCollectionFaces; other files use zero. Returns {faceIndex, characters, glyphs, coveragePartial, sourceSha256?}. For a UFO source, glyphs has the names of the glyphs without a character and sourceSha256 identifies the source read. For other fonts, glyphs is empty and sourceSha256 is omitted. The characters are in code-point order, limited to 131,072 mappings; some fonts have incomplete or symbol coverage. This does not create a drawing or install the font. Import checks actual visible outlines separately.",
             always,
             crate::font_import::coverage_query
         ),

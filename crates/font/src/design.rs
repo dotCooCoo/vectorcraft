@@ -492,12 +492,16 @@ pub fn validate_settings(letters: &Letters, family: &str, pairs: &str) -> Result
     validate_layout_settings(letters, pairs)
 }
 
+/// Returns whether a built-in glyph always reserves this name.
+pub fn is_reserved_glyph_name(name: &str) -> bool {
+    matches!(name, "space" | ".notdef") || name == crate::formats::glyph_name(' ')
+}
+
 /// Names used by the generated nominal glyphs and the font's built-in glyphs are reserved.
 pub fn validate_named_glyph_names<'a>(nominal: impl IntoIterator<Item = char>, named: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     let mut names: std::collections::BTreeSet<_> = nominal.into_iter().map(crate::formats::glyph_name).collect();
-    names.extend(["space".to_owned(), ".notdef".to_owned(), crate::formats::glyph_name(' ')]);
     for name in named {
-        if !names.insert(name.to_owned()) {
+        if is_reserved_glyph_name(name) || !names.insert(name.to_owned()) {
             return Err(format!("Use a distinct glyph name.\n{name}"));
         }
     }
@@ -1120,6 +1124,18 @@ fn unicode_ranges(chars: impl Iterator<Item = char>) -> [u32; 4] {
 mod tests {
     use super::*;
     use craft_geom::Shape;
+
+    #[test]
+    fn built_in_glyph_names_are_reserved_without_any_nominal_glyphs() -> Result<(), String> {
+        for name in [".notdef", "space", "uni0020"] {
+            assert!(is_reserved_glyph_name(name));
+            assert!(validate_named_glyph_names([], [name]).is_err());
+        }
+        assert!(!is_reserved_glyph_name("uni0041"));
+        validate_named_glyph_names([], ["uni0041", "space.alt"])?;
+        assert!(validate_named_glyph_names(['A'], ["uni0041"]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn windows_code_page_requires_printable_repertoire() {

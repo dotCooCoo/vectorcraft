@@ -4,8 +4,8 @@ use crate::cmd::{
 };
 pub use crate::font_audit::{GlyphFilter, MasterCompatibility, MasterOutline, NamedOutlineIssue, OutlineAudit, OutlineIssue, outline_audit};
 use crate::font_design::{GLYPH_LIMIT_ERROR, empty_glyph};
-pub use crate::font_design::{Letters, MAX_MAPPED_GLYPHS, error_subject};
-pub use crate::font_import::MAX_FONT_IMPORT_BYTES;
+pub use crate::font_design::{Letters, MAX_MAPPED_GLYPHS, error_subject, is_reserved_glyph_name};
+pub use crate::font_import::{MAX_FONT_IMPORT_BYTES, MAX_IMPORT_GLYPHS};
 pub use crate::font_kerning::{KerningClass, KerningClasses, PairAdjustment};
 pub use crate::font_metadata::FontMetadata;
 pub use crate::font_opentype::{Features, GlyphMetrics, Style, VariationSequence};
@@ -85,6 +85,11 @@ fn artboard_character(name: &str) -> Result<Option<char>, String> {
     Ok(name.chars().next().filter(|_| name.chars().count() == 1))
 }
 
+/// Whether a glyph without a character can have `name`.
+pub fn is_glyph_name(name: &str) -> bool {
+    (1..=63).contains(&name.len()) && !name.starts_with('.') && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_'))
+}
+
 /// Artboards with an explicit `glyph:` name identify glyphs independently of the Unicode cmap.
 /// Such glyphs can be reused by several variation sequences without creating nominal mappings.
 pub fn named_glyph_artboards(doc: &Document) -> Result<BTreeMap<&str, usize>, String> {
@@ -92,11 +97,7 @@ pub fn named_glyph_artboards(doc: &Document) -> Result<BTreeMap<&str, usize>, St
     for (index, board) in doc.artboards.iter().enumerate() {
         let Some(name) = board.name.trim().strip_prefix("glyph:") else { continue };
         let name = name.trim();
-        if name.is_empty()
-            || name.len() > 63
-            || name.starts_with('.')
-            || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_'))
-        {
+        if !is_glyph_name(name) {
             return Err(format!("Use a glyph name of 1 to 63 letters, digits, underscores or periods, starting without a period.\n{name}"));
         }
         if glyphs.insert(name, index).is_some() {
