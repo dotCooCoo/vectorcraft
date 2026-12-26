@@ -29,8 +29,11 @@ const MAX_COMPONENTS: usize = 8;
 /// The advances and coordinates that a font project holds.
 const UNITS: RangeInclusive<f64> = 0. ..=16000.;
 
+/// A parsed font source and the hash of what was read.
 pub(super) struct ReadSource {
+    /// The parsed font.
     pub font: FontSource,
+    /// The SHA-256 of the archive, or of the names, lengths and bytes of the files read from a folder.
     pub sha256: String,
 }
 
@@ -470,7 +473,7 @@ fn place(sheet: &mut GlyphSheet, glyph: Chosen<'_>) -> Result<Option<(char, Glyp
         sheet.board(board, width.max(80.), 0., 0.);
         return Ok(None);
     }
-    // A whole number of units keeps the rounding of every point.
+    // A whole number of units keeps whole coordinates whole.
     let shift = 20. - bounds.x0.floor();
     let rect = sheet.board(board, (bounds.x1 + shift + 20.).max(80.), 0., 0.);
     path.apply_affine(sheet.font_to_artboard(rect, shift));
@@ -575,8 +578,7 @@ fn within(value: Option<f64>, range: RangeInclusive<f64>) -> Option<i16> {
 
 fn font_metrics(source: &FontSource, baseline: u16, scale: f64) -> crate::font_opentype::FontMetrics {
     let units = |keys: &[&str], range: RangeInclusive<f64>| {
-        let value = keys.iter().find_map(|key| number(source.font_info.get(*key)));
-        within(value.map(|value| value * scale), range)
+        keys.iter().find_map(|key| within(number(source.font_info.get(*key)).map(|value| value * scale), range.clone()))
     };
     let use_typo = source
         .font_info
@@ -624,7 +626,16 @@ fn style(info: &BTreeMap<String, Value>) -> Style {
         "bold italic" | "bold oblique" => Some(Style::BoldItalic),
         _ => None,
     };
-    named("styleName").or_else(|| named("styleMapStyleName")).unwrap_or_default()
+    named("styleName").or_else(|| named("styleMapStyleName")).unwrap_or_else(|| {
+        let italic = match info.get("styleName") {
+            Some(value) => value
+                .as_str()
+                .and_then(|name| name.split_whitespace().next_back())
+                .is_some_and(|word| word.eq_ignore_ascii_case("italic") || word.eq_ignore_ascii_case("oblique")),
+            None => number(info.get("italicAngle")).is_some_and(|angle| angle != 0.),
+        };
+        if italic { Style::Italic } else { Style::Regular }
+    })
 }
 
 /// The names and links of the source, without those that a font project cannot store.

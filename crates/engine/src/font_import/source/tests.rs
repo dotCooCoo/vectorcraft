@@ -104,6 +104,15 @@ fn selection_bit_seven_prefers_typographic_vertical_metrics() -> Result<(), Stri
 }
 
 #[test]
+fn a_vertical_metric_out_of_range_gives_way_to_the_next_one() -> Result<(), String> {
+    let info = "<dict><key>openTypeHheaAscender</key><integer>17000</integer>\
+                <key>openTypeOS2TypoAscender</key><integer>900</integer></dict>";
+    let source = read(&font(&[("A", "0041", BOX)], &[("fontinfo.plist", info)]))?;
+    assert_eq!(saved(&import(&source, "A", &[])?)?.1.font_metrics.ascent, Some(900));
+    Ok(())
+}
+
+#[test]
 fn components_become_rules_only_when_a_recipe_can_hold_them() -> Result<(), String> {
     let accented = "<component base='A'/><component base='acute' xOffset='20' yOffset='100'/>";
     let mirrored = "<component base='A' xScale='-1' xOffset='300'/>";
@@ -340,11 +349,30 @@ fn the_style_of_the_family_comes_before_the_style_map() -> Result<(), String> {
         ("Bold Italic", "italic", Style::BoldItalic),
         ("Regular", "bold", Style::Regular),
         ("Semibold Italic", "bold italic", Style::BoldItalic),
+        ("Medium Italic", "regular", Style::Regular),
         ("Light", "regular", Style::Regular),
     ] {
         let info = format!("<dict><key>styleName</key><string>{name}</string><key>styleMapStyleName</key><string>{map}</string></dict>");
         let source = read(&font(&[("A", "0041", BOX)], &[("fontinfo.plist", info.as_str())]))?;
         assert_eq!(saved(&import(&source, "A", &[])?)?.1.style, expected, "{name}, {map}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unmapped_style_uses_the_final_word_or_the_angle_when_unnamed() -> Result<(), String> {
+    for (entries, expected) in [
+        ("<key>styleName</key><string>Medium Italic</string><key>italicAngle</key><integer>-12</integer>", Style::Italic),
+        ("<key>styleName</key><string>Medium oBliQuE  </string><key>styleMapStyleName</key><string>Medium</string>", Style::Italic),
+        ("<key>styleName</key><string>Italic Medium</string><key>italicAngle</key><integer>-12</integer>", Style::Regular),
+        ("<key>italicAngle</key><real>-0.5</real>", Style::Italic),
+        ("<key>italicAngle</key><integer>0</integer>", Style::Regular),
+        ("<key>italicAngle</key><string>-12</string>", Style::Regular),
+        ("", Style::Regular),
+    ] {
+        let info = format!("<dict>{entries}</dict>");
+        let source = read(&font(&[("A", "0041", BOX)], &[("fontinfo.plist", info.as_str())]))?;
+        assert_eq!(saved(&import(&source, "A", &[])?)?.1.style, expected, "{entries}");
     }
     Ok(())
 }

@@ -35,8 +35,8 @@ const COVERAGE_CMD: &str = "document.fontFileCoverage";
 const STANDALONE: &str = "Choose a standalone TTF, OTF, WOFF, or WOFF2 font.";
 const NO_FACE: &str = "The font file has no face at that index.";
 
-/// An immutable, bounded font selected for browsing its physical faces and nominal mappings.
-/// Browsing uses these bytes, and an inline outline import can use the same contents.
+/// An immutable, bounded font selected for browsing its physical faces, nominal mappings and named glyphs.
+/// Browsing uses the contents that were read once. An inline outline import uses the same bytes.
 #[derive(Clone)]
 pub struct FontOutlineBrowse {
     name: String,
@@ -134,6 +134,7 @@ impl FontOutlineBrowse {
         self.faces.as_ref().map(|_| craft_font_store::sha256_hex(&self.bytes))
     }
 
+    /// The mapped characters of a face, and the glyphs without a character of a UFO source.
     pub fn coverage(&self, face_index: u32) -> crate::Result<FontOutlineCoverage> {
         if self.faces.as_ref().is_some_and(|faces| faces.get(face_index as usize).is_none_or(|face| face.sfnt_format.is_none())) {
             return Err(bad(COVERAGE_CMD, "Choose a supported face from the font collection."));

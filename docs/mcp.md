@@ -642,16 +642,19 @@ folder. In Create Font, choose a UFOZ archive like any other font, or use
 **Browse UFO font folder** on the desktop. The font browser lists the
 characters, and below them the glyphs that have a name and no character.
 A character gets a `U+` artboard, and a named glyph gets an artboard named
-`glyph:` and its name, as wide as its advance. The drawing keeps the family,
-the style, the font information, the vertical metrics, the advances and the
-kerning of the chosen characters. Kerning groups become kerning classes.
-A glyph that only places other chosen characters becomes a component rule
+`glyph:` and its name, as wide as its advance. A named glyph needs an advance
+above zero and an outline whose center lies inside that advance. The drawing
+keeps the family, the style, the font information, the vertical metrics, the
+advances and the kerning of the chosen characters. Kerning groups become
+kerning classes. A group that Create Font cannot store as a class becomes
+individual pairs. A glyph that only places other chosen characters becomes a component rule
 with an empty artboard. Scaled, rotated or mirrored components, components
 of glyphs that are not chosen, and recipes that Create Font cannot store
 become outlines. All values are scaled to 1,000 units per em, and the
 offsets in component rules are rounded to whole units. Import omits
 anchors, OpenType features, guidelines, images, other layers and the kerning
-of named glyphs. An open contour stops the import with the name of its glyph.
+of named glyphs. It skips contours of a single point. Any other open contour
+stops the import with the name of its glyph.
 
 `document.importFontOutlines` accepts `characters` and either a local
 `path` or both `name` and `dataBase64`. It returns the new document
