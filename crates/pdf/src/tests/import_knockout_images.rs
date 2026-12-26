@@ -393,6 +393,7 @@ fn a_soft_mask_of_a_jpeg_image_in_a_knockout_group_hides_the_art_below_it_unless
         ("", "", true, 1, YELLOW),
         (CUT, "", true, 0, YELLOW),
         ("", "/S gs", true, 1, GREEN),
+        (CUT, "/S gs", true, 1, GREEN),
     ];
     for (space, components) in [("/DeviceRGB", 3), ("/DeviceGray", 1)] {
         for (clip, state, in_form, masked, clear) in cases {
@@ -420,8 +421,9 @@ fn a_soft_mask_of_a_jpeg_image_in_a_knockout_group_hides_the_art_below_it_unless
             let d = import(&file).unwrap();
             let what = format!("{space} {clip} {state} {in_form}");
             assert_eq!(d.images.values().filter(|blob| blob.mime == "image/jpeg").count(), 1, "{what}");
-            // An image whose mask is a shape is alone in a group that does not knock out.
-            let grouped = usize::from(!state.is_empty());
+            // An image whose mask is a shape is alone in a group that does not knock out. In the form with a
+            // soft mask that group is the form, and holds the image in its clip group.
+            let grouped = usize::from(!state.is_empty() && !(in_form && clip == CUT));
             assert_eq!(masked_images(&d), (masked, grouped), "{what}");
             let drawn = render_artboard(&d);
             for (at, want) in [(5, GREEN), (20, clear), (80, GREEN), (150, YELLOW)] {

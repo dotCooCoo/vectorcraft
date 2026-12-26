@@ -840,6 +840,47 @@ impl<'p> Builder<'p> {
             && self.takes_mask(only, mask)
     }
 
+    /// Would a transparency that a form ending now has round its only object `only` change what the art of a
+    /// knockout group shows below it? Straight in a knockout group it would, and further in one when `only`
+    /// has a soft mask: left on it in the form, the mask lessens what the forms round it knock out.
+    fn form_shows_below(&self, only: &Node) -> bool {
+        self.open_groups.draws_elements() || (self.open_groups.in_knockout() && self.has_soft_mask(only))
+    }
+
+    /// Can the group `only`, all the art of a form in a knockout group, take the transparency of the form
+    /// ([`Self::merged`]): its opacity and `mask`, and its blend mode (`blends`) and isolation (`isolates`) if
+    /// it has them? It can when it has a knockout flag or a soft mask of its own, and has no blend mode
+    /// where the form's would replace it. A clip group with a soft mask is one too, such as a gradient cut
+    /// at its ends. In a form that isolates, a blend mode of `only` has nothing to blend with. A blend mode
+    /// of the form stays off a group with a mask, which is drawn in Normal mode in a knockout group.
+    fn takes_form(&mut self, only: &Node, blends: bool, isolates: bool, mask: Option<&OpacityMask>) -> bool {
+        let NodeKind::Group { clip, .. } = only.kind else { return false };
+        self.form_shows_below(only)
+            && (self.has_soft_mask(only) || (!clip && only.knockout != Knockout::Neutral))
+            && (only.blend == BlendMode::Normal || !(blends || isolates))
+            && (only.extras().mask.is_none() || !blends)
+            && self.takes_mask(only, mask)
+    }
+
+    /// The group `only` of a form with the opacity, blend mode, mask and isolation of the form
+    /// ([`Self::takes_form`]). It stays one element of the knockout group: its objects do not knock each
+    /// other out unless it is a knockout group.
+    fn merged(&mut self, only: &Node, opacity: f32, blend: BlendMode, mask: Option<OpacityMask>, isolate: bool) -> Node {
+        let mut only = only.clone();
+        only.opacity *= opacity;
+        only.isolate |= isolate;
+        if blend != BlendMode::Normal {
+            only.blend = blend;
+        }
+        if only.knockout == Knockout::Neutral {
+            only.knockout = Knockout::Off;
+        }
+        match mask {
+            Some(m) => self.through_group_mask(only, m),
+            None => only,
+        }
+    }
+
     /// Does an object that is all of `art`, in the clips of a form in a knockout group, take the blend mode,
     /// isolation (`isolate`) and `mask` of the form in the clips, as it does without them? One with
     /// a blend mode that the form's would replace does not, nor one whose fills and strokes show through
@@ -847,7 +888,7 @@ impl<'p> Builder<'p> {
     /// so when other art is below the clipped object ([`GROUP_SHOWS_BELOW`]).
     fn folds_in_clips(&mut self, children: &[Arc<Node>], art: &[Arc<Node>], blend: BlendMode, isolate: bool, mask: Option<&OpacityMask>) -> bool {
         let [only] = art else { return false };
-        if !self.open_groups.draws_elements() || only.is_container() {
+        if !self.form_shows_below(only) || only.is_container() {
             return false;
         }
         if !isolate && children.first().is_some_and(|n| Arc::ptr_eq(n, only)) && self.takes_group(only, blend, isolate, mask) {
@@ -1062,9 +1103,7 @@ impl<'p> Builder<'p> {
                 let composited = opacity < 0.999 || blend != BlendMode::Normal || mask.is_some() || isolate;
                 let inner = !knockout && self.knock_out_inner_groups(&mut children);
                 let (depth, art) = clip_chain(&children);
-                let merges = composited
-                    && self.open_groups.draws_elements()
-                    && matches!(art, [only] if takes_transparency(only, blend != BlendMode::Normal, isolate) && self.takes_mask(only, mask.as_ref()));
+                let merges = composited && matches!(art, [only] if self.takes_form(only, blend != BlendMode::Normal, isolate, mask.as_ref()));
                 // The opacity of the form goes to an object that blends in a clip, as it does without the
                 // clip: left on a group round the clip, it keeps the object from the art below.
                 let reaches_in = composited
@@ -1114,16 +1153,7 @@ impl<'p> Builder<'p> {
                     // of patches too: left in this group, it does not blend with the art below.
                     Some(self.folded(only, opacity, blend, mask, isolate))
                 } else if merges && let [only] = children.as_slice() {
-                    let mut only = (**only).clone();
-                    only.opacity *= opacity;
-                    only.isolate |= isolate;
-                    if blend != BlendMode::Normal {
-                        only.blend = blend;
-                    }
-                    Some(match mask {
-                        Some(m) => self.through_group_mask(only, m),
-                        None => only,
-                    })
+                    Some(self.merged(only, opacity, blend, mask, isolate))
                 } else if let [only] = children.as_slice()
                     && matches!(only.kind, NodeKind::Group { clip: false, .. })
                     && only.knockout == Knockout::On
@@ -3781,19 +3811,6 @@ fn composites_art(n: &Node) -> bool {
 /// Is `n` a clip group or a plain neutral group, whose objects are drawn as those of the group round it?
 fn leaves_art_apart(n: &Node) -> bool {
     n.passes_knockout_through() || (matches!(n.kind, NodeKind::Group { clip: true, .. }) && n.has_default_transparency())
-}
-
-/// Can `n`, all the art of a form in a knockout group, take the transparency of the form: its opacity,
-/// and its blend mode (`blends`) and isolation (`isolates`) if it has them? Its mask is for
-/// [`Builder::takes_mask`] to tell. It can when it is a group with a knockout flag of its own, and has no
-/// blend mode where the form's would replace it. In a form that isolates, a blend mode of `n` has nothing
-/// to blend with. A blend mode of the form stays off a group with a mask, which is drawn in Normal mode in
-/// a knockout group.
-fn takes_transparency(n: &Node, blends: bool, isolates: bool) -> bool {
-    matches!(n.kind, NodeKind::Group { clip: false, .. })
-        && n.knockout != Knockout::Neutral
-        && (n.blend == BlendMode::Normal || !(blends || isolates))
-        && (n.extras().mask.is_none() || !blends)
 }
 
 /// Does `m` hide all that is outside its art? Its art drawn through another mask then masks as both do

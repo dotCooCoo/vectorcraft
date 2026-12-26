@@ -20,7 +20,8 @@ const WHITE: [u8; 3] = [255; 3];
 /// `ops`. /X1 is the group `inner`: its flags, the width of its box and what it draws. The graphics states
 /// /H and /Q are 50% and 25% opaque, /M multiplies, and /HM and /QM do both. The soft mask of /S is 50%
 /// left of x = 30, that of /B hides what is right of x = 60, and that of /G goes from 25% at x = 0 to 75%
-/// at x = 100. The pattern /L is a blue gradient along the same line.
+/// at x = 100. The pattern /L is a blue gradient along the same line, and /C one that paints only from x = 10
+/// to 80.
 fn page(below: &str, knockout: bool, other: &str, ops: &str, inner: (&str, u32, &str)) -> ImportReport {
     page_with(below, knockout, &format!("{other} {ops}"), &[inner])
 }
@@ -36,9 +37,10 @@ fn page_with(below: &str, knockout: bool, ops: &str, forms: &[(&str, u32, &str)]
         )
     };
     let blue = gradient("/DeviceRGB", "0 0 1", "0 0 1");
+    let cut = blue.replace("[0 0 100 0] /Extend [true true]", "[10 0 80 0] /Extend [false false]");
     let mask = |i: usize| format!("/SMask << /S /Luminosity /G {} 0 R >>", x + forms.len() + i);
     let resources = format!(
-        "/XObject << {named} >> /Pattern << /L << /PatternType 2 /Shading {blue} >> >> /ExtGState << /H << /ca 0.5 /CA 0.5 >> /Q << /ca 0.25 >> /M << /BM /Multiply >> /HM << /ca 0.5 /BM /Multiply >> /QM << /ca 0.25 /BM /Multiply >> /S << {} >> /B << {} >> /G << {} >> >>",
+        "/XObject << {named} >> /Pattern << /L << /PatternType 2 /Shading {blue} >> /C << /PatternType 2 /Shading {cut} >> >> /ExtGState << /H << /ca 0.5 /CA 0.5 >> /Q << /ca 0.25 >> /M << /BM /Multiply >> /HM << /ca 0.5 /BM /Multiply >> /QM << /ca 0.25 /BM /Multiply >> /S << {} >> /B << {} >> /G << {} >> >>",
         mask(1),
         mask(2),
         mask(3)
@@ -143,23 +145,60 @@ fn a_masked_object_or_group_alone_in_a_masked_form_hides_the_art_of_a_knockout_g
     let d = page_with("", true, &format!("{UNDER} /S gs /X1 Do"), &[("", 100, "/B gs /X2 Do"), ("", 100, two)]).document;
     assert_colors(&d, &[(5, GREEN), (20, half), (40, GREEN), (55, [255, 0, 0]), (70, WHITE), (85, GREEN)]);
     assert_eq!((masks(&d), groups(&d, Knockout::Off)), (1, (vec![2], 0)));
+    // The same two drawn through that mask with no form of their own, in one masked form and in two.
+    let masked = format!("/B gs {two}");
+    for (outer, blue) in [(masked.as_str(), half), ("/S gs /X2 Do", quarter)] {
+        let r = page_with("", true, &format!("{UNDER} /S gs /X1 Do"), &[("", 100, outer), ("", 100, &masked)]);
+        assert!(!masks_apart(&r), "{outer}: {:?}", r.warnings);
+        assert_colors(&r.document, &[(5, GREEN), (20, blue), (40, GREEN), (55, [255, 0, 0]), (70, WHITE), (85, GREEN)]);
+        assert_eq!((masks(&r.document), groups(&r.document, Knockout::Off)), (1, (vec![2], 0)), "{outer}");
+    }
 }
 
-/// A form and its only object keep their masks and blend modes when both blend. The import warns when
-/// the form is over other art of the knockout group.
+/// An object that the import cuts with a clip group, a gradient that ends inside its path, hides the art below
+/// it in the same way: alone in a masked form, in two of them, and where the box of the inner form cuts it. So
+/// does a path that this box cuts.
+#[test]
+fn a_masked_object_in_a_clip_alone_in_a_masked_form_hides_the_art_of_a_knockout_group_below_it() {
+    let _held = crate::tests_import_fidelity::SHADINGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (eighth, quarter, half) = ([223, 223, 255], [191, 191, 255], [128, 128, 255]);
+    let gradient = "/B gs /H gs /Pattern cs /C scn 0 40 100 20 re f";
+    let path = "/B gs /H gs 0 0 1 rg 10 40 75 20 re f";
+    let nested = "/S gs /X2 Do";
+    for (outer, width, inner, blue) in
+        [(gradient, 100, "", quarter), (nested, 100, gradient, eighth), (nested, 75, gradient, eighth), (nested, 75, path, eighth)]
+    {
+        let r = page_with("", true, &format!("{UNDER} /S gs /X1 Do"), &[("", 100, outer), ("", width, inner)]);
+        let what = format!("{outer} {width} {inner}");
+        assert!(!masks_apart(&r), "{what}: {:?}", r.warnings);
+        assert_colors(&r.document, &[(5, GREEN), (20, blue), (45, half), (70, WHITE), (85, GREEN)]);
+        assert_eq!(masks(&r.document), 1, "{what}");
+    }
+}
+
+/// Does the import say that an object and its form have a mask each over other art of a knockout group?
+fn masks_apart(r: &ImportReport) -> bool {
+    r.warnings.iter().any(|w| w.contains("the two can't be one mask"))
+}
+
+/// A form and its only object keep their masks and blend modes when both blend. So do a form that blends and
+/// its only group, whether that blends or not. The import warns when the form is over other art of the
+/// knockout group.
 #[test]
 fn separate_soft_masks_over_other_art_of_a_knockout_group_are_noted() {
     let inner = ("", 100, "/B gs /QM gs 0 0 1 rg 10 40 70 20 re f");
-    let noted = |r: &ImportReport| r.warnings.iter().any(|w| w.contains("the two can't be one mask"));
-    for (other, warns) in [(UNDER, true), (BESIDE, false)] {
-        let r = page("", true, other, "/S gs /M gs /X1 Do", inner);
-        assert_eq!(noted(&r), warns, "{other}: {:?}", r.warnings);
-        let d = r.document;
-        assert_eq!(masks(&d), 2, "{other}");
-        assert_eq!(all(&d).iter().filter(|n| n.blend == BlendMode::Multiply).count(), 2, "{other}");
+    let group = ("", 100, "/B gs 0 0 1 rg 10 40 20 20 re f 1 0 0 rg 50 40 30 20 re f");
+    for (inner, blended) in [(inner, 2), (group, 1)] {
+        for (other, warns) in [(UNDER, true), (BESIDE, false)] {
+            let r = page("", true, other, "/S gs /M gs /X1 Do", inner);
+            assert_eq!(masks_apart(&r), warns, "{other} {}: {:?}", inner.2, r.warnings);
+            let d = r.document;
+            assert_eq!(masks(&d), 2, "{other} {}", inner.2);
+            assert_eq!(all(&d).iter().filter(|n| n.blend == BlendMode::Multiply).count(), blended, "{other} {}", inner.2);
+        }
+        let r = page("", true, UNDER, "/S gs /X1 Do", inner);
+        assert!(!masks_apart(&r), "{}: {:?}", inner.2, r.warnings);
     }
-    let r = page("", true, UNDER, "/S gs /X1 Do", inner);
-    assert!(!noted(&r), "{:?}", r.warnings);
 }
 
 /// Without a knockout group round it, the object in the box keeps its opacity and the form its own, and
