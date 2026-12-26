@@ -901,6 +901,26 @@ fn eraser_reports_a_path_too_complex_to_cut() {
     assert!((left.y0 - 110.0).abs() < 1e-6 && (left.y1 - 120.0).abs() < 1e-6, "{left:?}");
 }
 
+/// An L-shaped stroke goes around the bars of a complex path. The Eraser leaves the path intact, and
+/// the Blob Brush creates a separate path.
+#[test]
+fn eraser_and_blob_brush_leave_complex_bars_inside_the_strokes_bounds_alone() {
+    let mut s = session();
+    let blob = |s: &mut Session, p: &serde_json::Value| NodeId(s.execute("path.blob", p).unwrap()["id"].as_u64().unwrap());
+    let bars = blob(&mut s, &json!({"points": [[10, 10], [20, 10]], "size": 10}));
+    make_too_complex(&mut s, bars);
+    s.execute("select.set", &json!({"ids": [bars.0]})).unwrap();
+    let before = paths(&s);
+    let stroke = json!({"points": [[-50, -50], [-50, 600], [600, 600]], "size": 10});
+    assert_eq!(s.execute("path.eraseRegion", &stroke).unwrap(), json!({"ids": []}));
+    assert_eq!(paths(&s), before);
+
+    let new = blob(&mut s, &stroke);
+    assert_ne!(new, bars);
+    assert_eq!(paths(&s).len(), before.len() + 1);
+    assert_eq!(path(&s, bars), before[0].1);
+}
+
 /// The Eraser over a compound path too complex to cut is an error that changes nothing, also where it
 /// meets only a simple member. When that member is isolated it is cut, also by a marquee that covers
 /// the complex member, and the complex member stays as it is.

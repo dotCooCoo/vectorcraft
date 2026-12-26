@@ -747,15 +747,29 @@ pub(super) fn contours_near(pd: &PathData, region: &PathData) -> Option<PathData
     (near.len() < pd.subpaths.len()).then(|| PathData::new(near))
 }
 
-/// Whether the area that `pd` fills by `rule` overlaps `region`, a nonzero path. If the full path
-/// is refused, retry with the contours that meet the region's bounds. A refusal there is an error.
+/// Tests whether the fill of `pd` overlaps the nonzero `region` and retries with nearby contours if needed.
+/// After a final refusal, pads the tried contours' bounds to account for thin overlaps and returns false only if the
+/// intersection with the padded bounds succeeds and has an area of at most `1e-6`.
 pub(super) fn fills_part_of(pd: &PathData, rule: FillRule, region: &PathData) -> Result<bool> {
-    let covered = |pd: &PathData| {
+    let covered = |pd: &PathData, rule| {
         let hit = po::try_boolean(pd, rule, region, FillRule::NonZero, po::BoolOp::Intersect, po::DEFAULT_PRECISION)?;
         po::try_area(&hit, FillRule::NonZero)
     };
-    let area = covered(pd).or_else(|e| contours_near(pd, region).map_or(Err(e), |near| covered(&near)));
-    area.map(|area| area > 1e-6).map_err(refused)
+    let e = match covered(pd, rule) {
+        Ok(area) => return Ok(area > 1e-6),
+        Err(e) => e,
+    };
+    let near = contours_near(pd, region);
+    let e = match near.as_ref().map_or(Err(e), |near| covered(near, rule)) {
+        Ok(area) => return Ok(area > 1e-6),
+        Err(e) => e,
+    };
+    let pad = 10.0 * po::DEFAULT_PRECISION;
+    let bounds = near.as_ref().unwrap_or(pd).bounds().map(|bounds| craft_geom::shapes::rectangle(bounds.inflate(pad, pad)));
+    if bounds.is_some_and(|bounds| covered(&bounds, FillRule::NonZero).is_ok_and(|area| area <= 1e-6)) {
+        return Ok(false);
+    }
+    Err(refused(e))
 }
 
 /// The error for shapes that a boolean operation refuses.
