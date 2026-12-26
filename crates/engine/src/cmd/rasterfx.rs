@@ -681,7 +681,7 @@ pub(crate) fn raster_pixels(d: &Document, n: &Node, below: bool, members: bool) 
         let side = f64::from(vectorcraft_render::MAX_RASTER_SIDE);
         let size = vectorcraft_render::rasterize_bounds(d, &art).map(|b| {
             let r = r.at_document_ppi(d.raster_effects_ppi);
-            let b = effects::with_letters_room_of(&d.symbol_boxes(), std::slice::from_ref(&art), &r, b);
+            let b = effects::with_letters_room_of(&d.symbol_boxes(), std::slice::from_ref(&art), &r, b, None);
             let b = b.inflate(r.add_around, r.add_around);
             (effects::Rasterize::whole_pixels(b.width() * scale), effects::Rasterize::whole_pixels(b.height() * scale))
         });

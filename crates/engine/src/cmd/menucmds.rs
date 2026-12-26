@@ -1074,7 +1074,7 @@ pub(crate) fn rasterize_art(
         let symbols = doc.symbol_boxes();
         // Clamping the growth can shift the grid by a partial pixel at most once per axis.
         for _ in 0..3 {
-            let grown = vectorcraft_render::effects::with_letters_room_of(&symbols, &nodes, &clipped, b);
+            let grown = vectorcraft_render::effects::with_letters_room_of(&symbols, &nodes, &clipped, b, clip_bounds);
             let clamped = grown.intersect(clip_rect);
             let remeasure = (grown.x0 < clamped.x0 && clamped.x0 < b.x0) || (grown.y0 < clamped.y0 && clamped.y0 < b.y0);
             b = clamped;
@@ -1083,7 +1083,7 @@ pub(crate) fn rasterize_art(
             }
         }
     } else {
-        b = vectorcraft_render::effects::with_letters_room_of(&doc.symbol_boxes(), &nodes, &image, drawn).inflate(pad, pad);
+        b = vectorcraft_render::effects::with_letters_room_of(&doc.symbol_boxes(), &nodes, &image, drawn, None).inflate(pad, pad);
     }
     let scale = ppi / 72.0;
     // The image covers the bounds in whole pixels.

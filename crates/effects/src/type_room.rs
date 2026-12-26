@@ -18,6 +18,9 @@ use crate::{RASTERIZE, RasterFx, Rasterize, item_effects_in, outer_effects, pain
 /// leaves their places as they are, except where rounding decides a tie the other way.
 const PASSES: usize = 3;
 
+/// Takes the box of what a moved letter paints.
+type AddLetter<'a> = &'a mut dyn FnMut(Rect);
+
 /// Is the type in `n` (`n` itself, or a member of a group or layer) drawn as live type? Effects that
 /// reshape it, and perspective, draw outlines, and a Rasterize effect draws it on the pixels of an
 /// image of its own.
@@ -76,15 +79,22 @@ pub fn with_letters_room(symbols: &SymbolBoxes, n: &Node, b: Rect, left_out: &dy
 }
 
 /// `b`, the box of `nodes`, for the one image that Rasterize `r` makes of them all for output, without
-/// their template layers, with room for their letters as [`with_letters_room`] gives it.
-pub fn with_letters_room_of(symbols: &SymbolBoxes, nodes: &[Node], r: &Rasterize, b: Rect) -> Rect {
+/// their template layers, with room for their letters as [`with_letters_room`] gives it. With `clip`,
+/// the image shows only the art in that box, and letters outside it need no room.
+pub fn with_letters_room_of(symbols: &SymbolBoxes, nodes: &[Node], r: &Rasterize, b: Rect, clip: Option<Rect>) -> Rect {
     if !(r.anti_alias && r.hinted) {
         return b;
     }
     let left_out = |n: &Node| n.hidden_by_view(true, true);
+    let shows = |letter: Rect| clip.is_none_or(|c| letter.x0 < c.x1 && c.x0 < letter.x1 && letter.y0 < c.y1 && c.y0 < letter.y1);
     grown(symbols, (&[], r), b, &|view, add| {
         let mut letters = MovedLetters::new(symbols, view, &left_out);
-        nodes.iter().for_each(|n| letters.member(n, add));
+        let mut add_shown = |letter: Rect| {
+            if shows(letter) {
+                add(letter);
+            }
+        };
+        nodes.iter().for_each(|n| letters.member(n, &mut add_shown));
     })
 }
 
@@ -101,7 +111,7 @@ pub fn most_letters_room(fx: &[RasterFx], ppi: f64) -> f64 {
 
 /// `b` with room for the boxes that `letters` gives for the grid of an image of Rasterize `r`, which
 /// is made over `b` as far as the effects `before` spread it.
-fn grown(symbols: &SymbolBoxes, (before, r): (&[RasterFx], &Rasterize), b: Rect, letters: &dyn Fn(Affine, &mut dyn FnMut(Rect))) -> Rect {
+fn grown(symbols: &SymbolBoxes, (before, r): (&[RasterFx], &Rasterize), b: Rect, letters: &dyn Fn(Affine, AddLetter<'_>)) -> Rect {
     let line = 72.0 / symbols.document().raster_ppi();
     let cell = r.cell(line);
     // A letter moves by half a pixel at most: one farther past the edge is not in `b`.

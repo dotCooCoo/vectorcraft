@@ -386,25 +386,38 @@ fn a_clipped_rasterize_image_has_room_for_the_letters_on_its_own_pixels() {
     }
 }
 
+/// A bar below `clipBounds`, 30 pt or less than a point past its lower edge, adds no column.
 #[test]
-fn a_clipped_rasterize_image_has_room_after_the_grid_origin_moves() -> std::result::Result<(), Box<dyn std::error::Error>> {
+fn a_letter_below_the_clip_does_not_widen_the_rasterize_image() {
+    for bottom in [1, 30] {
+        let (d, group) = barred_group(10.25);
+        let mut s = Session::new();
+        s.add_document(d, None);
+        let params = json!({"ids": [group.0], "ppi": 72, "antiAlias": "type", "clipBounds": [0.5, 0, 60, bottom]});
+        let made = s.execute("object.rasterize", &params).unwrap();
+        assert_eq!(made["width"], 19, "clipped at {bottom}");
+    }
+}
+
+/// A letter that passes the left edge moves the start of the image to the edge of `clipBounds`, between
+/// the pixels it was measured on, and the letter at the right edge has room on the new pixels.
+#[test]
+fn a_clipped_rasterize_image_has_room_after_the_grid_origin_moves() {
     use craft_geom::Affine;
 
     let (mut d, group) = barred_group(10.25);
-    let bar = d.node(group).and_then(|n| n.children()).and_then(|children| children.first()).ok_or("missing bar")?;
-    let mut left = bar.as_ref().clone();
+    let mut left = (*d.node(group).unwrap().children().unwrap()[0]).clone();
     left.id = d.alloc_id();
-    // The reflected bar ends on the left at 1/12 and snaps out to -1/6 on the grid starting at 0.
+    // The reflected bar ends on the left at 1/12 and is drawn from -1/6 on the pixels that start at 0.
     left.transform(Affine::translate((19.5, 0.0)) * Affine::scale_non_uniform(-1.0, 1.0), false);
-    d.insert(Some(group), 0, left)?;
+    d.insert(Some(group), 0, left).unwrap();
 
     let mut s = Session::new();
     s.add_document(d, None);
     let params = json!({"ids": [group.0], "ppi": 72, "antiAlias": "type", "padding": 0, "clipBounds": [-0.5, 0, 60, 60]});
-    let made = s.execute("object.rasterize", &params)?;
-    // The right bar snaps to 10 1/2 on the grid starting at -1/2 and ends at 19 2/3, past column 20.
+    let made = s.execute("object.rasterize", &params).unwrap();
+    // On the pixels that start at -1/2, the right bar is drawn at 10 1/2 and ends at 19 2/3, past column 20.
     assert_eq!(made["width"], 21);
-    Ok(())
 }
 
 #[test]
