@@ -2778,8 +2778,9 @@ impl Writer<'_> {
     }
 
     /// Whether `n` has no SVG output of its own, even when hidden objects are kept.
-    /// Empty geometry and missing symbol instances qualify only without an enabled opacity mask
-    /// or visible raster effect.
+    /// Empty geometry, missing symbol instances and images with neither pixels nor a file to name
+    /// qualify only without an enabled opacity mask or visible raster effect. A colorized image
+    /// without pixels never names its file.
     fn writes_nothing(&self, n: &Node) -> bool {
         n.is_guide()
             || n.is_template()
@@ -2789,6 +2790,11 @@ impl Writer<'_> {
                     NodeKind::Path { path, .. } => path.is_empty(),
                     NodeKind::Compound { children, .. } => !children.iter().any(|c| c.visible && c.path_data().is_some_and(|p| !p.is_empty())),
                     NodeKind::SymbolInstance { symbol, .. } => self.symbol_lookup.symbol(symbol).is_none(),
+                    NodeKind::Image(im) if !n.is_distorted_image() => {
+                        let im = self.doc.shown_image(n, im);
+                        self.doc.image_blob(&im).is_none_or(|b| b.bytes.is_empty())
+                            && (im.link.is_none() || matches!(n.extras().colorize.as_deref(), Some(Paint::Solid { .. })))
+                    }
                     _ => false,
                 })
     }

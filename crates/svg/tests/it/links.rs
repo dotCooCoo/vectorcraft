@@ -8,7 +8,7 @@ use craft_svg::tree::draw::resvg;
 use craft_svg::tree::usvg::roxmltree;
 use serde_json::json;
 use vectorcraft_color::{Color, Paint};
-use vectorcraft_doc::{Appearance, Document, Effect, Knockout, LayerColor, Node, NodeKind, RepeatSpec, Symbol};
+use vectorcraft_doc::{Appearance, Document, Effect, ImageObject, Knockout, LayerColor, Node, NodeKind, RepeatSpec, Symbol};
 use vectorcraft_svg::{ExportOptions, Output, export, export_full, import};
 
 const OUTER: &str = "https://example.com/outer";
@@ -179,6 +179,44 @@ fn a_linked_member_that_writes_nothing_does_not_split_the_group_link() {
         let svg = export(&d, &ExportOptions::default());
         assert_eq!(svg.matches("<a ").count(), 1, "missing symbol {missing_symbol}: {svg}");
         assert_eq!(leads(&svg), [[OUTER], [OUTER]], "missing symbol {missing_symbol}: {svg}");
+    }
+}
+
+/// An image without pixels writes nothing unless its file can be named, which a colorized one never
+/// does: only the image that names its file has a link of its own.
+#[test]
+fn a_linked_image_splits_the_group_link_only_when_it_is_written() {
+    for (what, file, colorized, written) in [
+        ("missing", None, false, false),
+        ("missing and colorized", Some("photo.png"), true, false),
+        ("missing with a file", Some("photo.png"), false, true),
+    ] {
+        let mut d = Document::new(100.0, 40.0);
+        let im = ImageObject {
+            key: "missing".into(),
+            width: 10,
+            height: 10,
+            xf: Affine::translate((25.0, 10.0)),
+            link: file.map(Into::into),
+            placement: Default::default(),
+            pixels: None,
+        };
+        let mut image = Node::new(d.alloc_id(), NodeKind::Image(Box::new(im)));
+        if colorized {
+            image.extras_mut().colorize = Some(Box::new(Paint::solid(Color::rgb8(200, 0, 0))));
+        }
+        link(&mut image, INNER);
+        let members = vec![square(&mut d, 5.0, ""), Arc::new(image), square(&mut d, 45.0, "")];
+        let mut g = Node::group(d.alloc_id(), members);
+        link(&mut g, OUTER);
+        add(&mut d, g);
+        let svg = export(&d, &ExportOptions::default());
+        assert_eq!(leads(&svg), [[OUTER], [OUTER]], "{what}: {svg}");
+        assert_eq!(svg.matches("<a ").count(), if written { 3 } else { 1 }, "{what}: {svg}");
+        let xml = roxmltree::Document::parse(&svg).unwrap();
+        let image = xml.descendants().find(|n| n.has_tag_name(("http://www.w3.org/2000/svg", "image")));
+        let own = image.and_then(|n| n.ancestors().find(|a| a.tag_name().name() == "a")).and_then(href);
+        assert_eq!(own, written.then_some(INNER), "{what}: {svg}");
     }
 }
 
