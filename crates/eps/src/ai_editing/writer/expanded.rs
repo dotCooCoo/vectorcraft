@@ -202,7 +202,8 @@ impl Writer<'_> {
     /// any of them is baked, and stay charged when baking leaves fewer or the art is left out. The
     /// objects that baking adds to unbaked art are charged after it, those of type baked in place among
     /// them. If that charge fails, later instances of the same symbol that need baking in place are
-    /// skipped before placement or charging.
+    /// skipped before placement or charging. Other art is charged for its type as if each 9-slice cell
+    /// had a piece of it, and that charge falls to what baking made of the pieces that there are.
     fn place_expanded_instance(&mut self, n: &Node, symbol: &str, xf: Affine, source: &Arc<Node>, on_layers: bool) -> Option<(Arc<Node>, StyledMap)> {
         let live = self.placing_doc(symbol);
         let map = live.symbol_slice_map(symbol, xf);
@@ -239,6 +240,9 @@ impl Writer<'_> {
                 self.over_budget_baked_symbols.insert(symbol.to_owned());
                 return None;
             }
+        } else if type_objects > 0 {
+            let least = charged.saturating_sub(type_objects);
+            self.symbol_nodes = self.symbol_nodes.saturating_sub(charged.saturating_sub(count(&art).max(least)));
         }
         Some((art, lent))
     }
@@ -494,6 +498,40 @@ mod tests {
         assert_eq!(w.symbol_nodes, start + 25);
         assert!(w.place_expanded_instance(&one, "Badge", xf, &doc.symbols[0].art, true).is_none());
         assert_eq!(w.symbol_nodes, start + 25);
+    }
+
+    /// Type that lies in one 9-slice cell counts as the objects that baking makes of its one piece, not as
+    /// those of a piece in each of the nine cells.
+    #[test]
+    fn type_in_one_cell_is_charged_as_one_piece() {
+        use vectorcraft_doc::{AppearanceItem, CharStyle, FillLayer, TextObject};
+
+        let mut live = Document::new(300.0, 300.0);
+        let frame = square(&mut live, Rect::new(0.0, 0.0, 100.0, 100.0));
+        let style = CharStyle { size: 8.0, fill: Paint::solid(Color::BLACK), ..CharStyle::default() };
+        let text = TextObject::point(craft_geom::Point::new(4.0, 15.0), "Il", style);
+        let mut text = Node::new(live.alloc_id(), NodeKind::Text(Box::new(text)));
+        let effects = vec![fx("path.offsetPath", serde_json::json!({"offset": 1.0}))];
+        let fill = FillLayer { effects, ..FillLayer::new(Paint::solid(Color::BLACK)) };
+        text.appearance = Appearance { items: vec![AppearanceItem::Fill(fill)], effects: vec![], contents_index: Some(1) }.into();
+        let outlines = vectorcraft_effects::bake_art(&mut live.clone(), &text).expect("the Offset Path is baked");
+        let (id, frame) = (live.alloc_id(), Arc::new(frame));
+        let art = Arc::new(Node::group(id, vec![frame.clone(), Arc::new(text)]));
+        live.symbols.push(Symbol { dynamic: false, name: "Badge".into(), art });
+        live.set_symbol_nine_slice("Badge", Some(SymbolNineSlice::default()));
+        let mut doc = live.clone();
+        doc.symbols[0].art = Arc::new(Node::group(id, vec![frame, Arc::new(outlines)]));
+
+        let (one, xf) = wide_instance(&mut doc);
+        let mut w = Writer::new(&doc, Affine::IDENTITY, (0.0, 0.0));
+        w.live = &live;
+        w.unbaked_type = super::super::styles::unbaked_type(&live);
+        assert!(w.unbaked_type.contains_key("Badge"), "the type is baked where the instance puts it");
+        for times in 1..=2 {
+            let (art, lent) = w.place_expanded_instance(&one, "Badge", xf, &doc.symbols[0].art, true).expect("room for the instance");
+            assert_eq!(lent.len(), 1, "one piece of type");
+            assert_eq!(w.symbol_nodes, times * art.count_with_masks() as u64);
+        }
     }
 
     /// An override that causes an unsliced instance to bake in place charges for placed and added
