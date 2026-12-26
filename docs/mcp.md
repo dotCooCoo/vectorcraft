@@ -12964,7 +12964,7 @@ as it is, except when it paints a fill, stroke or type frame with transparency, 
 layer above would cover, and it and all visible art in the
 layer are targets (the layer's id, or all of its objects). The layer then flattens as a clip group does and stops being
 a clipping layer. An opaque fill, stroke or type frame does not make it flatten when the layer, or a visible fill or
-stroke of the layer that has a paint, has a `distort.transform` effect with `random` on. Its visible sublayers become
+stroke of the layer that has a paint, has a visible `distort.transform` effect with `random` on. Its visible sublayers become
 part of the flat art, with their opacity, blend modes and opacity
 masks. Art below it stays out of the layer, and is flattened on its own, when it is in a layer that prints,
 shows or is a template where this one differs, or when one of the two layers or a layer around one of them has
