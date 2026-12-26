@@ -3575,8 +3575,9 @@ the retained font can draw only as separate letters. The replacement of a span t
 divided over them by VectorCraft's own rule: where the glyphs draw its characters, each line and style takes those its
 glyphs draw, and otherwise each takes a share of its whole words, or lines alone take whole characters when there are
 fewer words than lines. A replacement that can't be divided goes to the first line or style that shows something, and
-the text of an invisible glyph goes to the visible one after it; it stays with the invisible one where the visible
-glyphs are in a retained embedded font and can't draw the whole replacement, and those come in as outlines. Where
+the text of an invisible glyph goes to the visible one after it. Where the visible glyphs are in a retained embedded
+font and can't draw the whole replacement, the invisible glyphs keep all of it, and the visible ones, before or after
+them, come in as outlines. Where
 other art, a clip or a transparency change comes between its glyphs, only the glyphs before that share the replacement.
 Strokes drawn after that over every glyph of a part, all alike, come in as editable type of their own with the text of
 that part. Strokes over only some glyphs of the part, or unlike each other, come in as outlines, and so does a glyph

@@ -791,6 +791,37 @@ fn a_visible_glyph_that_draws_only_part_of_the_replacement_leaves_it_in_invisibl
     assert!(path_ink(&report).is_some_and(|ink| ink.x0 < 100.0), "the visible B is an outline");
 }
 
+/// A painted ordinary space on the line of the invisible type, after it, before it or back over it, doesn't
+/// take the replacement away from that type, and the visible letter after the space is an outline.
+#[test]
+fn a_painted_space_on_the_invisible_line_leaves_the_replacement_there_in_a_kept_font() {
+    for (replacement, show) in [
+        ("A", "3 Tr (A) Tj 0 Tr ( B) Tj"),
+        ("A", "0 Tr ( ) Tj 3 Tr (A) Tj 0 Tr (B) Tj"),
+        ("i", "3 Tr (i) Tj 0 Tr 1 0 0 1 20 700 Tm ( B) Tj"),
+    ] {
+        let content = format!("/Span << /ActualText ({replacement}) >> BDC {show} EMC");
+        let report = import_with_report(&kept_pdf(&content), &ImportOptions::default()).unwrap();
+        assert_eq!(lines(&report), [replacement], "{content}: {:?}", report.warnings);
+        assert!(texts(&report)[0].first_style().fill.is_none(), "{content}: the type is invisible");
+        assert!(path_ink(&report).is_some(), "{content}: the visible B is an outline");
+        assert!(!report.warnings.iter().any(|w| w == crate::CONFLICTING_GLYPHS_NOTE), "{content}: {:?}", report.warnings);
+    }
+}
+
+/// Visible glyphs that draw only the start of the replacement are outlines also where the invisible glyph
+/// comes after them. The invisible type keeps the whole text.
+#[test]
+fn visible_glyphs_before_an_invisible_one_leave_the_replacement_to_it_in_a_kept_font() {
+    let content = "/Span << /ActualText (ABC) >> BDC 0 Tr (AB) Tj 3 Tr 0 -100 Td (C) Tj EMC";
+    let report = import_with_report(&kept_pdf(content), &ImportOptions::default()).unwrap();
+    assert_eq!(lines(&report), ["ABC"], "{:?}", report.warnings);
+    assert!(texts(&report)[0].first_style().fill.is_none());
+    let second = 20.0 + kept_glyph('A').1 * 0.02;
+    assert!(path_ink(&report).is_some_and(|ink| ink.x0 < second && ink.x1 > second), "the visible A and B are outlines");
+    assert!(!report.warnings.iter().any(|w| w == crate::CONFLICTING_GLYPHS_NOTE), "{:?}", report.warnings);
+}
+
 /// A space drawn with the outline of a W counts toward the replacement. The visible line takes the text
 /// when it includes the space. Otherwise the invisible line keeps the text and both marks are outlines.
 #[test]

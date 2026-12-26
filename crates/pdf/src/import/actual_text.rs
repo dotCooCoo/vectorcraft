@@ -80,6 +80,9 @@ pub(super) struct ActualText {
     shown: HashMap<usize, Vec<Place>>,
     /// The last part of the replacement went to an invisible glyph, so its text draws no other.
     unseen: bool,
+    /// Only invisible glyphs take the replacement, and the visible ones beside them in a font kept with the
+    /// document are outlines ([`Builder::text_for_seen`]): no line lacks a glyph for it ([`Self::undrawn`]).
+    unseen_keeps: bool,
     /// The origins of the invisible glyphs placed so far ([`Self::hidden_at`]).
     unseen_at: HashSet<[u64; 2]>,
     /// Whether the type of a space of a font [draws it](Builder::space_shows), by font and glyph.
@@ -541,10 +544,11 @@ impl ActualText {
     /// though the file did not draw them there.
     /// Returns `false` after a mismatch, since the caller marks that glyph's line and later
     /// lines with painted glyphs with ink as conflicting through [`Self::draws`], and on a line
-    /// after the last part's ([`Cursor::continued`]), which holds none of its characters.
+    /// after the last part's ([`Cursor::continued`]), which holds none of its characters. So it does where
+    /// invisible type keeps the replacement ([`Self::unseen_keeps`]), which shows none of it.
     pub(super) fn undrawn(&self) -> bool {
         let cursor = &self.cursor;
-        self.active() && self.kept && !cursor.mismatched && !cursor.continued && cursor.drawn < cursor.part_ink_end
+        self.active() && self.kept && !self.unseen_keeps && !cursor.mismatched && !cursor.continued && cursor.drawn < cursor.part_ink_end
     }
 
     /// How many glyphs of the owner's span wait to be placed.
@@ -1207,7 +1211,8 @@ impl Builder<'_> {
     }
 
     /// Visible glyphs take the replacement when they can draw it all. In a kept font, invisible glyphs
-    /// otherwise keep it and the visible glyphs come in as outlines or art when all Type 3 art is read.
+    /// otherwise keep it and the visible glyphs, before or after them, come in as outlines or art when all
+    /// Type 3 art is read.
     /// In other cases, visible glyphs displace invisible glyphs at the same origin.
     fn text_for_seen(&mut self, mut waiting: Vec<SpanGlyph>) -> Vec<SpanGlyph> {
         if waiting.iter().all(|g| g.paint().is_some()) {
@@ -1228,6 +1233,7 @@ impl Builder<'_> {
             waiting.retain(|g| g.paint().is_some());
         } else if keep_invisible {
             self.actual.unseen = true;
+            self.actual.unseen_keeps = true;
         } else {
             waiting.retain(|g| g.paint().is_some() || !seen.contains(&g.origin()));
         }
@@ -1525,15 +1531,18 @@ impl Builder<'_> {
 
     /// Glyph `g`, when it strokes one filled before it whose line is finished (the blend mode or the
     /// soft mask changed, or other art was drawn between them), takes the part of the replacement
-    /// that one took: it is type of its own, which would have no text without it. Over a glyph that
-    /// takes no part, the stroke comes in as an outline (`true`) if the fill is itself an outline or
-    /// the part's type draws no matching stroke. So do the
-    /// strokes over the other glyphs of a part that no stroke took then, whose type would draw it
-    /// again, and a stroke that starts where a glyph was filled but has another glyph, size or angle
-    /// than any there, the strokes over some of the glyphs of a part alone
-    /// ([`ActualText::outline_uneven_strokes`]), and a glyph over others at the same place ([`Again::Over`]). A `blank` glyph
-    /// shows nothing. The strokes over glyphs filled before draw their part again from its start, and
-    /// any other glyph goes on where the glyphs before them were ([`ActualText::repeat`]).
+    /// that one took: it is type of its own, which would have no text without it.
+    ///
+    /// `true`: `g` comes in as an outline. It is one of these, the strokes only where they aren't `blank`,
+    /// which show nothing:
+    /// - A glyph over others at the same place ([`Again::Over`]).
+    /// - A stroke over a glyph that is itself an outline.
+    /// - A stroke over some of the glyphs of a part alone ([`ActualText::outline_uneven_strokes`]).
+    /// - A stroke over a glyph that took no part, where the type of the part draws no matching stroke.
+    /// - A stroke that starts where a glyph was filled but has another glyph, size or angle than any there.
+    ///
+    /// The strokes over glyphs filled before draw their part again from its start, and any other glyph
+    /// goes on where the glyphs before them were ([`ActualText::repeat`]).
     fn take_filled_part(&mut self, g: &SpanGlyph, outline: &SpanOutline, blank: bool) -> bool {
         if g.over {
             self.actual.past_over = true;
