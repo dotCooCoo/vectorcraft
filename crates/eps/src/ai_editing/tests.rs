@@ -2379,6 +2379,25 @@ fn dressed(doc: &mut Document, look: Option<serde_json::Value>, drawn: bool) -> 
     art
 }
 
+/// Type that shows a symbol inline keeps the size of the graphic when a live effect in the symbol's
+/// art is baked.
+#[test]
+fn inline_graphics_keep_their_size_when_symbol_art_is_baked() {
+    let mut doc = Document::new(100.0, 100.0);
+    let square = shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0));
+    let mut art = Node::path(doc.alloc_id(), square, Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0));
+    let params = serde_json::json!({"moveH": 30});
+    art.appearance.effects.push(vectorcraft_doc::Effect { id: "distort.transform".into(), params, visible: true });
+    doc.symbols.push(Symbol { name: "Moved".into(), art: Arc::new(art), dynamic: false });
+    let live = Rect::new(0.0, 0.0, 10.0, 10.0);
+    assert_eq!(doc.inline_art_bounds("Moved"), Some(live));
+
+    let baked = baked_art(&doc).unwrap();
+    let moved = baked.symbol_art_bounds("Moved").unwrap();
+    assert!((moved.x0 - 30.0).abs() < 1e-6, "{moved:?}");
+    assert_eq!(baked.inline_art_bounds("Moved"), Some(live));
+}
+
 /// The boxes of the paths in `n` that print, in order, to a hundredth of a point, and the layers
 /// that don't print.
 fn printed_boxes(n: &Arc<Node>) -> (Vec<[i64; 4]>, Vec<Arc<Node>>) {

@@ -2262,9 +2262,10 @@ impl Document {
         }
     }
 
-    /// Copy a symbol's natural size and 9-slice guides to a transient resource name.
+    /// Copy a symbol's natural size, kept inline size, and 9-slice guides to a transient resource name.
     pub fn copy_symbol_placement(&mut self, source: &Document, from: &str, to: &str) {
         self.copy_symbol_natural_size(source, from, to);
+        self.copy_kept_inline_size(source, from, to);
         if let Some(guides) = source.symbol_nine_slice(from) {
             Arc::make_mut(&mut self.placed_reads.symbol_guides).insert(to.to_owned(), guides);
         }
@@ -2289,6 +2290,7 @@ impl Document {
         self.swatches.retain(|s| !self.placed_reads.private_swatches.contains_key(&s.name));
         let mounted = std::mem::take(&mut self.placed_reads).mounted;
         self.symbols.retain(|s| !mounted.symbols.contains(&s.name));
+        self.drop_kept_inline_sizes(|name| mounted.symbols.contains(name));
         self.patterns.retain(|p| !mounted.patterns.contains(&p.name));
         self.images.retain(|k, _| !mounted.images.contains(k));
         self.placed_preview_keys.retain(|k| !k.starts_with(RESOURCE_PREFIX));

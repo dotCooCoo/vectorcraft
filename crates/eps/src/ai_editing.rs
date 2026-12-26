@@ -571,6 +571,8 @@ fn export_held_inner(
     let doc = baked.as_ref().unwrap_or(doc);
     let reduced = (scale != 1.0).then(|| {
         let mut d = doc.clone();
+        // The thinner strokes in the symbols' art leave the layout of type that shows them inline.
+        d.keep_inline_sizes_of(doc);
         // The art of an opacity mask that isn't linked to its object is written at its own size, a
         // graph design copy's too: the reader doesn't scale it with the layers. The layers' symbol
         // instances are written as the symbols' art, placed at the reduced scale.
@@ -1270,6 +1272,8 @@ fn baked_art(doc: &Document) -> Option<Document> {
     }) else {
         return baked;
     };
+    // Type that shows a symbol inline keeps the layout it has with the art that is not baked.
+    out.keep_inline_sizes_of(d);
     let layers = std::mem::replace(&mut out.layers, d.layers.clone());
     let mut members = layers.iter().map(|l| l.children().cloned().unwrap_or_default());
     for s in out.symbols.iter_mut() {
