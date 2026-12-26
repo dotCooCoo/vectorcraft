@@ -25,7 +25,7 @@ use vectorcraft_doc::{
 };
 
 use super::copies::{MAX_TRIES, long_text};
-use super::paints::{DefinitionsMark, StylePatterns, keeps_its_place};
+use super::paints::{DefinitionsMark, GradientDefs, StylePatterns, keeps_its_place};
 use super::{ImageEffects, Writer, Xy, blend_code, compound_path, hide, texts};
 use crate::ai_ops;
 use crate::ps;
@@ -1377,7 +1377,7 @@ impl Writer<'_> {
         if patterned && !self.style_patterns_fit(&orig.appearance) {
             return None;
         }
-        let (appearance, path) = placed_appearance(n, orig)?;
+        let (appearance, path) = placed_appearance(n, orig, &self.gradients)?;
         let mark = self.definitions_mark();
         let rule = object_rule(orig);
         let parts = path.as_ref().map_or(0, |p| subpaths(p).len());
@@ -1954,8 +1954,9 @@ impl Writer<'_> {
     /// thread's one story. Room for its drawn look's group and its text object is kept before the
     /// thread's story is written; without room, for them or for all of its look, the frame is left
     /// out and defines no pattern, and the story written for it is taken out again: the thread is
-    /// looked at for the next frame, [`MAX_TRIES`] times at most. When only the tiles of its patterns
-    /// have no room, the frame is written without its fills, strokes and effects. False when the frame
+    /// looked at for the next frame, [`MAX_TRIES`] times at most. When the tiles of its patterns have no
+    /// room, or leave none for its look, the frame is written without its fills, strokes and effects
+    /// ([`Self::bare_frame`]). False when the frame
     /// has no style: its thread is written as its outlines, or it has nothing to draw but its
     /// characters and [`Self::text`] writes it. A Free Distort warns as in [`Self::with_style`].
     fn styled_frame(&mut self, n: &Node, orig: &Node, t: &TextObject, thread: &[NodeId]) -> bool {
@@ -1999,11 +2000,8 @@ impl Writer<'_> {
             FrameStyle::WithFrame => {
                 let Some(name) = self.style_beside(self.doc.node(orig.id).unwrap_or(orig), orig, own) else {
                     // The tiles fitted when the thread was planned: the objects written since took
-                    // their room. The thread's story holds the frame's text, which its outlines would
-                    // repeat: it is written as the frame without its fills, strokes and effects. No
-                    // object is left out.
-                    self.warn(super::OBJECT_LIMIT);
-                    self.node(&Node { appearance: Default::default(), ..orig.clone() });
+                    // their room.
+                    self.bare_frame(orig);
                     return true;
                 };
                 name
@@ -2012,9 +2010,15 @@ impl Writer<'_> {
         let told = self.warnings.get(warned..).unwrap_or_default().to_vec();
         let defined = self.definition_objects;
         let typed = StyledType { text: Cow::Borrowed(t), fitted: t.dynamic_text, story, frame };
+        let tiled = self.patterns_since(&patterns);
         let styling = self.styled_object(n, orig, &name, Some(&typed), self.copies_left);
         if styling != Styling::Written {
             self.type_style_taken_back(patterns, defined, mark, &told);
+        }
+        if styling == Styling::Cut && tiled && self.has_room(texts::stub_objects(t)) {
+            // The tiles written for the frame left no room for the rest of it.
+            self.bare_frame(orig);
+            return true;
         }
         if styling == Styling::Cut {
             // Nothing is written in its place.
@@ -2030,6 +2034,14 @@ impl Writer<'_> {
             self.warn(TYPE_DISTORTS);
         }
         true
+    }
+
+    /// Write `orig`, a frame whose thread is written as one story, without its fills, strokes and
+    /// effects, with the warning, as the tiles of its patterns have no room. The thread's story holds
+    /// the frame's text, which its outlines would repeat. No object is left out.
+    fn bare_frame(&mut self, orig: &Node) {
+        self.warn(super::OBJECT_LIMIT);
+        self.node(&Node { appearance: Default::default(), ..orig.clone() });
     }
 
     /// The story and frame that `id`, a frame of `thread`, is written as, and whether the thread has
@@ -2503,13 +2515,14 @@ fn type_of(n: &Node) -> Option<&TextObject> {
 /// anywhere else: moved by an effect, or painting a fill and a stroke, whose boxes differ. A placed
 /// gradient that the look doesn't have (hidden, say) gives `None` too: the reader fits it to the
 /// type. So does a gradient that repeats or reflects, whose stops the look repeats over each piece's
-/// own box, and one too small for the written decimals ([`keeps_its_place`]).
+/// own box, and one too small for the written decimals ([`keeps_its_place`]). `defs`: the
+/// definitions, which name the gradients.
 ///
 /// The reader takes a pattern's place from the look by the pattern's name too, whether a fill or a
 /// stroke, the type's own or its characters', has it there: `None` when the look has a pattern of the
 /// type's own fills and strokes at another place. A pattern that the look doesn't have (hidden, say)
 /// is placed by the style.
-fn type_paints(n: &Node, orig: &Node, t: &TextObject) -> Option<(Appearance, BezPath)> {
+fn type_paints(n: &Node, orig: &Node, t: &TextObject, defs: &GradientDefs) -> Option<(Appearance, BezPath)> {
     let bounds = t.xf.transform_rect_bbox(vectorcraft_text::layout(vectorcraft_text::FontDb::global(), t).bounds);
     let mut placed = (*orig.appearance).clone();
     placed.pin_gradients(bounds);
@@ -2539,9 +2552,8 @@ fn type_paints(n: &Node, orig: &Node, t: &TextObject) -> Option<(Appearance, Bez
             return None;
         }
         let place = placed.geom?;
-        // Gradients written with the same stops share a name in the file.
-        let written = super::paints::curve_as_stops(&placed.gradient);
-        let mut same = drawn.gradients.iter().filter(|g| super::paints::curve_as_stops(&g.gradient) == written).peekable();
+        // Gradients written with the same stops share a name in the file, unless they are of two swatches.
+        let mut same = drawn.gradients.iter().filter(|g| defs.one_definition(g, placed)).peekable();
         let fitted = same.peek().is_none();
         if (fitted && (own.geom.is_some() || shows())) || !same.all(|g| g.geom.is_some_and(|g| same_place(&g, &place))) {
             return None;
@@ -2565,14 +2577,14 @@ struct LookPaints<'n> {
 /// stroke, several gradients outside a stack ([`paint_stack`]), or one in a stack on an outline that
 /// the object's effects leave empty, or too small there for the written decimals
 /// ([`keeps_its_place`]), which has no place in the drawn look for the reader to take.
-fn placed_appearance<'n>(n: &Node, orig: &'n Node) -> Option<(Cow<'n, Appearance>, Option<BezPath>)> {
+fn placed_appearance<'n>(n: &Node, orig: &'n Node, defs: &GradientDefs) -> Option<(Cow<'n, Appearance>, Option<BezPath>)> {
     let gradients = || orig.appearance.items.iter().filter(|i| matches!(i.paint(), Paint::Gradient(_)));
     let graded = gradients().next().is_some();
     let patterned = orig.appearance.items.iter().any(|i| matches!(i.paint(), Paint::Pattern { .. }));
     if (graded || patterned)
         && let NodeKind::Text(t) = &orig.kind
     {
-        let (placed, bounds) = type_paints(n, orig, t)?;
+        let (placed, bounds) = type_paints(n, orig, t, defs)?;
         return Some((Cow::Owned(placed), Some(bounds)));
     }
     let stack = paint_stack(orig);
