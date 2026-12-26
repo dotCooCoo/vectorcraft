@@ -1791,6 +1791,22 @@ fn a_repeater_refuses_a_path_of_a_compound_path_that_cannot_be_edited() {
     }
 }
 
+/// A hidden path of a compound path named with the group that holds it does not stop Make Repeater:
+/// the group is the object, and the path adds none.
+#[test]
+fn a_repeater_accepts_a_group_named_with_its_hidden_compound_path_member() {
+    let (mut s, compound, members, loose) = compound();
+    let group = NodeId(run(&mut s, "object.group", json!({"ids": [compound.0]}))["id"].as_u64().unwrap());
+    let member = members[1];
+    Arc::make_mut(&mut s.doc_mut().unwrap().doc).node_mut(member).unwrap().visible = false;
+    let params = json!({"ids": [group.0, member.0, loose.0]});
+    let repeater = NodeId(run(&mut s, "object.repeater.make", params)["id"].as_u64().unwrap());
+    let d = &s.doc().unwrap().doc;
+    let held: Vec<NodeId> = d.node(repeater).unwrap().children().unwrap().iter().map(|c| c.id).collect();
+    // The loose path is the boundary and goes last.
+    assert_eq!(held, [group, loose]);
+}
+
 /// A blend counts a compound path's anchors through all of its paths, so a start for one of its paths
 /// is refused and nothing changes.
 #[test]
