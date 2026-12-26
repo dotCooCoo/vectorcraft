@@ -57,6 +57,8 @@ const SPOT_GRADIENTS_SHARED: &str = "gradients whose spot inks can't share a Dev
 const SPOT_GRADIENTS_PERCEPTUAL: &str = "Perceptual gradients of spot colors are written in process colors";
 const SPOT_GRADIENTS_HUE: &str = "gradients of spot colors mixed around the hue wheel are written in process colors";
 const REGISTRATION_SPOTS: &str = "gradients with a Registration stop are written without it on one or more spot plates";
+const REGISTRATION_MESHES: &str = "gradient meshes that mix Registration with other colors are written without it on the spot plates there";
+const SPOT_MESHES: &str = "gradient meshes that mix a spot color with other colors are written without the spot ink there";
 const CONIC_WEDGES: &str = "conic gradients are written as solid wedges (EPS has no conic shading)";
 const DIAMOND_QUADRANTS: &str = "diamond gradients are written as four linear gradients (EPS has no diamond shading)";
 const SPREAD_CAPPED: &str =
@@ -371,6 +373,11 @@ pub(crate) fn colorant_name(doc: &Document, name: &str, in_rip: bool) -> String 
     colorant
 }
 
+struct MeshSpotPlates {
+    has_spot_swatch: bool,
+    has_own_plate: bool,
+}
+
 pub(crate) struct Scene<'a> {
     doc: &'a Document,
     /// The art boxes of `doc`'s symbols, which the walk measures symbol instances by when it
@@ -448,6 +455,8 @@ pub(crate) struct Scene<'a> {
     separates_cmyk_images: bool,
     /// The ink amounts of that page's CMYK images, made for the first one.
     cmyk_images: OnceCell<CmykImages>,
+    /// The document's spot swatches and plates, checked for the first mesh piece with source inks.
+    mesh_spot_plates: OnceCell<MeshSpotPlates>,
     /// The job was canceled while the plates of an image were read: nothing more is drawn, and
     /// [`crate::print::print`] discards the page.
     canceled: bool,
@@ -512,6 +521,7 @@ impl<'a> Scene<'a> {
             in_rip: false,
             separates_cmyk_images: false,
             cmyk_images: OnceCell::new(),
+            mesh_spot_plates: OnceCell::new(),
             canceled: false,
             keep_below: false,
             process_rgb_mixes: false,
@@ -897,7 +907,7 @@ impl<'a> Scene<'a> {
         }
         self.note_losses(n);
         let (was, placed, codes, glyphs) = (self.body.len(), self.placements.len(), self.codes.len(), self.used_order.len());
-        let (size, painted, warned) = (self.size(), self.painted, self.warned_undistorted());
+        let (size, painted, warnings) = (self.size(), self.painted, self.warnings.len());
         match &n.kind {
             NodeKind::Layer { children, clip: false, .. } | NodeKind::Group { children, clip: false } => {
                 children.iter().for_each(|c| self.node(c, false));
@@ -971,7 +981,10 @@ impl<'a> Scene<'a> {
             | NodeKind::Intertwine { .. }
             | NodeKind::Image(_) => {
                 let written = vectorcraft_effects::WrittenArt { clear: false, masks: false, ..Default::default() };
-                let (g, copies) = vectorcraft_effects::expand_with_undistorted_copies(self.doc, n, written, self.placed);
+                // The pieces of a mesh keep the inks of their patch, for `warn_mesh_ink_loss`.
+                let (g, copies) = vectorcraft_doc::symbol_overrides::with_source_inks(|| {
+                    vectorcraft_effects::expand_with_undistorted_copies(self.doc, n, written, self.placed)
+                });
                 let groups = std::mem::replace(&mut self.undistorted_groups, copies == vectorcraft_effects::UndistortedCopies::Groups);
                 for c in g.children().into_iter().flatten() {
                     self.node(c, false);
@@ -997,9 +1010,7 @@ impl<'a> Scene<'a> {
             self.unplace(placed);
             self.forget_codes(codes);
             self.forget_glyphs(glyphs);
-            if !warned {
-                self.warnings.retain(|w| w != vectorcraft_effects::REPEATER_UNDISTORTED);
-            }
+            self.forget_paint_warnings(warnings);
             self.warn(TOO_LARGE);
         }
     }
@@ -1013,9 +1024,14 @@ impl<'a> Scene<'a> {
         }
     }
 
-    /// Whether a Repeater written without its distortion was reported already.
-    fn warned_undistorted(&self) -> bool {
-        self.warnings.iter().any(|w| w == vectorcraft_effects::REPEATER_UNDISTORTED)
+    /// Remove warnings added by discarded paint about Repeater distortion or lost mesh inks.
+    fn forget_paint_warnings(&mut self, first: usize) {
+        let mut index = 0;
+        self.warnings.retain(|w| {
+            let keep = index < first || !matches!(w.as_str(), vectorcraft_effects::REPEATER_UNDISTORTED | REGISTRATION_MESHES | SPOT_MESHES);
+            index += 1;
+            keep
+        });
     }
 
     /// Take the glyphs `used` gained after its first `n` back out of it.
@@ -1107,6 +1123,7 @@ impl<'a> Scene<'a> {
                     self.note_item(fl.opacity, fl.blend);
                     let overprint = self.overprints(fl.overprint, &fl.paint);
                     self.fill(bp, rule, &fl.paint, bounds, overprint);
+                    self.warn_mesh_ink_loss(n);
                 }
                 AppearanceItem::Stroke(st) if st.visible && !st.paint.is_none() && st.width > 0.0 && st.width.is_finite() => {
                     self.stroke(bp, rule, st, bounds);
@@ -1767,6 +1784,35 @@ impl<'a> Scene<'a> {
         }
     }
 
+    /// Warn when `n` is a piece of a gradient mesh written in process colors because its patch mixes
+    /// a spot ink, or Registration in a document with spot plates, with another color. A plate has
+    /// its ink's amounts already, and no plate is made of a composite print job.
+    fn warn_mesh_ink_loss(&mut self, n: &Node) {
+        let Some(sources) = n.extras().mesh_ink_sources.as_deref() else { return };
+        if self.plate || (self.process_rgb_mixes && !self.in_rip) {
+            return;
+        }
+        let spot_plates = self.mesh_spot_plates.get_or_init(|| {
+            let has_spot_swatch = self.doc.swatches_iter().any(|s| s.spot);
+            let has_own_plate = has_spot_swatch && self.doc.spot_ink_names().iter().any(|n| !PROCESS_PLATES.contains(&n.as_str()));
+            MeshSpotPlates { has_spot_swatch, has_own_plate }
+        });
+        if !spot_plates.has_spot_swatch {
+            return;
+        }
+        let new = |w: &str| !self.warnings.iter().any(|x| x == w);
+        let registration = |name: &String| name == vectorcraft_color::swatch::REGISTRATION;
+        let mut names = sources.iter().filter_map(|(_, name)| name.as_ref());
+        let plates = spot_plates.has_own_plate && new(REGISTRATION_MESHES) && names.clone().any(registration);
+        let spots = new(SPOT_MESHES) && names.any(|name| !registration(name) && self.doc.swatch(name).is_some_and(|w| w.spot));
+        if plates {
+            self.warn(REGISTRATION_MESHES);
+        }
+        if spots {
+            self.warn(SPOT_MESHES);
+        }
+    }
+
     /// The stops of a gradient with a spot ink as tints of its inks: a Separation space when every
     /// stop is a tint of one spot ink or paper white, else (at Level 3) a DeviceN space of the
     /// process inks the stops use, in CMYK order, and the spot inks, in the order the stops name
@@ -1804,6 +1850,7 @@ impl<'a> Scene<'a> {
         // A stop in Registration prints on every plate, so the document's other spot inks take part
         // too, unless they are too many for one space.
         let mut others = self.registration_spots(g);
+        let named = !names.is_empty();
         others.retain(|n| !names.contains(n));
         if PROCESS_PLATES.len() + names.len() + others.len() <= MAX_DEVICE_N {
             names.extend(others);
@@ -1814,7 +1861,10 @@ impl<'a> Scene<'a> {
             return None;
         }
         if !g.method.is_classic() {
-            self.warn(if g.method.is_hue() { SPOT_GRADIENTS_HUE } else { SPOT_GRADIENTS_PERCEPTUAL });
+            // One whose only link is Registration has the warning of `warn_registration`.
+            if named {
+                self.warn(if g.method.is_hue() { SPOT_GRADIENTS_HUE } else { SPOT_GRADIENTS_PERCEPTUAL });
+            }
             return None;
         }
         if names.len() > MAX_DEVICE_N {
@@ -2593,10 +2643,6 @@ impl<'a> Scene<'a> {
         if !(long > 1e-9 && long.is_finite()) {
             return;
         }
-        // Points of its own have no swatches; the automatic ones have the colors of its stops.
-        if !g.has_freeform_points() {
-            self.warn_registration(&g.gradient);
-        }
         // As fine across and down as the size a tile's placement draws the image at asks for.
         let [xx, xy, yx, yy, ..] = self.placed.as_coeffs();
         let (across, down) = (xx.hypot(xy), yx.hypot(yy));
@@ -2706,7 +2752,10 @@ impl<'a> Scene<'a> {
             self.line("q");
             self.clip_path(bp, FillRule::NonZero);
         }
-        self.place_field(image, place);
+        // Points of its own have no swatches; the automatic ones have the colors of its stops.
+        if self.place_field(image, place) && !g.has_freeform_points() {
+            self.warn_registration(&g.gradient);
+        }
         if cells.is_some() {
             self.line("Q");
         }

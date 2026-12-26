@@ -15938,7 +15938,8 @@ duplicated, merged or deleted. Separations Preview shows it on each plate and PD
 of the four process inks and every spot ink of the document, and the stop's tint prints in each of them. The export
 warns when a spot plate goes without it: when those inks are too many for one space, in PDF/A and EPS Level 2, and for
 gradients along or across strokes, Freeform gradients from their stops, Contour gradients, and EPS gradients that are
-not Classic. A composite print job writes it in process colors. `object.createTrimMarks {style?, allArtboards?}` draws trim marks in Registration around the
+not Classic. EPS export writes the patches of a gradient mesh that mix Registration or a spot color with another color in
+process colors, with a warning. A composite print job writes it in process colors. `object.createTrimMarks {style?, allArtboards?}` draws trim marks in Registration around the
 selection, or around every artboard when nothing is selected; `effect.apply {effect: "cropMarks"}` adds live crop
 marks that follow the object. Both use Japanese marks (double lines at the trim and bleed edges, centre marks) when
 the preference `japaneseCropMarks` is on or `style: "japanese"` is given.

@@ -249,9 +249,13 @@ fn prepare_printed_document<'a>(doc: &'a Document, set: &PrintSettings) -> (Cow<
     // the art that prints; the layers kept are shown.
     let mut kept = doc.with_open_fills_hidden().into_owned();
     keep_layers(&mut kept.layers, set.print_layers);
-    vectorcraft_brush::scope_placed_brushes(&mut kept);
     let layers = vectorcraft_effects::WrittenLayers { hidden: false, non_printing: true, hidden_objects: false };
-    let mut d = vectorcraft_effects::bake_document_placing_symbols(&kept, true, layers).unwrap_or(kept);
+    let bake = || {
+        vectorcraft_brush::scope_placed_brushes(&mut kept);
+        vectorcraft_effects::bake_document_placing_symbols(&kept, true, layers).unwrap_or(kept)
+    };
+    // Keep the source inks of baked mesh pieces when the output device makes the plates.
+    let mut d = if set.output.mode == OutputMode::InRip { vectorcraft_doc::symbol_overrides::with_source_inks(bake) } else { bake() };
     composite_overprints(&mut d, set);
     let losses = separation_overprint_black(&mut d, set);
     (Cow::Owned(d), losses)

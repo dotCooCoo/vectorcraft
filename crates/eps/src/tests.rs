@@ -1975,8 +1975,9 @@ fn a_registration_gradient_stop_prints_on_every_plate() {
 const REGISTRATION_WARNING: &str = "gradients with a Registration stop are written without it";
 
 /// Where Registration reaches the process plates alone, the export warns: a freeform gradient whose
-/// points come from the stops, a gradient that reflects and is mixed around the hue wheel, and the
-/// slices of one along a stroke.
+/// points come from the stops, a gradient that reflects and is mixed around the hue wheel, a
+/// Perceptual one, and the slices of one along a stroke. No stop has a spot ink, so the warnings
+/// about gradients of spot colors are left out.
 #[test]
 fn a_registration_gradient_in_process_colors_warns() {
     let stops = || vec![registration_stop(0.0, 1.0), GradientStop::new(1.0, Color::cmyk(1.0, 0.0, 0.0, 0.0))];
@@ -1987,6 +1988,7 @@ fn a_registration_gradient_in_process_colors_warns() {
         repeats: 2,
         ..Gradient::new(GradientKind::Linear, stops())
     };
+    let perceptual = Gradient { method: GradientMethod::Perceptual, ..Gradient::new(GradientKind::Linear, stops()) };
     let mut along = spot_gradient_doc(vec![]);
     let paint = Paint::Gradient(Box::new(GradientPaint::new(Gradient::new(GradientKind::Linear, stops()))));
     let mut ring = path(&mut along, shapes::ellipse(Rect::new(40.0, 40.0, 160.0, 160.0)), Paint::None, paint, 8.0);
@@ -1996,10 +1998,12 @@ fn a_registration_gradient_in_process_colors_warns() {
     for (d, what) in [
         (spot_gradient_doc_of(freeform), "freeform"),
         (spot_gradient_doc_of(reflected), "reflected, around the hue wheel"),
+        (spot_gradient_doc_of(perceptual), "Perceptual"),
         (along, "along a stroke"),
     ] {
         let out = export(&d, &opts(&d), None, None).unwrap();
         assert_eq!(warned(&out.warnings, REGISTRATION_WARNING), 1, "{what}: {:?}", out.warnings);
+        assert_eq!(warned(&out.warnings, "gradients of spot colors"), 0, "{what}: {:?}", out.warnings);
     }
 }
 
@@ -2046,6 +2050,100 @@ fn a_registration_gradient_stop_keeps_the_gradients_own_inks_when_the_document_h
     let out = export(&d, &opts(&d), None, None).unwrap();
     assert!(!text(&out).contains("/DeviceN ["));
     assert!(out.warnings.is_empty(), "{:?}", out.warnings);
+}
+
+/// A 200 × 200 pt document with a gradient mesh whose left points have the paint `left` and whose right
+/// points have `right`, and the spot swatch Gold Ink when `spot` is true. The mesh has a geometry
+/// effect when `baked` is true.
+pub(super) fn mesh_doc(left: &Paint, right: &Paint, spot: bool, baked: bool) -> Document {
+    let bounds = shapes::rectangle(Rect::new(20.0, 20.0, 180.0, 180.0));
+    let appearance = vectorcraft_doc::live::MeshAppearance::Flat;
+    let mut mesh = vectorcraft_doc::live::GradientMesh::for_path(&bounds, 1, 1, GOLD, appearance, 0.0).unwrap();
+    for r in 0..=1 {
+        for (c, paint) in [left, right].into_iter().enumerate() {
+            let i = mesh.idx(r, c);
+            mesh.points[i].set_paint(paint);
+        }
+    }
+    let mut d = doc_with(|d| {
+        let mut n = Node::new(d.alloc_id(), NodeKind::Mesh(mesh));
+        if baked {
+            let params = serde_json::json!({"offset": 1});
+            n.appearance.effects.push(vectorcraft_doc::Effect { id: "path.offsetPath".into(), params, visible: true });
+        }
+        vec![n]
+    });
+    d.swatches.retain(|s| !s.spot);
+    if spot {
+        d.swatches.push(spot_swatch("Gold Ink", GOLD));
+    }
+    d
+}
+
+pub(super) const REGISTRATION_MESH_WARNING: &str = "gradient meshes that mix Registration with other colors are written without it";
+const SPOT_MESH_WARNING: &str = "gradient meshes that mix a spot color with other colors are written without the spot ink";
+
+/// A gradient mesh is written as flat pieces. Where a patch mixes Registration or a spot ink with
+/// another color its pieces are in process colors, with a warning, also when a geometry effect made
+/// them. Registration needs a spot plate to miss, and a patch in one swatch keeps it.
+#[test]
+fn a_gradient_mesh_warns_about_the_inks_its_pieces_lose() {
+    let gold = Paint::Solid { color: GOLD, swatch: Some("Gold Ink".into()), tint: 1.0 };
+    let (registration, cyan) = (Paint::registration(), Paint::solid(Color::cmyk(1.0, 0.0, 0.0, 0.0)));
+    for baked in [false, true] {
+        for (left, right, spot, warns) in [
+            (&registration, &cyan, true, (1, 0)),
+            (&registration, &cyan, false, (0, 0)),
+            (&registration, &registration, true, (0, 0)),
+            (&registration, &gold, true, (1, 1)),
+            (&gold, &cyan, true, (0, 1)),
+            (&gold, &gold, true, (0, 0)),
+            (&cyan, &cyan, true, (0, 0)),
+        ] {
+            let d = mesh_doc(left, right, spot, baked);
+            let out = export(&d, &opts(&d), None, None).unwrap();
+            let found = (warned(&out.warnings, REGISTRATION_MESH_WARNING), warned(&out.warnings, SPOT_MESH_WARNING));
+            assert_eq!(found, warns, "{left:?} to {right:?}, spot {spot}, baked {baked}: {:?}", out.warnings);
+            let kept = left == right && left != &cyan;
+            assert_eq!(text(&out).contains("/Separation"), kept, "{left:?} to {right:?}, spot {spot}, baked {baked}");
+        }
+    }
+}
+
+/// A mesh that mixes Registration with another color warns on a page that the output device
+/// separates, and not in a composite print job or on a plate that is separated already.
+#[test]
+fn a_registration_mesh_warns_only_where_the_page_has_plates() {
+    let d = mesh_doc(&Paint::registration(), &Paint::solid(Color::cmyk(1.0, 0.0, 0.0, 0.0)), true, false);
+    let o = opts(&d);
+    let scene = || crate::scene::Scene::new(&d, &o);
+    for (scene, warns, what) in [
+        (scene(), 1, "export"),
+        (scene().in_rip(true), 1, "in-RIP"),
+        (scene().on_composite(true), 0, "composite"),
+        (scene().on_plate(true), 0, "plate"),
+    ] {
+        let page = scene.run();
+        assert!(!page.body.is_empty(), "{what}: the mesh is drawn");
+        assert_eq!(warned(&page.warnings, REGISTRATION_MESH_WARNING), warns, "{what}: {:?}", page.warnings);
+    }
+}
+
+#[test]
+fn a_mesh_that_does_not_fit_warns_about_the_page_size_only() {
+    let gold = Paint::Solid { color: GOLD, swatch: Some("Gold Ink".into()), tint: 1.0 };
+    let d = mesh_doc(&Paint::registration(), &gold, true, false);
+    let o = opts(&d);
+    let scene = || crate::scene::Scene::new(&d, &o);
+    let full = scene().run();
+    assert_eq!(warned(&full.warnings, REGISTRATION_MESH_WARNING), 1);
+    assert_eq!(warned(&full.warnings, SPOT_MESH_WARNING), 1);
+
+    let limited = scene().with_max_body(1).run();
+    assert!(limited.body.is_empty());
+    assert_eq!(warned(&limited.warnings, "the artwork is too large for EPS"), 1);
+    assert_eq!(warned(&limited.warnings, REGISTRATION_MESH_WARNING), 0);
+    assert_eq!(warned(&limited.warnings, SPOT_MESH_WARNING), 0);
 }
 
 #[test]
