@@ -3121,8 +3121,8 @@ fn an_intertwine_group_under_an_instances_effect_stays_what_it_is() {
 }
 
 /// A group's Transform effect moves and scales what a blend in an instance's symbol draws with the rest
-/// of the instance's art. The instance's own Offset Path reshapes the square beside the blend and leaves
-/// the blend's steps their size, as it does outside a group.
+/// of the instance's art. The instance's own Offset Path reshapes the square beside the blend and each of
+/// the blend's steps first.
 #[test]
 fn a_groups_effect_reaches_a_blend_in_the_symbol_of_an_instance_with_its_own_effect() {
     use vectorcraft_doc::{BlendSpacing, BlendSpec};
@@ -3137,15 +3137,249 @@ fn a_groups_effect_reaches_a_blend_in_the_symbol_of_an_instance_with_its_own_eff
     art.walk(&mut |c| assert!(!vectorcraft_doc::live::is_live(c), "the blend is evaluated"));
     let (mut paths, instances, effects) = paths_and_rest(&art);
     assert_eq!((instances, effects), (0, 0));
-    paths.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-    // From left to right: the square, offset to 120 pt, and the three steps, 100 pt apart.
-    let [square, first, step, last] = paths[..] else { panic!("four paths, not {paths:?}") };
+    assert_eq!(paths.len(), 4);
+    // The square, offset to 120 pt, comes first in the art. The three steps, each offset to 60 pt, are 100
+    // pt apart.
+    let square = paths.remove(0);
     assert!((square.width() - 60.0).abs() < 1e-6, "{square:?}");
+    paths.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let [first, step, last] = paths[..] else { panic!("three steps, not {paths:?}") };
     for key in [first, step, last] {
-        assert!((key.width() - 20.0).abs() < 1e-6, "{key:?}");
+        assert!((key.width() - 30.0).abs() < 1e-6, "{key:?}");
     }
     let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
-    assert!(near(first.x0 - square.x0, 5.0) && near(step.x0 - first.x0, 50.0) && near(last.x0 - step.x0, 50.0), "{paths:?}");
+    assert!(near(first.x0, square.x0) && near(step.x0 - first.x0, 50.0) && near(last.x0 - step.x0, 50.0), "{square:?}, {paths:?}");
+}
+
+/// Two 40 pt squares 200 pt apart, with one step between them.
+fn squares_blend(id: u64) -> Node {
+    use vectorcraft_doc::{BlendSpacing, BlendSpec};
+    let key = |id: u64, x: f64| Arc::new(Node::path(NodeId(id), shapes::rectangle(Rect::new(x, 300.0, x + 40.0, 340.0)), black()));
+    let spec = Box::new(BlendSpec { spacing: BlendSpacing::Steps(1), ..Default::default() });
+    Node::new(NodeId(id), NodeKind::Blend { children: vec![key(id + 1, 100.0), key(id + 2, 300.0)], spec })
+}
+
+/// How many live objects `n` holds, itself included.
+fn live_objects(n: &Node) -> usize {
+    let mut live = 0;
+    n.walk(&mut |c| live += usize::from(vectorcraft_doc::live::is_live(c)));
+    live
+}
+
+/// `n`, an instance of the symbol "s" with `art`, as the canvas draws it.
+fn drawn_instance_of(art: &Node, n: &Node) -> Node {
+    crate::reshape(Some(&doc_with_symbols(vec![("s", art.clone())])), n, Some(art)).unwrap()
+}
+
+/// An instance's Offset Path, Warp or Transform reshapes a blend, an envelope and a repeat in its symbol
+/// as it does in a group with the same effect, after their own effects, also in a group of the symbol
+/// and in an instance of another symbol, and the instance is as large as that group.
+#[test]
+fn an_instances_own_effect_reaches_the_live_objects_in_its_symbol() {
+    let moved = || effect("distort.transform", serde_json::json!({"moveH": 30}));
+    let live = [
+        ("a blend", squares_blend(30)),
+        ("a blend with its own effect", with_effect(squares_blend(30), offset_10())),
+        ("an envelope", arc_envelope(41, square_at_100())),
+        ("a repeat", one_cell(square_at_100())),
+        ("a blend in a repeat", one_cell(squares_blend(30))),
+    ];
+    for (what, live) in live {
+        let art = Node::group(NodeId(20), vec![Arc::new(square_at_100()), Arc::new(live.clone())]);
+        for e in [offset_10(), effect("warp.arc", serde_json::json!({"bend": 40.0})), scaled(50.0), moved()] {
+            let id = e.id.clone();
+            let want = drawn_group(&doc_with_symbols(vec![]), vec![art.clone()], e.clone());
+            let plain = crate::reshape::outlined_members(None, &Node::group(NodeId(10), vec![Arc::new(art.clone())]));
+            let nested = Node::group(NodeId(23), vec![Arc::new(art.clone())]);
+            for (place, symbol) in [("in the symbol", &art), ("in a group of the symbol", &nested)] {
+                let got = drawn_instance_of(symbol, &with_effect(instance_of(6, "s"), e.clone()));
+                assert_eq!(live_objects(&got), 0, "{what} {place}, {id}");
+                let (got, want, plain) = (paths_and_rest(&got).0, paths_and_rest(&want).0, paths_and_rest(&plain).0);
+                assert_eq!((got.len(), plain.len()), (want.len(), want.len()), "{what} {place}, {id}");
+                assert!(want.len() > 1, "{what}: {want:?}");
+                for ((got, want), plain) in got.iter().zip(&want).zip(&plain) {
+                    assert!(near(*got, *want), "{what} {place}, {id}: {got:?}, not {want:?}");
+                    assert!(!near(*got, *plain), "{what} {place}, {id}: {got:?} is reshaped");
+                }
+            }
+            let doc = doc_with_symbols(vec![("s", art.clone())]);
+            let bounds = |n: &Node| crate::preview::visual_bounds(&doc.symbol_boxes(), n).unwrap();
+            let instance = bounds(&with_effect(instance_of(6, "s"), e.clone()));
+            let group = bounds(&with_effect(Node::group(NodeId(9), vec![Arc::new(art.clone())]), e));
+            assert!(near(instance, group), "{what}, {id}: {instance:?}, not {group:?}");
+        }
+    }
+}
+
+/// An instance without effects keeps the live objects in its symbol, and under an instance's Offset Path
+/// a hidden one stays, one in a compound shape is for that shape to evaluate, and a clipping path that
+/// is a blend clips to its steps.
+#[test]
+fn an_instances_own_effect_leaves_hidden_live_objects_and_shapes_clipping_ones() {
+    let doc = doc_with_symbols(vec![("s", squares_blend(30))]);
+    assert!(crate::reshape(Some(&doc), &instance_of(6, "s"), Some(&squares_blend(30))).is_none());
+    let offset = |art: Node| drawn_instance_of(&art, &with_effect(instance_of(6, "s"), offset_10()));
+    let hidden = Node { visible: false, ..squares_blend(30) };
+    let art = offset(Node::group(NodeId(20), vec![Arc::new(square_at_100()), Arc::new(hidden)]));
+    assert_eq!(live_objects(&art), 1);
+
+    let mut shape = Node::group(NodeId(20), vec![Arc::new(square_at_100()), Arc::new(squares_blend(30))]);
+    shape.extras_mut().compound_shape = true;
+    let area = offset(shape).geometric_bounds().unwrap();
+    assert!(near(area, Rect::new(90.0, 90.0, 350.0, 350.0)), "{area:?}");
+
+    let under = Node::path(NodeId(5), shapes::rectangle(Rect::new(100.0, 250.0, 200.0, 400.0)), black());
+    let clipped = Node::new(NodeId(20), NodeKind::Group { children: vec![Arc::new(squares_blend(30)), Arc::new(under)], clip: true });
+    let art = offset(clipped);
+    let mut groups = vec![];
+    art.walk(&mut |c| groups.extend(c.clips().then(|| c.children().unwrap()[0].clone())));
+    let [clip] = &groups[..] else { panic!("one clip group, not {groups:?}") };
+    let region = craft_geom::Shape::bounding_box(&crate::clip_outline(clip).unwrap().0);
+    assert!((region.y0..=region.y1).contains(&320.0) && region.width() > 239.0, "{region:?}");
+}
+
+/// Under an instance's own effect and those of its fill and stroke, the stroke that an envelope with
+/// Distort Appearance outlines takes the effect of the stroke, also in an Intertwine group, and a repeat
+/// keeps its URL.
+#[test]
+fn an_instances_stroke_effect_reaches_the_strokes_that_an_envelope_outlines() {
+    let mut square = square_at_100();
+    square.appearance.items.push(AppearanceItem::Stroke(StrokeLayer::new(Paint::solid(Color::BLACK), 4.0)));
+    let mut envelope = arc_envelope(41, square);
+    let NodeKind::Envelope { options, .. } = &mut envelope.kind else { panic!("an envelope") };
+    options.distort_appearance = true;
+    let moved = |x: f64, y: f64| effect("distort.transform", serde_json::json!({"moveH": x, "moveV": y}));
+    let drawn = |holder: NodeKind, stroke_by: f64| {
+        let mut n = with_effect(instance_of(6, "s"), moved(5.0, 0.0));
+        let mut fill = FillLayer::new(Paint::None);
+        fill.effects.push(moved(0.0, 30.0));
+        let mut stroke = StrokeLayer::new(Paint::None, 1.0);
+        stroke.effects.push(moved(0.0, stroke_by));
+        n.appearance.items = vec![AppearanceItem::Fill(fill), AppearanceItem::Stroke(stroke)];
+        // The vertical moves that each path takes from the fill and the stroke of the instance.
+        let mut moves = vec![];
+        drawn_instance_of(&Node::new(NodeId(20), holder), &n).walk(&mut |c| {
+            assert!(!c.extras().outlined_text_stroke, "no mark is left");
+            if matches!(c.kind, NodeKind::Path { .. } | NodeKind::Compound { .. }) {
+                let effects = c.appearance.items.iter().flat_map(|i| i.effects());
+                moves.push(effects.filter_map(|e| e.params["moveV"].as_f64()).sum::<f64>());
+            }
+        });
+        moves
+    };
+    let holders = [
+        ("a group", NodeKind::Group { children: vec![Arc::new(envelope.clone())], clip: false }),
+        ("an Intertwine group", NodeKind::Intertwine { children: vec![Arc::new(envelope)] }),
+    ];
+    for (what, holder) in holders {
+        let moves = drawn(holder, 70.0);
+        // The square that sizes the envelope has only a fill.
+        assert_eq!(moves, [30.0, 30.0, 70.0], "{what}");
+    }
+
+    let mut repeat = one_cell(square_at_100());
+    repeat.edit_attrs(|a| a.url = "https://example.com/".into());
+    let art = drawn_instance_of(&Node::group(NodeId(20), vec![Arc::new(repeat)]), &with_effect(instance_of(6, "s"), offset_10()));
+    let mut urls = vec![];
+    art.walk(&mut |c| urls.extend(c.extras().attrs.as_ref().map(|a| a.url.clone())));
+    assert_eq!(urls, ["https://example.com/"]);
+}
+
+/// A Transform effect that copies an instance with the shadow listed before it copies the steps of a blend
+/// in its symbol, and an Offset Path after it reshapes each of them.
+#[test]
+fn an_instances_copies_with_a_shadow_draw_the_blend_in_its_symbol() {
+    let copying = effect("distort.transform", serde_json::json!({"moveV": 100, "copies": 1}));
+    let effects = [effect("stylize.dropShadow", serde_json::json!({})), copying, offset_10()];
+    let n = effects.into_iter().fold(instance_of(6, "s"), with_effect);
+    let art = drawn_instance_of(&squares_blend(30), &n);
+    assert_eq!(live_objects(&art), 0);
+    let paths = paths_and_rest(&art).0;
+    assert_eq!(paths.len(), 6, "{paths:?}");
+    for path in paths {
+        assert!((path.width() - 60.0).abs() < 1e-6, "{path:?}");
+    }
+}
+
+/// Symbols that each show the one before twice, with a blend in the first, keep to the total of placed art:
+/// an instance of the last draws 12 steps, and with room for 20 objects the instances in its symbol keep
+/// their effects.
+#[test]
+fn live_objects_in_nested_symbols_keep_to_the_total_of_placed_art() {
+    let twice = |id: u64, symbol: &str| {
+        let instances = [id, id + 1].map(|id| Arc::new(with_effect(instance_of(id, symbol), offset_10())));
+        Node::group(NodeId(id + 2), instances.into())
+    };
+    let last = twice(50, "b");
+    let doc = doc_with_symbols(vec![("a", squares_blend(20)), ("b", twice(40, "a")), ("s", last.clone())]);
+    let instance = with_effect(instance_of(6, "s"), offset_10());
+    let drawn = || paths_and_rest(&crate::reshape(Some(&doc), &instance, Some(&last)).unwrap());
+    let (paths, instances, effects) = drawn();
+    assert_eq!((paths.len(), instances, effects), (12, 0, 0));
+    for path in paths {
+        // Three offsets of 10 pt on each side.
+        assert!((path.width() - 100.0).abs() < 1e-6, "{path:?}");
+    }
+    let (paths, instances, _) = with_placed_room(20, drawn);
+    assert!(paths.len() < 12 && instances > 0, "{} steps, {instances} instances", paths.len());
+}
+
+/// The live objects in an instance's symbol share one generation limit, including members of an
+/// Intertwine group. A blend that does not fit stays live on the canvas, and Expand Appearance
+/// keeps the instance.
+#[test]
+fn the_live_objects_that_an_instances_effect_reaches_keep_to_the_generation_limit() {
+    use vectorcraft_doc::live::{MAX_GENERATED, generation_left, with_generation_budget};
+
+    let instance = with_effect(instance_of(6, "s"), offset_10());
+    let blend = squares_blend(30);
+    let (drawn, one_blend) = with_generation_budget(MAX_GENERATED, || {
+        let drawn = drawn_instance_of(&blend, &instance);
+        (drawn, MAX_GENERATED - generation_left().unwrap())
+    });
+    assert_eq!(live_objects(&drawn), 0);
+    assert_eq!(paths_and_rest(&drawn).0.len(), 3);
+    let drawn = with_generation_budget(0, || drawn_instance_of(&blend, &instance));
+    assert_eq!(live_objects(&drawn), 1);
+
+    let pair = Node::group(NodeId(21), vec![Arc::new(blend.clone()), Arc::new(squares_blend(40))]);
+    let drawn = with_generation_budget(one_blend, || drawn_instance_of(&pair, &instance));
+    assert_eq!(live_objects(&drawn), 1);
+    let (paths, _, _) = paths_and_rest(&drawn);
+    // The walk includes the two unchanged keys inside the live blend.
+    assert_eq!(paths.len(), 5, "{paths:?}");
+    assert_eq!(paths.iter().filter(|p| (p.width() - 40.0).abs() < 1e-6).count(), 2, "{paths:?}");
+    assert_eq!(paths.iter().filter(|p| (p.width() - 60.0).abs() < 1e-6).count(), 3, "{paths:?}");
+
+    let woven = Node::new(NodeId(20), NodeKind::Intertwine { children: vec![Arc::new(blend.clone())] });
+    for symbol in [&blend, &woven] {
+        let doc = doc_with_symbols(vec![("s", symbol.clone())]);
+        let expanded = |limit| with_generation_budget(limit, || crate::expand_outlined(Some(&doc), &instance, Some(symbol)));
+        assert!(expanded(0).is_none());
+        assert!(expanded(MAX_GENERATED).is_some());
+    }
+}
+
+/// Blends that exceed the generation budget keep their key paths even when the instance's fill has an effect.
+#[test]
+fn an_instances_fill_effect_keeps_blends_live_when_generation_refuses_them() {
+    use vectorcraft_doc::live::{MAX_GENERATED, with_generation_budget};
+
+    let mut instance = with_effect(instance_of(6, "s"), offset_10());
+    let mut fill = FillLayer::new(Paint::None);
+    fill.effects.push(effect("distort.transform", serde_json::json!({"moveH": 30})));
+    instance.appearance.items.push(AppearanceItem::Fill(fill));
+    let symbol = Node::group(NodeId(21), vec![Arc::new(squares_blend(30)), Arc::new(squares_blend(40))]);
+
+    let drawn = with_generation_budget(0, || drawn_instance_of(&symbol, &instance));
+    assert_eq!(live_objects(&drawn), 2);
+    let (paths, _, _) = paths_and_rest(&drawn);
+    assert_eq!(paths.len(), 4);
+    assert_eq!(paths, paths_and_rest(&symbol).0);
+
+    let drawn = with_generation_budget(MAX_GENERATED, || drawn_instance_of(&symbol, &instance));
+    assert_eq!(live_objects(&drawn), 0);
+    assert_eq!(paths_and_rest(&drawn).0.len(), 6);
 }
 
 /// Instances nested in symbols count toward the same total, so symbols that each show the one before
