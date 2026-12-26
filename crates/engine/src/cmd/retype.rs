@@ -2609,9 +2609,8 @@ fn match_shapes(
     // A part's matches are all exact or all near, so the distances a face sums compare alike.
     let votes = face_votes(&found);
     // A shape no glyph matched may still be a glyph of the faces the other shapes fit.
-    let build_shared = |faces, near: &[NearKey]| {
-        RetypeIndex::build_near(db, faces, &std::collections::BTreeSet::new(), near).with_near_work(near_work())
-    };
+    let build_shared =
+        |faces, near: &[NearKey]| RetypeIndex::build_near(db, faces, &std::collections::BTreeSet::new(), near).with_near_work(near_work());
     let (mut rescued, remaining) = shared_face_matches(&pieces, &mut found, build_shared, tolerance, image_tolerance);
     spent |= remaining == Some(0);
     // Try the remaining image shapes as whole glyphs and as touching letters.
