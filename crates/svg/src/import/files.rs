@@ -1766,7 +1766,7 @@ mod tests {
         };
         let folder = std::env::temp_dir().join("vectorcraft-svg-limits");
         let folder = folder.to_string_lossy();
-        let opts = ImportOptions { folder: Some(&folder), read: Some(&read) };
+        let opts = ImportOptions { folder: Some(&folder), file: None, read: Some(&read) };
         let svg = String::from_utf8(linking(hrefs)).unwrap();
         let xml = super::super::parse(&svg).unwrap();
         let mut warnings = vec![];

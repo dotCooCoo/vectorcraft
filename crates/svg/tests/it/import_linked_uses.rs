@@ -30,6 +30,11 @@ fn open(text: &str, files: &[(&str, String)]) -> Opened {
 }
 
 fn open_in(folder: &str, text: &str, files: &[(&str, String)]) -> Opened {
+    open_file(folder, None, text, files)
+}
+
+/// Import SVG text `text`, the SVG at the path `file` in `folder` when it has one, which is in a folder with `files`.
+fn open_file(folder: &str, file: Option<&str>, text: &str, files: &[(&str, String)]) -> Opened {
     let asked = Mutex::new(vec![]);
     let read = |path: &str| {
         let path = Path::new(path);
@@ -39,7 +44,7 @@ fn open_in(folder: &str, text: &str, files: &[(&str, String)]) -> Opened {
         let (_, text) = files.iter().find(|(file, _)| path.ends_with(*file))?;
         Some((text.clone().into_bytes(), LinkInfo::new(path.to_string_lossy().into_owned())))
     };
-    let (doc, warnings) = import_with(text, &ImportOptions { folder: Some(folder), read: Some(&read) }).unwrap();
+    let (doc, warnings) = import_with(text, &ImportOptions { folder: Some(folder), file, read: Some(&read) }).unwrap();
     Opened { doc, warnings, asked: asked.into_inner().unwrap() }
 }
 
@@ -596,6 +601,87 @@ fn the_first_matching_file_stays_local() {
     let opened = open(&text, &[("own.svg", text.clone()), ("duplicate.svg", text.clone()), ("leaf.svg", leaf)]);
     assert_eq!(paints(&opened.doc), [(rgb(255, 0, 0), Paint::None), (rgb(0, 0, 255), Paint::None)]);
     assert!(left_out(&opened.warnings).is_empty(), "{:?}", opened.warnings);
+}
+
+/// A file with the text of the SVG, whose path is known, shows its art once: the link in that file leads back to
+/// itself. Without the path, the file is taken for the SVG's own.
+#[test]
+fn a_file_with_the_same_text_is_not_the_svg_itself() {
+    let text = svg(&format!(r##"<g id="a">{}<use href="copy.svg#a" x="20"/></g>"##, rect(8)));
+    let files = [("copy.svg", text.clone())];
+    for (file, shown) in [(Some("/art/main.svg"), vec![8, 8]), (Some("/art/copy.svg"), vec![8]), (None, vec![8])] {
+        let opened = open_file("/art", file, &text, &files);
+        assert_eq!(widths(&opened.doc), shown, "{file:?}");
+        assert_eq!(left_out(&opened.warnings), [ONE_LEFT_OUT], "{file:?}");
+        assert_eq!(opened.asked, ["art/copy.svg"], "{file:?}");
+    }
+}
+
+/// A file with the text of the SVG links to the SVG's own path: the link leads back to the art around the first one.
+#[test]
+fn a_circle_through_a_file_with_the_same_text_is_cut() {
+    let text = svg(&format!(r##"<g id="a">{}<use href="copy.svg#b"/></g><defs><g id="b">{}<use href="main.svg#a"/></g></defs>"##, rect(8), rect(16)));
+    let opened = open_file("/art", Some("/art/main.svg"), &text, &[("main.svg", text.clone()), ("copy.svg", text.clone())]);
+    assert_eq!(widths(&opened.doc), [8, 16]);
+    assert_eq!(left_out(&opened.warnings), [ONE_LEFT_OUT]);
+    assert_eq!(opened.asked, ["art/copy.svg", "art/main.svg"]);
+}
+
+/// The SVG's own file is known by any path to it, and its art is that of the text imported, also when the file
+/// has changed since.
+#[test]
+fn the_own_file_is_known_by_any_path_to_it() {
+    let dir = vectorcraft_testkit::TempDir::new("svg-linked-use-own-path");
+    let file = dir.join("main.svg");
+    std::fs::write(&file, "").unwrap();
+    std::fs::create_dir(dir.join("img")).unwrap();
+    let mut links = vec!["main.svg", "./main.svg", "img/../main.svg", "%6dain.svg"];
+    // Where the file system ignores letter case.
+    links.extend(dir.join("MAIN.svg").exists().then_some("MAIN.svg"));
+    let changed = svg(&format!(r##"<g id="a">{}</g>"##, rect(24)));
+    let files = [("main.svg", changed.clone()), ("MAIN.svg", changed)];
+    for link in links {
+        let text = svg(&format!(r##"<g id="a">{}<use href="{link}#a"/></g>"##, rect(8)));
+        let opened = open_file(dir.to_str().unwrap(), file.to_str(), &text, &files);
+        assert_eq!(widths(&opened.doc), [8], "{link}");
+        assert_eq!(left_out(&opened.warnings), [ONE_LEFT_OUT], "{link}");
+        assert_eq!(opened.asked.len(), 1, "{link}");
+    }
+}
+
+/// A link to the SVG's file beside it, or to its folder, leads to the SVG's own art. One in another folder is a file
+/// of its own, as its relative links start there.
+#[cfg(unix)]
+#[test]
+fn the_own_file_is_known_through_links_to_it() {
+    use std::os::unix::fs::symlink;
+    let dir = vectorcraft_testkit::TempDir::new("svg-linked-use-own-links");
+    let file = dir.join("main.svg");
+    std::fs::write(&file, "").unwrap();
+    std::fs::create_dir(dir.join("other")).unwrap();
+    symlink(&file, dir.join("alias.svg")).unwrap();
+    std::fs::hard_link(&file, dir.join("hard.svg")).unwrap();
+    symlink(&file, dir.join("other/alias.svg")).unwrap();
+    symlink(&*dir, dir.join("folder")).unwrap();
+    let linked = svg(&format!(r##"<g id="a">{}</g>"##, rect(24)));
+    let files = [("main.svg", linked.clone()), ("alias.svg", linked.clone()), ("hard.svg", linked)];
+    let cases = [("alias.svg", vec![8], 1), ("hard.svg", vec![8], 1), ("folder/main.svg", vec![8], 1), ("other/alias.svg", vec![8, 24], 0)];
+    for (link, shown, count) in cases {
+        let text = svg(&format!(r##"<g id="a">{}<use href="{link}#a"/></g>"##, rect(8)));
+        let opened = open_file(dir.to_str().unwrap(), file.to_str(), &text, &files);
+        assert_eq!(widths(&opened.doc), shown, "{link}");
+        assert_eq!(left_out(&opened.warnings), vec![ONE_LEFT_OUT; count], "{link}");
+    }
+}
+
+/// A `<use>` that links to the SVG's own file is left out when the file may not be read, as with any other file.
+#[test]
+fn an_own_file_that_cannot_be_read_is_left_out() {
+    let text = svg(&format!(r##"<defs>{}</defs><use href="main.svg#r"/><rect width="8" height="8"/>"##, rect(24)));
+    let opened = open_file("/art", Some("/art/main.svg"), &text, &[]);
+    assert_eq!(widths(&opened.doc), [8]);
+    assert_eq!(left_out(&opened.warnings), [ONE_LEFT_OUT]);
+    assert_eq!(opened.asked, ["art/main.svg"]);
 }
 
 /// Links are followed through four files. The `<use>` that leads to a fifth is left out, unless a shorter

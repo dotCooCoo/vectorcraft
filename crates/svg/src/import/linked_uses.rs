@@ -624,12 +624,33 @@ impl File {
     }
 }
 
+/// The [`identity`] of the file at `path`, made absolute against the working directory, and of the folder it is in.
+fn own_path(path: &str) -> Option<(Arc<str>, Arc<str>)> {
+    let path = std::path::absolute(path).unwrap_or_else(|_| PathBuf::from(path));
+    let folder = path.parent()?;
+    Some((identity(&path.to_string_lossy()), identity(&folder.to_string_lossy())))
+}
+
+/// Do the paths `a` and `b`, each an [`identity`], name one file? On Unix two hard links to a file do.
+fn is_one_file(a: &str, b: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+            return (a.dev(), a.ino()) == (b.dev(), b.ino());
+        }
+    }
+    Path::new(a) == Path::new(b)
+}
+
 /// The art of other files that is copied.
 struct Art<'o> {
     opts: &'o ImportOptions<'o>,
-    /// The imported SVG, and the number of the file with the same text in its folder: a link to that file
-    /// is one to the imported SVG itself.
+    /// The imported SVG, and the [`identity`] of its file and of the folder that is in, when the path is known.
     text: &'o str,
+    own_path: Option<(Arc<str>, Arc<str>)>,
+    /// The number of the imported SVG's own file, or without `own_path` that of the first file with its text
+    /// in its folder: a link to that file is one to the imported SVG itself.
     own: Option<usize>,
     /// What each id written starts with.
     prefix: String,
@@ -654,6 +675,7 @@ impl<'o> Art<'o> {
         Art {
             opts,
             text,
+            own_path: opts.file.and_then(own_path),
             own: None,
             prefix: format!("{MADE_UP_ID}file-{:x}-", fnv1a(text.as_bytes())),
             files: vec![],
@@ -698,6 +720,15 @@ impl<'o> Art<'o> {
         file.elements.get(element)?.can_be_used().then_some((at, element))
     }
 
+    /// Is the file at `path`, with [`identity`] `id`, the imported SVG's own? Another path to it in another
+    /// folder, whose relative links lead elsewhere, is not.
+    fn is_own(&self, path: &str, id: &str) -> bool {
+        self.own_path.as_ref().is_some_and(|(own, folder)| {
+            let is_in = |parent: &Path| Path::new(&*identity(&parent.to_string_lossy())) == Path::new(&**folder);
+            is_one_file(own, id) && Path::new(path).parent().is_some_and(is_in)
+        })
+    }
+
     /// The number of the file at `path`, read the first time.
     fn file(&mut self, path: &str, link: Cow<'_, str>) -> Option<usize> {
         let folder = Path::new(path).parent().map(Path::to_path_buf);
@@ -707,10 +738,12 @@ impl<'o> Art<'o> {
         }
         let id = (identity(path), folder);
         let known = self.known.get(&id).copied();
+        let is_own = known.is_none() && self.is_own(path, &id.0);
         let at = match known {
             Some(known) => known,
+            None if is_own && self.own.is_some() => self.own,
             None if self.is_full() => return None,
-            None => self.read(path, link.into_owned()).map(|file| {
+            None => self.read(path, link.into_owned(), is_own).map(|file| {
                 self.files.push(file);
                 self.files.len() - 1
             }),
@@ -720,15 +753,17 @@ impl<'o> Art<'o> {
         at
     }
 
-    fn read(&mut self, path: &str, link: String) -> Option<File> {
+    /// Read the file at `path`. The text of the imported SVG's own file (`is_own`) is the one being imported.
+    fn read(&mut self, path: &str, link: String, is_own: bool) -> Option<File> {
         let read = self.opts.read?;
         self.before.read.files += 1;
         let (bytes, _) = read(path)?;
-        self.before.read.text = self.before.read.text.saturating_add(bytes.len() as u64);
-        if self.before.read.text > MAX_NESTED_SVG_TEXT || image::guess_format(&bytes).is_ok() {
+        let size = if is_own { bytes.len().max(self.text.len()) } else { bytes.len() };
+        self.before.read.text = self.before.read.text.saturating_add(size as u64);
+        if self.before.read.text > MAX_NESTED_SVG_TEXT || (!is_own && image::guess_format(&bytes).is_ok()) {
             return None;
         }
-        let text = crate::text_within(&bytes, &self.before.read.unpacked).ok()?;
+        let text = if is_own { Cow::Borrowed(self.text) } else { crate::text_within(&bytes, &self.before.read.unpacked).ok()? };
         let mut texts = Texts::default();
         // A file that can't be read costs the selector tests made for it.
         let Source { svg, xml, spent, warnings, unread, .. } = match Source::read_spending(&text, &mut texts, &mut self.spent) {
@@ -749,7 +784,7 @@ impl<'o> Art<'o> {
             Cow::Owned(text) => Some(super::parse(text).ok()?),
         };
         let (file, made) = File::of(path, link, edited.as_ref().unwrap_or(&xml));
-        let more = made.saturating_sub(bytes.len()) as u64;
+        let more = made.saturating_sub(size) as u64;
         self.before.read.text = self.before.read.text.saturating_add(more);
         if self.before.read.text > MAX_NESTED_SVG_TEXT {
             return None;
@@ -757,9 +792,12 @@ impl<'o> Art<'o> {
         let new: Vec<String> = warnings.into_iter().filter(|w| !self.before.warnings.contains(w)).collect();
         self.before.warnings.extend(new);
         self.before.unread.extend(&unread);
-        // The path of the imported SVG isn't known, only its folder and text.
-        let beside = target("-", self.opts.folder).1;
-        if self.own.is_none() && *text == *self.text && beside.is_some_and(|beside| Path::new(&beside).parent() == Path::new(path).parent()) {
+        // When the path of the imported SVG isn't known, only its folder and text are.
+        let is_alike = || {
+            let beside = target("-", self.opts.folder).1;
+            *text == *self.text && beside.is_some_and(|beside| Path::new(&beside).parent() == Path::new(path).parent())
+        };
+        if is_own || (self.own_path.is_none() && self.own.is_none() && is_alike()) {
             self.own = Some(self.files.len());
         }
         Some(file)
@@ -1160,7 +1198,7 @@ mod tests {
         ] {
             let sheet = format!(r#"<svg xmlns="{SVG_NS}"><switch id="art">{branches}</switch></svg>"#);
             let read = |path: &str| Some((sheet.clone().into_bytes(), LinkInfo::new(path.to_string())));
-            let opts = ImportOptions { folder: Some("/art"), read: Some(&read) };
+            let opts = ImportOptions { folder: Some("/art"), file: None, read: Some(&read) };
             let (copied, _) = joined(&main, &opts).unwrap();
             let xml = super::super::parse(&copied).unwrap();
             assert_eq!(foreign_object::note(&xml).as_deref(), warning);
@@ -1174,7 +1212,7 @@ mod tests {
         let links = ["#details", "help.html", "https://example.com/x", "/top.html"].map(link).concat();
         let sheet = format!(r#"<svg xmlns="{SVG_NS}"><g id="art">{links}</g></svg>"#);
         let read = |path: &str| Some((sheet.clone().into_bytes(), LinkInfo::new(path.to_string())));
-        let opts = ImportOptions { folder: Some("/art"), read: Some(&read) };
+        let opts = ImportOptions { folder: Some("/art"), file: None, read: Some(&read) };
         let text = format!(r##"<svg xmlns="{SVG_NS}"><use href="icons/sheet.svg#art"/></svg>"##);
         let (copied, _) = joined(&text, &opts).unwrap();
         let xml = super::super::parse(&copied).unwrap();
@@ -1187,10 +1225,10 @@ mod tests {
         let links = r##"<a href="#details"><rect/></a>"##.repeat(100);
         let sheet = format!(r#"<svg xmlns="{SVG_NS}">{links}</svg>"#);
         let read = |path: &str| Some((sheet.clone().into_bytes(), LinkInfo::new(path.to_string())));
-        let opts = ImportOptions { folder: Some("/art"), read: Some(&read) };
+        let opts = ImportOptions { folder: Some("/art"), file: None, read: Some(&read) };
         let copy = |link: &str| {
             let mut art = Art::new("", &opts);
-            let mut file = art.read("/art/sheet.svg", link.into()).unwrap();
+            let mut file = art.read("/art/sheet.svg", link.into(), false).unwrap();
             file.taken.extend(0..file.elements.len());
             art.files.push(file);
             let mut written = String::new();
@@ -1248,9 +1286,9 @@ mod tests {
         let rects = "<rect/>".repeat(9);
         let deep = format!(r#"<svg xmlns="{SVG_NS}"><style>g rect{{fill:red}}</style>{rects}{chain}{rects}</svg>"#);
         let read = |path: &str| Some((deep.clone().into_bytes(), LinkInfo::new(path.to_string())));
-        let opts = ImportOptions { folder: Some("/art"), read: Some(&read) };
+        let opts = ImportOptions { folder: Some("/art"), file: None, read: Some(&read) };
         let mut art = Art::new("", &opts);
-        assert!(art.read("/art/deep.svg", "deep.svg".into()).is_none());
+        assert!(art.read("/art/deep.svg", "deep.svg".into(), false).is_none());
         assert!(!art.stopped);
         let Cost { tests, rule_tests, .. } = art.spent;
         assert!(tests + rule_tests > 0);
