@@ -5034,7 +5034,8 @@ pub(crate) fn has_own_effects_art(n: &Node) -> bool {
 /// ([`vectorcraft_doc::symbol_overrides::instance_art`]), with the effects that its active fill and
 /// stroke pass on, and those of the members they pass them to, applied too
 /// ([`crate::group::members_as_drawn`]). The live objects left in it are then evaluated
-/// ([`outlined_members`]), so that the effects of a group around it reach what they draw.
+/// ([`outlined_members`]) so the effects of a group around it reach what they draw, unless the
+/// generation budget refuses them, in which case they stay live.
 /// The art keeps `n`'s id, name, visibility, transparency, opacity mask and raster effects, the
 /// mask where `n` has it. The copies `n`'s own Transform effect makes of a path whose fills or
 /// strokes have raster effects each carry them ([`has_copied_row_raster`]). `None` for a guide, for
@@ -5054,15 +5055,25 @@ pub(crate) fn own_effects_art(doc: Option<&Document>, n: &Node) -> Option<Node> 
             art
         }
         NodeKind::SymbolInstance { symbol, .. } => {
+            use vectorcraft_doc::live::{generation_refusals, is_live};
+
             let source = &doc?.symbols.iter().find(|s| s.name == *symbol)?.art;
             let mut art = crate::group::in_symbol_of(n, || {
                 let own = || as_art(doc, n, Some(&vectorcraft_doc::symbol_overrides::instance_art(source, n)));
+                let refusals = generation_refusals();
                 let mut art = crate::group::counting_own_members(own)?;
                 let mut live = false;
-                art.walk(&mut |c| live |= vectorcraft_doc::live::is_live(c));
+                art.walk(&mut |c| live |= is_live(c));
                 if live {
-                    // The art of a placed document in it draws members with their own effects too.
-                    art = crate::group::counting_own_members(|| outlined_members(doc, &art));
+                    if generation_refusals() == refusals {
+                        let outlined = crate::group::counting_own_members(|| outlined_members(doc, &art));
+                        if generation_refusals() == refusals {
+                            art = outlined;
+                        }
+                    }
+                    if generation_refusals() != refusals {
+                        note_unexpanded_live_art();
+                    }
                 }
                 crate::group::counting_own_members(|| crate::group::members_as_drawn(doc, &mut art));
                 Some(art)

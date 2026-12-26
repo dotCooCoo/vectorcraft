@@ -3491,6 +3491,31 @@ fn the_live_objects_that_an_instances_effect_reaches_keep_to_the_generation_limi
     }
 }
 
+/// A blend refused inside a nested instance stays live in the outer instance's drawn art.
+#[test]
+fn a_nested_instances_refused_blend_stays_live_in_the_outer_instance() {
+    use vectorcraft_doc::live::{MAX_GENERATED, with_generation_budget};
+
+    let symbol = Node::group(NodeId(20), vec![Arc::new(with_effect(instance_of(7, "a"), offset_10()))]);
+    let doc = doc_with_symbols(vec![("a", squares_blend(30)), ("s", symbol.clone())]);
+    let instance = with_effect(instance_of(6, "s"), offset_10());
+    let drawn = |limit| with_generation_budget(limit, || crate::reshape(Some(&doc), &instance, Some(&symbol)).unwrap());
+
+    let art = drawn(0);
+    assert_eq!(live_objects(&art), 1);
+    let (paths, _, _) = paths_and_rest(&art);
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    assert!(paths.iter().all(|p| (p.width() - 40.0).abs() < 1e-6), "{paths:?}");
+
+    let art = drawn(MAX_GENERATED);
+    assert_eq!(live_objects(&art), 0);
+    let (paths, _, _) = paths_and_rest(&art);
+    assert_eq!(paths.len(), 3, "{paths:?}");
+    assert!(paths.iter().all(|p| (p.width() - 80.0).abs() < 1e-6), "{paths:?}");
+
+    assert!(with_generation_budget(0, || crate::expand_outlined(Some(&doc), &instance, Some(&symbol))).is_none());
+}
+
 /// A group's blend stays live if its Offset Path exceeds the budget, and the instance offsets the sibling's Pathfinder result.
 #[test]
 fn a_groups_own_effect_in_a_symbol_keeps_a_refused_blend_live() {
