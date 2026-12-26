@@ -816,6 +816,7 @@ impl Renderer {
         if f.reject_patch() {
             return None;
         }
+        let _shapes = vectorcraft_effects::TypeOnOnePath::separate();
         self.masks_drawn += 1;
         let mut mctx = f.offscreen_context(w, h);
         // Mask art is a picture of its own: it takes no part in a knockout group around the object,

@@ -32,7 +32,7 @@ use vectorcraft_doc::{
 };
 
 use crate::live::separate_type_paint;
-use crate::type_paths::{TypePaths, reads_sibling_rows};
+use crate::type_paths::{TypeOnOnePath, TypePaths, reads_sibling_rows, takes_member_paths};
 use crate::{Budget, GeomContext, OutlineHook, RasterFx, apply_one, is_geometry, merged_params};
 
 /// Can object-level effects apply to `n` only through [`outline_art`] / an offscreen layer (it is
@@ -909,44 +909,104 @@ impl Drop for KeepsType {
 thread_local! {
     /// Does an Outline Stroke effect run on the members being drawn ([`OutlinedMembers`])?
     static OUTLINED_MEMBERS: Cell<bool> = const { Cell::new(false) };
-    /// Does a geometry effect run on them ([`OutlinedMembers::reshaped`])?
-    static RESHAPED_MEMBERS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Until it is dropped, the members drawn with their own effects are those of a group, layer or live
 /// object with an Outline Stroke effect, or lie at any depth in one: the pieces that a path's fill
 /// becomes keep the path's stroke for that effect ([`keep_outlined_stroke`]). In one with any
-/// geometry effect, type keeps its fill and stroke on one path ([`Self::reshaped`]).
+/// geometry effect, type keeps its fill and stroke on one path.
 pub(crate) struct OutlinedMembers {
-    /// What [`Self::on`] and [`Self::reshaped`] were before.
-    was: (bool, bool),
+    /// What [`Self::on`] was before.
+    was: bool,
+    _shapes: TypeOnOnePath,
 }
 
 impl OutlinedMembers {
     /// Draw the members of an object with `effects`, in the ones that already count.
     pub(crate) fn enter(effects: &[Effect]) -> Self {
-        let outlined = OUTLINED_MEMBERS.replace(OUTLINED_MEMBERS.get() || outlines_stroke(effects));
-        let reshaped = RESHAPED_MEMBERS.replace(RESHAPED_MEMBERS.get() || crate::has_geometry(effects));
-        Self { was: (outlined, reshaped) }
+        let was = OUTLINED_MEMBERS.replace(OUTLINED_MEMBERS.get() || outlines_stroke(effects));
+        Self { was, _shapes: TypeOnOnePath::when(crate::has_geometry(effects)) }
     }
 
     /// Are such members being drawn?
     pub(crate) fn on() -> bool {
         OUTLINED_MEMBERS.get()
     }
-
-    /// Are the members of an object with a geometry effect being drawn? It reshapes a fill and a
-    /// stroke alike only on one path.
-    fn reshaped() -> bool {
-        RESHAPED_MEMBERS.get()
-    }
 }
 
 impl Drop for OutlinedMembers {
     fn drop(&mut self) {
-        OUTLINED_MEMBERS.set(self.was.0);
-        RESHAPED_MEMBERS.set(self.was.1);
+        OUTLINED_MEMBERS.set(self.was);
     }
+}
+
+thread_local! {
+    /// The type whose outlines only paint ([`PaintedType`]).
+    static PAINTED_TYPE: Cell<PaintedOutlines> = const { Cell::new(PaintedOutlines::None) };
+}
+
+/// Which type a [`PaintedType`] lets [`OutlineUse::Paint`] outline.
+#[derive(Clone, Copy)]
+enum PaintedOutlines {
+    None,
+    /// The type with this id.
+    Only(NodeId),
+    /// All type in the art.
+    Members,
+}
+
+/// Until it is dropped, the outlines of some type only paint it, so that its fills and strokes can
+/// take paths of their own ([`OutlineUse::Paint`]).
+struct PaintedType(PaintedOutlines);
+
+impl PaintedType {
+    /// Use paint outlines for type in `n` when its paths only paint.
+    fn enter(n: &Node) -> Self {
+        let painted = match n.kind {
+            NodeKind::Text(_) => PaintedOutlines::Only(n.id),
+            _ if !takes_member_paths(n) && !has_item_geometry(n) => PaintedOutlines::Members,
+            _ => PaintedOutlines::None,
+        };
+        Self(PAINTED_TYPE.replace(painted))
+    }
+
+    /// Make the art of a mask or an inline graphic, whose type is outlined for `made`.
+    fn members(made: OutlineUse) -> Self {
+        let painted = if matches!(made, OutlineUse::Paint | OutlineUse::Print) { PaintedOutlines::Members } else { PaintedOutlines::None };
+        Self(PAINTED_TYPE.replace(painted))
+    }
+
+    /// What the outlines of type `n` are for.
+    fn outlines(n: &Node) -> OutlineUse {
+        match PAINTED_TYPE.get() {
+            PaintedOutlines::Members => OutlineUse::Paint,
+            PaintedOutlines::Only(id) if id == n.id => OutlineUse::Paint,
+            _ => OutlineUse::Shapes,
+        }
+    }
+}
+
+impl Drop for PaintedType {
+    fn drop(&mut self) {
+        PAINTED_TYPE.set(self.0);
+    }
+}
+
+/// What the outlines of type are for ([`outline_text_art`]).
+#[derive(Clone, Copy, PartialEq)]
+enum OutlineUse {
+    /// A region to clip by, without what type draws beside its glyph outlines: its painted frame and
+    /// the art of its colour glyphs.
+    Region,
+    /// Shapes for an operation, an effect or an envelope: one path for each run and one for the
+    /// object's fills and strokes below the characters or above them.
+    Shapes,
+    /// Art that only paints: fills and strokes on paths of their own where they need them
+    /// ([`TypePaths::rows`]).
+    Paint,
+    /// [`Self::Paint`] with the character strokes that became filled paths marked
+    /// ([`vectorcraft_doc::NodeExtras::outlined_text_stroke`]).
+    Print,
 }
 
 /// Give the paths under `art`, the pieces that a path with appearance `look` becomes, the path's
@@ -1551,14 +1611,14 @@ fn collect_glyph_outlines<E>(
     let mut append = |run: usize, path: &kurbo::BezPath| -> Result<(), E> {
         let stroked = stroked_runs.get(run).copied().unwrap_or(false);
         let outline = type_outline(path, stroked || all_stroked);
-        let plain = Cow::Borrowed(path);
+        let outside = if let Cow::Owned(outside) = &outline { Some(outside) } else { None };
         if let Some(r) = runs.get_mut(run).filter(|_| !path.elements().is_empty()) {
             if r.is_empty() {
                 reserve(1)?;
             }
-            r.push_outline(path, if stroked { &outline } else { &plain });
+            r.push_outline(path, outside.filter(|_| stroked));
         }
-        all.push_outline(path, if all_stroked { &outline } else { &plain });
+        all.push_outline(path, outside.filter(|_| all_stroked));
         Ok(())
     };
     // Ruby (furigana) glyphs are painted with their base text's run, as the renderer paints them.
@@ -1706,28 +1766,38 @@ fn filled_stroke<E>(piece: &Node, ap: &mut Appearance, xf: Affine, reserve: &imp
     Ok(Some(Node::path(piece.id, region, Appearance { items: vec![AppearanceItem::Fill(fill)], ..Default::default() })))
 }
 
-/// Type as glyph outlines in document space: paths for each run's fill and stroke,
+/// Type as glyph outlines in document space: one path per run with the run's fill and stroke,
 /// over its colour glyphs (images, art), and (when the object has its own fills/strokes) the whole
 /// outline with the object's items below the characters under them and the others over them, as
-/// the renderer paints them. A fill and stroke can use separate contours unless an effect needs
-/// both on one path. Each run's paths are placed by the type's transform, which also scales its stroke
+/// the renderer paints them. Each run's path is placed by the type's transform, which also scales its stroke
 /// weights and dashes and transforms its pattern tiles (a transform that is not a similarity puts
 /// the run's stroke on a filled path over it, [`paint_type_piece`]); its unplaced gradients are first fixed to
 /// the layout's bounds in text space. The object's own unplaced gradients are fixed to the
 /// bounding box of those bounds in the document. The group is marked as type's outlines
 /// ([`vectorcraft_doc::NodeExtras::type_outlines`]).
 pub fn outline_text(n: &Node) -> Option<Node> {
-    outline_text_with_frame(n, true)
+    outline_text_for(n, OutlineUse::Shapes)
+}
+
+/// [`outline_text`] for a caller that only paints it: a fill and a stroke are on paths of their own
+/// where the fill needs the contours of the fonts ([`TypePaths::rows`]), unless something else takes
+/// their path ([`crate::outlines_as_one_path`]).
+pub fn outline_text_to_paint(n: &Node) -> Option<Node> {
+    outline_text_for(n, OutlineUse::Paint)
 }
 
 /// [`outline_text`], or without `drawn` the glyph outlines to clip by, which exclude the frame and
 /// the art of colour glyphs, even when the type has geometry effects.
 pub(crate) fn outline_text_with_frame(n: &Node, drawn: bool) -> Option<Node> {
-    let NodeKind::Text(t) = &n.kind else { return None };
-    outline_text_art(None, n, t, (drawn, false), &InstanceRowEffects::default(), |_| Ok::<_, Infallible>(()), |_, _| Ok(None)).ok().flatten()
+    outline_text_for(n, if drawn { OutlineUse::Shapes } else { OutlineUse::Region })
 }
 
-/// [`outline_text`] with the art of the type's inline graphics as the canvas draws it
+fn outline_text_for(n: &Node, made: OutlineUse) -> Option<Node> {
+    let NodeKind::Text(t) = &n.kind else { return None };
+    outline_text_art(None, n, t, made, &InstanceRowEffects::default(), |_| Ok::<_, Infallible>(()), |_, _| Ok(None)).ok().flatten()
+}
+
+/// [`outline_text_to_paint`] with the art of the type's inline graphics as the canvas draws it
 /// ([`placed_inline`]), without its marks ([`unmark_inlines`]). A graphic whose symbol `doc` lacks,
 /// or that passes a limit, is left out.
 pub fn outline_text_with_graphics(doc: &Document, n: &Node) -> Option<Node> {
@@ -1742,10 +1812,10 @@ pub fn outline_text_with_graphics(doc: &Document, n: &Node) -> Option<Node> {
 fn outline_text_with_marked_graphics(doc: &Document, n: &Node) -> Option<Node> {
     let NodeKind::Text(t) = &n.kind else { return None };
     if t.runs.iter().all(|r| r.inline.is_none()) {
-        return outline_text(n);
+        return outline_text_to_paint(n);
     }
-    let Some(frame) = InlineFrame::enter() else { return outline_text(n) };
-    outline_text_as_drawn(doc, n, &frame)
+    let Some(frame) = InlineFrame::enter() else { return outline_text_to_paint(n) };
+    outline_text_as_drawn(doc, n, &frame, OutlineUse::Paint)
 }
 
 /// [`outline_text_with_graphics`] with its marks ([`unmark_inlines`]), returning `None` if a limit
@@ -1754,29 +1824,29 @@ pub fn outline_text_with_complete_graphics(doc: &Document, n: &Node) -> Option<N
     with_complete_inlines(|| outline_text_with_marked_graphics(doc, n))
 }
 
-/// [`outline_text`] with the type's inline graphics as instances of their symbols in `doc`
+/// [`outline_text_to_paint`] with the type's inline graphics as instances of their symbols in `doc`
 /// ([`Document::inline_instance`]) where the canvas draws them: over the characters and under the
 /// object's fills and strokes above them. A graphic whose symbol `doc` lacks is left out.
 pub fn outline_text_with_instances(doc: &Document, n: &Node) -> Option<Node> {
     let NodeKind::Text(t) = &n.kind else { return None };
     if t.runs.iter().all(|r| r.inline.is_none()) {
-        return outline_text(n);
+        return outline_text_to_paint(n);
     }
     let symbols = doc.symbol_boxes().quick();
     let place = |symbol: &vectorcraft_doc::Symbol, placement| Ok(Some(Arc::new(doc.inline_instance(n.id, &symbol.name, placement))));
     let rows = InstanceRowEffects::default();
-    outline_text_art(Some(&symbols), n, &doc.inline_resolved(t), (true, false), &rows, |_| Ok::<_, Infallible>(()), place).ok().flatten()
+    outline_text_art(Some(&symbols), n, &doc.inline_resolved(t), OutlineUse::Paint, &rows, |_| Ok::<_, Infallible>(()), place).ok().flatten()
 }
 
-/// [`outline_text`] with the art of the type's inline graphics ([`placed_inline`]) where the canvas
-/// draws them: over the characters and under the object's fills and strokes above them. `frame`
-/// counts that art.
-fn outline_text_as_drawn(doc: &Document, n: &Node, frame: &InlineFrame) -> Option<Node> {
+/// The outlines of type `n` for `made` with the art of its inline graphics ([`placed_inline`]) where
+/// the canvas draws them: over the characters and under the object's fills and strokes above them.
+/// `frame` counts that art.
+fn outline_text_as_drawn(doc: &Document, n: &Node, frame: &InlineFrame, made: OutlineUse) -> Option<Node> {
     let NodeKind::Text(t) = &n.kind else { return None };
     let symbols = doc.symbol_boxes().quick();
-    let place = |symbol: &vectorcraft_doc::Symbol, placement| Ok(placed_inline(&symbols, n.id, symbol, placement, frame).map(Arc::new));
+    let place = |symbol: &vectorcraft_doc::Symbol, placement| Ok(placed_inline(&symbols, n.id, symbol, placement, frame, made).map(Arc::new));
     let rows = InstanceRowEffects::default();
-    outline_text_art(Some(&symbols), n, &doc.inline_resolved(t), (true, false), &rows, |_| Ok::<_, Infallible>(()), place).ok().flatten()
+    outline_text_art(Some(&symbols), n, &doc.inline_resolved(t), made, &rows, |_| Ok::<_, Infallible>(()), place).ok().flatten()
 }
 
 /// The art of `symbol` that an inline graphic of type `id` shows, placed by `placement`, as a
@@ -1805,7 +1875,9 @@ fn placed_inline(
     symbol: &vectorcraft_doc::Symbol,
     placement: InlinePlacement,
     frame: &InlineFrame,
+    made: OutlineUse,
 ) -> Option<Node> {
+    let _painted = PaintedType::members(made);
     let doc = Some(symbols.document());
     let art = &*symbol.art;
     // A spent frame takes nothing more, so the art is not counted for it.
@@ -1910,6 +1982,8 @@ fn inline_member_art_inside(symbols: &SymbolBoxes, m: &Node, nodes: &SymbolNodes
         return None;
     }
     let doc = Some(symbols.document());
+    let _type_shapes = TypeOnOnePath::in_members_of(m);
+    let made = PaintedType::outlines(m);
     match &m.kind {
         NodeKind::SymbolInstance { symbol, xf } => {
             if shown.borrow().contains(symbol) {
@@ -1960,7 +2034,7 @@ fn inline_member_art_inside(symbols: &SymbolBoxes, m: &Node, nodes: &SymbolNodes
                     INLINES_DROPPED.set(true);
                 }
                 shown.borrow_mut().push(symbol.clone());
-                let art = instance_as_art(doc, m, Some(&art));
+                let art = as_art(doc, m, Some(&art));
                 if art.is_none() {
                     // The 9-slice guides would cut the art into too many objects.
                     INLINES_DROPPED.set(true);
@@ -2071,13 +2145,13 @@ fn inline_member_art_inside(symbols: &SymbolBoxes, m: &Node, nodes: &SymbolNodes
             as_art_with(None, doc, &in_place, Some(&art), &outline_text, nodes)
         }
         NodeKind::Text(t) if t.runs.iter().any(|r| r.inline.is_some()) => match InlineFrame::enter() {
-            Some(nested) => outline_text_as_drawn(symbols.document(), m, &nested),
+            Some(nested) => outline_text_as_drawn(symbols.document(), m, &nested, made),
             None => {
                 note_inlines_past_depth(symbols.document(), t);
-                outline_text(m)
+                outline_text_for(m, made)
             }
         },
-        _ => outline_text(m),
+        _ => outline_text_for(m, made),
     }
 }
 
@@ -2212,6 +2286,7 @@ fn live_effects_as_drawn(
     frame: &InlineFrame,
     source_charged: bool,
 ) -> bool {
+    let _type_shapes = TypeOnOnePath::in_members_of(n);
     if n.visible && vectorcraft_doc::live::is_live(n) && n.children().into_iter().flatten().any(|c| visible_live_geometry_effects(c)) {
         INLINES_DROPPED.set(true);
     }
@@ -2468,7 +2543,8 @@ pub fn outline_text_with_inlines<E>(
     mut place_inline: impl FnMut(&Node, InlinePlacement) -> Result<Option<Arc<Node>>, E>,
 ) -> Result<Option<Node>, E> {
     let NodeKind::Text(t) = &n.kind else { return Ok(None) };
-    outline_text_art(Some(symbols), n, &bounds.resolve(t), (true, true), rows, reserve, |symbol, placement| place_inline(&symbol.art, placement))
+    let place = |symbol: &vectorcraft_doc::Symbol, placement| place_inline(&symbol.art, placement);
+    outline_text_art(Some(symbols), n, &bounds.resolve(t), OutlineUse::Print, rows, reserve, place)
 }
 
 /// Split `piece` into paths for [`TypePaths::rows`], placed by `xf`, when its fills need their own
@@ -2496,21 +2572,20 @@ fn row_pieces<E>(piece: Node, paths: &TypePaths, xf: Affine, reserve: &impl Fn(u
 }
 
 /// The outlines of type `n`, laid out as `t`, with its inline graphics from `place_inline` when
-/// their symbols are looked up in `symbols`. `drawn` adds what type draws beside its glyph outlines
-/// and does not clip by, its painted frame and the art of its colour glyphs. `print` (or a
-/// [`MarkedStrokes`] held) marks the character strokes that became filled paths
-/// ([`vectorcraft_doc::NodeExtras::outlined_text_stroke`]). While a [`ShapeSources`] is held,
-/// every piece is marked with its type object.
+/// their symbols are looked up in `symbols`. `made` says what they are for. A [`MarkedStrokes`] held
+/// marks the character strokes that became filled paths, as [`OutlineUse::Print`] does. While a
+/// [`ShapeSources`] is held, every piece is marked with its type object.
 fn outline_text_art<E>(
     symbols: Option<&SymbolBoxes>,
     n: &Node,
     t: &TextObject,
-    (drawn, print): (bool, bool),
+    made: OutlineUse,
     rows: &InstanceRowEffects,
     reserve: impl Fn(usize) -> Result<(), E>,
     mut place_inline: impl FnMut(&vectorcraft_doc::Symbol, InlinePlacement) -> Result<Option<Arc<Node>>, E>,
 ) -> Result<Option<Node>, E> {
     reserve(1)?;
+    let (drawn, print) = (made != OutlineUse::Region, made == OutlineUse::Print);
     let doc = symbols.map(SymbolBoxes::document);
     let db = vectorcraft_text::FontDb::global();
     let layout = vectorcraft_text::layout(db, t);
@@ -2522,7 +2597,7 @@ fn outline_text_art<E>(
     let mut colours = if drawn { outline_colour_glyphs(&layout, t.xf, &reserve)? } else { Default::default() };
     let object = ShapeSources::next_object();
     // An Outline Stroke effect takes a hidden stroke from the path that it reshapes.
-    let one_path = hidden || OutlinedMembers::reshaped() || crate::outlines_as_one_path(n);
+    let one_path = matches!(made, OutlineUse::Region | OutlineUse::Shapes) || hidden || crate::outlines_as_one_path(n);
     let split = |piece: Node, paths: &TypePaths| if one_path { Ok(vec![Arc::new(piece)]) } else { row_pieces(piece, paths, t.xf, &reserve) };
     let mut children: Vec<Arc<Node>> = vec![];
     for (i, (bp, run)) in runs.iter().zip(&t.runs).enumerate() {
@@ -2627,6 +2702,7 @@ fn set_outline_id(art: &mut Node, id: NodeId) {
 /// through the guides could hold more than [`vectorcraft_doc::MAX_SYMBOL_NODES`] objects. A Repeat counts the Repeats in the art of
 /// `doc`'s symbols that its instances show toward its instance budget.
 pub fn outline_art(doc: Option<&Document>, n: &Node, symbol_art: Option<&Node>) -> Option<Node> {
+    let _painted = PaintedType::enter(n);
     outline_art_with(doc, doc, n, symbol_art, &outline_text, (&SymbolNodes::default(), &[], None), false)
 }
 
@@ -2696,6 +2772,7 @@ fn outline_art_with(
     (nodes, shown, reserve): (&SymbolNodes, &[String], Option<ReserveArtwork<'_>>),
     apart: bool,
 ) -> Option<Node> {
+    let _type_shapes = TypeOnOnePath::in_members_of(n);
     // Held until the type in the art is outlined, which places the inline graphics of that type.
     let inlines = match &n.kind {
         NodeKind::Text(t) if symbol_art.is_none() && t.runs.iter().any(|r| r.inline.is_some()) => {
@@ -2723,8 +2800,8 @@ fn outline_art_with(
                 art
             }
             None => match &inlines {
-                Some((d, frame)) => outline_text_as_drawn(d, n, frame)?,
-                None => outline_text(n)?,
+                Some((d, frame)) => outline_text_as_drawn(d, n, frame, PaintedType::outlines(n))?,
+                None => outline_text_for(n, PaintedType::outlines(n))?,
             },
         },
         NodeKind::SymbolInstance { symbol, xf } => {
@@ -2992,6 +3069,7 @@ fn live_member_art(
     if !n.appearance.effects.iter().any(|e| e.visible) {
         return None;
     }
+    let _type_shapes = TypeOnOnePath::in_members_of(n);
     let _total = live_total(n);
     let evaluated = draw.map(|draw| {
         let _later = later_effects_of(n);
@@ -3115,6 +3193,7 @@ fn resolved_with(
     (nodes, shown, reserve): (&SymbolNodes, &[String], Option<ReserveArtwork<'_>>),
     effects: InstanceEffects<'_>,
 ) -> Node {
+    let _type_shapes = TypeOnOnePath::in_members_of(n);
     // Only the contents of an envelope reach the outline hook of live evaluation.
     let mapped = if matches!(effects, InstanceEffects::InArt) { effects } else { InstanceEffects::Carry };
     let inner = |m: &Node, _: usize, clipping: bool| match &m.kind {
@@ -3123,7 +3202,10 @@ fn resolved_with(
             Some(Cow::Owned(t)) => clipping_text_region(&Node { kind: NodeKind::Text(Box::new(t)), ..m.clone() }),
             _ => clipping_text_region(m),
         },
-        _ => nodes.for_envelope(|| art_of(doc, paint_doc, m, outline, (nodes, shown), mapped)),
+        _ => {
+            let _type_shapes = TypeOnOnePath::enter();
+            nodes.for_envelope(|| art_of(doc, paint_doc, m, outline, (nodes, shown), mapped))
+        }
     };
     // What the type paints is laid out as its region is.
     let separate = |n: &Node| {
@@ -3330,6 +3412,7 @@ fn instances_as_art(
     effects: InstanceEffects<'_>,
     finished: &FinishedInstances,
 ) {
+    let _type_shapes = TypeOnOnePath::in_members_of(n);
     let clipping_path = usize::from(n.clips());
     let Some(ch) = n.children_mut() else { return };
     for c in ch.iter_mut().skip(clipping_path) {
@@ -3452,7 +3535,7 @@ pub fn clipping_type_art<E>(n: &Node, inline_bounds: &InlineBounds, reserve: imp
         clear_clipping_text_paint(&mut unpainted);
     }
     let NodeKind::Text(t) = &unpainted.kind else { return Ok(None) };
-    let art = outline_text_art(None, &unpainted, t, (false, false), &InstanceRowEffects::default(), reserve, |_, _| Ok(None))?;
+    let art = outline_text_art(None, &unpainted, t, OutlineUse::Region, &InstanceRowEffects::default(), reserve, |_, _| Ok(None))?;
     Ok(art.map(|mut art| {
         if strokes {
             for_each_leaf(&mut art, &mut hide_strokes);
@@ -3798,6 +3881,7 @@ pub(crate) fn clip_bounds(n: &Node) -> Option<Rect> {
 /// strokes become art of their own ([`paint_type_clip`]). The swatches and patterns that
 /// live-effect plug-ins painting their pieces name are looked up in `doc`.
 pub(crate) fn outline_nested_text(doc: Option<&Document>, n: &mut Node, clipping: bool) {
+    let _type_shapes = TypeOnOnePath::in_members_of(n);
     if !clipping {
         paint_type_clip(doc, n);
     }
@@ -3905,6 +3989,7 @@ pub fn reshape(doc: Option<&Document>, n: &Node, symbol_art: Option<&Node>) -> O
     if !has_transform_art(n) && (!own || !needs_outline(n)) {
         return None;
     }
+    let _painted = PaintedType::enter(n);
     as_art(doc, n, symbol_art)
 }
 
@@ -4018,6 +4103,7 @@ fn with_complete_inlines(build: impl FnOnce() -> Option<Node>) -> Option<Node> {
 
 /// [`expand_outlined`] whatever happened to the inline graphics.
 fn expanded_art(doc: Option<&Document>, n: &Node, symbol_art: Option<&Node>) -> Option<Node> {
+    let _painted = PaintedType::enter(n);
     // A path whose Transform effect copies it, or scales its strokes or moves its patterns: each
     // copy an object of its own with the path's fills and strokes, the copies of each Transform
     // effect in a group of their own (copies of copies nest), as the reference app expands them
@@ -4064,6 +4150,7 @@ pub fn instance_as_art(doc: Option<&Document>, n: &Node, symbol_art: Option<&Nod
     if !matches!(n.kind, NodeKind::SymbolInstance { .. }) {
         return None;
     }
+    let _painted = PaintedType::enter(n);
     as_art(doc, n, symbol_art)
 }
 
@@ -5373,6 +5460,8 @@ fn project_placed_mask(art: &mut Node, h: &craft_geom::Homography, reserve: Opti
 /// nothing from what an export lets them generate ([`vectorcraft_doc::live::RepeatersInMask`]).
 pub(crate) fn outlined_mask_art(doc: Option<&Document>, art: &Node, reserve: Option<ReserveArtwork<'_>>) -> Node {
     let _mask = vectorcraft_doc::live::RepeatersInMask::enter();
+    let _painted = PaintedType::members(OutlineUse::Paint);
+    let _shapes = TypeOnOnePath::separate();
     crate::group::as_painted(|| outlined_painted_art(doc, art, reserve))
 }
 

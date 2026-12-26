@@ -287,7 +287,7 @@ fn laid_out(paint: &Paint, bounds: Rect, xf: Affine) -> Paint {
 /// they are drawn at.
 pub fn type_as_outlines(n: &Node, t: &TextObject, strokes: TypeStrokes) -> Option<TypePieces> {
     if strokes == TypeStrokes::Filled || crate::reshape::is_similarity(t.xf) {
-        return crate::outline_text(n).map(TypePieces::from);
+        return crate::outline_text_to_paint(n).map(TypePieces::from);
     }
     let layout = vectorcraft_text::layout(FontDb::global(), t);
     Some(type_beside_text(n, t, &layout, &n.appearance.items, &mut |_, _, _| false))

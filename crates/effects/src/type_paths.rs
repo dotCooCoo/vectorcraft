@@ -2,12 +2,13 @@
 //! fonts, strokes around the outside of letters whose contours overlap.
 
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use craft_geom::{Affine, BezPath, Rect, Shape};
 use kurbo::PathEl;
-use vectorcraft_doc::{AppearanceItem, Effect, Node, NodeKind};
+use vectorcraft_doc::{AppearanceItem, Document, Effect, Node, NodeId, NodeKind};
 
 use crate::reshape::{outlines_stroke, paints_a_fill, type_outline};
 use crate::type_overlap::{distance, encloses, segments};
@@ -27,20 +28,22 @@ pub struct TypePaths {
 impl TypePaths {
     /// Add `outline`, a glyph or bar. `stroked`: a stroke paints on it.
     pub fn push(&mut self, outline: &BezPath, stroked: bool) {
-        self.push_outline(outline, &type_outline(outline, stroked));
+        match type_outline(outline, stroked) {
+            Cow::Owned(outside) => self.push_outline(outline, Some(&outside)),
+            Cow::Borrowed(_) => self.push_outline(outline, None),
+        }
     }
 
-    /// Add `outline`, a glyph or bar that strokes paint on `stroked`, its [`type_outline`].
-    pub(crate) fn push_outline(&mut self, outline: &BezPath, stroked: &Cow<'_, BezPath>) {
-        let outside = matches!(stroked, Cow::Owned(_));
-        if outside && self.stroke.is_none() {
+    /// Add `outline`, a glyph or bar. Strokes follow `outside` in place of its contours when given.
+    pub(crate) fn push_outline(&mut self, outline: &BezPath, outside: Option<&BezPath>) {
+        if outside.is_some() && self.stroke.is_none() {
             self.stroke = Some(self.fill.clone());
         }
         if let Some(stroke) = &mut self.stroke {
-            stroke.extend(stroked.iter());
+            stroke.extend(outside.unwrap_or(outline).iter());
         }
         self.fill.extend(outline.iter());
-        self.glyphs.push((self.fill.elements().len(), outside));
+        self.glyphs.push((self.fill.elements().len(), outside.is_some()));
     }
 
     /// The path that fills paint.
@@ -230,12 +233,88 @@ fn crosses_itself(path: &BezPath, checks: &mut usize) -> Option<bool> {
     Some(false)
 }
 
+thread_local! {
+    /// Do the fills and strokes of type that is outlined share a path ([`TypeOnOnePath`])?
+    static ON_ONE_PATH: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Until it is dropped, type outlined on this thread keeps its fills and strokes on one path when what
+/// holds the outlines goes on taking them as shapes.
+#[must_use = "it counts only while it is held"]
+pub struct TypeOnOnePath {
+    was: bool,
+    // Drop restores the setting on the thread that creates the guard.
+    _thread: PhantomData<*const ()>,
+}
+
+impl TypeOnOnePath {
+    fn new(one: bool) -> Self {
+        Self { was: ON_ONE_PATH.replace(one), _thread: PhantomData }
+    }
+
+    /// Keep all type on one path.
+    pub fn enter() -> Self {
+        Self::when(true)
+    }
+
+    /// Leave type as it is without another of these around it, for art of its own such as a mask.
+    pub fn separate() -> Self {
+        Self::new(false)
+    }
+
+    /// Keep the type in `n` on one path when `n` takes the paths of its members as shapes.
+    pub fn in_members_of(n: &Node) -> Self {
+        Self::when(takes_member_paths(n))
+    }
+
+    /// Keep the type `id` of `doc` on one path when something it is in takes the paths of its members
+    /// as shapes.
+    pub fn under_ancestors_of(doc: &Document, id: NodeId) -> Self {
+        let around = doc.ancestry(id).unwrap_or_default();
+        Self::when(around.iter().filter(|a| **a != id).filter_map(|a| doc.node(*a)).any(takes_member_paths))
+    }
+
+    /// Keep all type on one path when `one`, or while another of these does.
+    pub(crate) fn when(one: bool) -> Self {
+        Self::new(one || ON_ONE_PATH.get())
+    }
+}
+
+impl Drop for TypeOnOnePath {
+    fn drop(&mut self) {
+        ON_ONE_PATH.set(self.was);
+    }
+}
+
+/// Does `n` take the paths of its members as shapes: a live object that does more than place copies, a
+/// Shaper group, a compound shape, or an object with a visible geometry, Pathfinder or 3D effect or,
+/// on a group or layer, a fill or stroke of its own? A fill and a stroke of one letter on two paths
+/// would be two shapes there.
+pub(crate) fn takes_member_paths(n: &Node) -> bool {
+    let live_takes_paths = match &n.kind {
+        NodeKind::Repeat(r) => r.distorted(),
+        _ => vectorcraft_doc::live::is_live(n),
+    };
+    live_takes_paths
+        || n.extras().shaper.is_some()
+        || n.is_compound_shape()
+        || crate::has_geometry(&n.appearance.effects)
+        || crate::has_pathfinder(n)
+        || crate::has_solid(n)
+        || crate::has_revolve(n)
+        || crate::group::has_own_paint(n)
+}
+
 /// Do the fills and strokes of the type `n` stay on one path once it is outlined? A geometry effect
 /// of the type reshapes both alike only there. A visible 3D effect on the type or on a visible fill
 /// or stroke takes its profile and its paints from that path, and an effect of one can read the
-/// others there ([`reads_sibling_rows`]).
+/// others there ([`reads_sibling_rows`]). They do under a [`TypeOnOnePath`] too.
 pub fn outlines_as_one_path(n: &Node) -> bool {
-    crate::has_geometry(&n.appearance.effects) || crate::has_solid(n) || crate::has_revolve(n) || reads_sibling_rows(&n.appearance.items)
+    ON_ONE_PATH.get()
+        || crate::has_geometry(&n.appearance.effects)
+        || crate::has_solid(n)
+        || crate::has_revolve(n)
+        || reads_sibling_rows(&n.appearance.items)
 }
 
 /// Does a visible effect of a visible fill or stroke among `items` read the others? Outline Stroke
@@ -245,7 +324,7 @@ pub(crate) fn reads_sibling_rows(items: &[AppearanceItem]) -> bool {
     items.iter().filter(|item| item.visible()).any(|item| plugin(item.effects()) || (item.is_fill() && outlines_stroke(item.effects())))
 }
 
-/// How many pieces at the end of `pieces`, the members of outlined type ([`crate::outline_text`]),
+/// How many pieces at the end of `pieces`, the members of outlined type ([`crate::outline_text_to_paint`]),
 /// draw `items`, the object's own fills and strokes over its characters. They are one path, or one
 /// for each row of [`TypePaths::rows`].
 pub fn pieces_of_rows(pieces: &[Arc<Node>], items: &[AppearanceItem]) -> usize {

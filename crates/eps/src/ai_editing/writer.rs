@@ -1505,6 +1505,8 @@ impl<'a> Writer<'a> {
     /// ([`on_path`]), or of a graph written with the records `graph`, each series' group with its tag.
     fn members(&mut self, n: &Node, children: &[Arc<Node>], graph: Option<&crate::ai_graph::Records>) {
         self.in_graph |= graph.is_some();
+        // The effects written with the group take the paths written for its type.
+        let _shapes = vectorcraft_effects::TypeOnOnePath::in_members_of(n);
         if !self.on_path_members(n, children) {
             for c in children {
                 self.series_tag = graph.and_then(|g| g.tags.get(&c.id).cloned());
@@ -2190,6 +2192,7 @@ impl<'a> Writer<'a> {
     /// definition, or an object cut with its art style ([`styles::Styling::Cut`]), leaves none out by
     /// itself: it is written another way ([`Self::replaced_since`]).
     fn mask(&mut self, m: &OpacityMask) -> bool {
+        let _shapes = vectorcraft_effects::TypeOnOnePath::separate();
         self.define_mask_symbols(&m.art);
         let outer = std::mem::take(&mut self.body);
         let (state, gs, clip) = (self.state, self.gs, self.clip.take());
@@ -3062,7 +3065,7 @@ impl<'a> Writer<'a> {
     }
 
     /// Type `n` as a group of what Type › Create Outlines makes of it
-    /// ([`vectorcraft_effects::outline_text`]): each run's glyphs with their underline and
+    /// ([`vectorcraft_effects::outline_text_to_paint`]): each run's glyphs with their underline and
     /// strikethrough, its color glyphs, and the object's own fills and strokes; then its inline
     /// graphics as their symbols' art where the layout places them, as the PDF page draws them;
     /// last, with text wrap options, the rectangle of its bounds ([`Self::wrap_bounds`]). The group
@@ -3097,7 +3100,7 @@ impl<'a> Writer<'a> {
         let state = self.state;
         #[cfg(test)]
         TYPE_OUTLINED.with(|c| c.set(c.get() + 1));
-        let outlined = vectorcraft_effects::outline_text(&node);
+        let outlined = vectorcraft_effects::outline_text_to_paint(&node);
         let pieces = outlined.as_ref().and_then(|o| o.children()).map(Vec::as_slice).unwrap_or_default();
         // The inline graphics go under the object's fills and strokes above the Characters row, as the
         // PDF page draws them.

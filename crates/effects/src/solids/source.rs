@@ -183,6 +183,7 @@ fn resolve_plain<'a>(doc: Option<&Document>, n: &'a Node, label: &str, fx: Optio
     if !needs(n) {
         return Ok(without_originals(n));
     }
+    let _shapes = crate::TypeOnOnePath::enter();
     let every_fill = fx.is_some_and(|(id, _)| super::is_plane(id));
     let resolver = |room| Resolver { doc, label, every_fill, place, room, leaves: 0, work: 0, cuts: 0, apart: false, shown: None };
     let room = Room::of(n, fx.map_or(crate::REVOLVE, |(id, _)| id));

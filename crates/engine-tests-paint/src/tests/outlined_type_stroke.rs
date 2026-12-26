@@ -6,7 +6,7 @@ use std::sync::Arc;
 use craft_geom::{Affine, Point, Rect, shapes};
 use serde_json::json;
 use vectorcraft_color::{Color, Paint};
-use vectorcraft_doc::{Appearance, AppearanceItem, CharStyle, Document, FillLayer, Node, NodeKind, StrokeLayer, TextObject};
+use vectorcraft_doc::{Appearance, AppearanceItem, CharStyle, Document, Effect, FillLayer, Node, NodeKind, StrokeLayer, TextObject};
 use vectorcraft_engine_test_support::adding_fonts;
 use vectorcraft_testkit::raster::render_artboard;
 
@@ -181,5 +181,47 @@ fn a_letter_crossed_by_one_that_runs_against_it_fills_as_on_the_canvas() {
                 assert_crossed(&s.doc().unwrap().doc, filled, open, &what(command));
             }
         }
+    }
+}
+
+/// Unite gives the result the fill and the stroke of the front object, the type.
+#[test]
+fn uniting_a_page_with_crossed_type_keeps_the_fill_and_the_stroke() {
+    let _adding = adding_fonts();
+    for stroke_of in [StrokeOf::Characters, StrokeOf::Object] {
+        let mut s = crossed(stroke_of, 1.0);
+        let ids: Vec<_> = s.doc().unwrap().doc.layers[0].children().unwrap().iter().map(|c| c.id).collect();
+        assert_eq!(ids.len(), 2, "the page and the type");
+        s.doc_mut().unwrap().selection.objects = ids;
+        s.execute("object.pathfinder.unite", &json!({})).unwrap();
+        // The type lies in the page, whose left side the stroke follows.
+        assert_shows(&s.doc().unwrap().doc, [20, 180], 0, &format!("{stroke_of:?}"));
+    }
+}
+
+/// Type in a group with a Pathfinder effect shows its fill and its stroke, live and outlined: the
+/// effect takes both from one shape.
+#[test]
+fn crossed_type_under_a_pathfinder_effect_keeps_its_fill_and_stroke() {
+    let _adding = adding_fonts();
+    for stroke_of in [StrokeOf::Characters, StrokeOf::Object] {
+        let mut s = crossed(stroke_of, 1.0);
+        let open = s.doc_mut().unwrap();
+        let d = Arc::make_mut(&mut open.doc);
+        let group = d.alloc_id();
+        let text = d.node_mut(open.selection.objects[0]).unwrap();
+        let mut holder = Node::group(group, vec![Arc::new(text.clone())]);
+        holder.appearance.effects = vec![Effect { id: "pathfinder.add".into(), params: json!({}), visible: true }];
+        *text = holder;
+        open.selection.objects = vec![group];
+        // The right stem of the letter, which the bar does not cross, and its right side.
+        let (inside, edge) = ([105, 108], 114);
+        assert_shows(&s.doc().unwrap().doc, inside, edge, &format!("{stroke_of:?}, live"));
+        s.execute("type.createOutlines", &json!({})).unwrap();
+        let d = &s.doc().unwrap().doc;
+        let mut types = 0;
+        d.walk(|n| types += usize::from(matches!(n.kind, NodeKind::Text(_))));
+        assert_eq!(types, 0, "{stroke_of:?}");
+        assert_shows(d, inside, edge, &format!("{stroke_of:?}, outlined"));
     }
 }

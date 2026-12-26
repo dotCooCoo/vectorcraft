@@ -1150,7 +1150,7 @@ fn outline_children(d: &mut Document, n: &Node, t: &TextObject, lay: &vectorcraf
     if !all.is_empty() {
         let (below, above) = n.appearance.split_contents();
         let tb = t.xf.transform_rect_bbox(lay.bounds);
-        let one_path = vectorcraft_render::effects::outlines_as_one_path(n);
+        let one_path = clipping || vectorcraft_render::effects::outlines_as_one_path(n);
         let mut whole = |items: &[AppearanceItem]| -> Vec<Arc<Node>> {
             let mut ap = Appearance { items: items.to_vec(), ..Default::default() };
             ap.pin_gradients(tb);
@@ -1272,6 +1272,7 @@ fn outline_selected_texts(s: &mut Session, roots: Vec<NodeId>, texts: Vec<NodeId
                 }
                 continue;
             }
+            let _shapes = vectorcraft_render::effects::TypeOnOnePath::under_ancestors_of(d, tid);
             let mut children = || outline_children(d, &n, t, &lay, clipping && !reshaped, clipping);
             let children = if on_plane { complete_plane_strokes(children)? } else { children() };
             let (par, idx, _) = d.position(tid).ok_or(EngineError::NoNode(tid))?;

@@ -227,6 +227,7 @@ fn is_empty_operand(l: &Node) -> bool {
 /// ([`vectorcraft_doc::NodeExtras::inside_symbols`]).
 fn leaves(doc: Option<&Document>, n: &Node, hook: Option<OutlineHook>, nodes: &SymbolNodes, out: &mut Vec<Node>) {
     let _operand = OperandArt::enter();
+    let _shapes = crate::TypeOnOnePath::enter();
     let _refused = RefusedScope::enter(doc);
     let around = n.extras().inside_symbols.as_deref().unwrap_or_default();
     in_symbols(around, || leaves_inside(doc, n, hook, nodes, out));
@@ -2229,6 +2230,7 @@ pub fn member_shapes(doc: Option<&Document>, n: &Node) -> Vec<(PathData, FillRul
     }
     let _refused = RefusedScope::enter_drawing(doc);
     let _paths = crate::reshape::PathShapes::enter();
+    let _shapes = crate::TypeOnOnePath::enter();
     let mut out = vec![];
     members(doc, n, &mut out, &mut None);
     out

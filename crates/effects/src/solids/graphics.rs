@@ -509,7 +509,7 @@ fn pieces_in(doc: &Document, symbol: &Symbol, cx: &mut Reading<'_, '_>) -> Resul
                 Some((PathData::new(children.iter().filter_map(|c| c.path_data()).flat_map(|p| p.subpaths.iter().cloned()).collect()), *rule))
             }
             NodeKind::Text(_) => {
-                if let Some(mut outlined) = crate::outline_text(n) {
+                if let Some(mut outlined) = crate::outline_text_to_paint(n) {
                     // The outlines take the type's place, with its opacity.
                     outlined.visible = true;
                     outlined.opacity = n.opacity;
@@ -587,6 +587,7 @@ fn pieces_in(doc: &Document, symbol: &Symbol, cx: &mut Reading<'_, '_>) -> Resul
         }
         Ok(())
     }
+    let _shapes = crate::TypeOnOnePath::separate();
     let mut out = vec![];
     walk(doc, &symbol.art, 1.0, doc.symbol_natural_xf(&symbol.name), (0, 1), &mut out, cx)?;
     Ok(out)
