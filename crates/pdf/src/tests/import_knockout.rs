@@ -176,9 +176,10 @@ fn a_masked_object_in_a_clip_alone_in_a_masked_form_hides_the_art_of_a_knockout_
     }
 }
 
-/// Does the import say that an object and its form have a mask each over other art of a knockout group?
+/// Does the import say that art with a soft mask stays in a form with a transparency of its own over other
+/// art of a knockout group?
 fn masks_apart(r: &ImportReport) -> bool {
-    r.warnings.iter().any(|w| w.contains("the two can't be one mask"))
+    r.warnings.iter().any(|w| w.contains("art with a soft mask stays in a form"))
 }
 
 /// A form and its only object keep their masks and blend modes when both blend. So do a form that blends and
@@ -198,6 +199,58 @@ fn separate_soft_masks_over_other_art_of_a_knockout_group_are_noted() {
         }
         let r = page("", true, UNDER, "/S gs /X1 Do", inner);
         assert!(!masks_apart(&r), "{}: {:?}", inner.2, r.warnings);
+    }
+}
+
+/// The import warns of a masked group of see-through objects that stays in a form that blends too, whether
+/// the objects have one opacity or two. A form with no mask stays round an opaque group and round one that
+/// blends, also inside one more form. Round a see-through group in Normal mode it does not, and that group
+/// hides the art below. There is no warning for art that is only between the objects of the group.
+#[test]
+fn a_masked_group_that_stays_in_a_blended_form_over_other_art_of_a_knockout_group_is_noted() {
+    let even = "/H gs 0 0 1 rg 10 40 20 20 re f 1 0 0 rg 50 40 30 20 re f";
+    let uneven = "/H gs 0 0 1 rg 10 40 20 20 re f /Q gs 1 0 0 rg 50 40 30 20 re f";
+    let opaque = "0 0 1 rg 10 40 20 20 re f 1 0 0 rg 50 40 30 20 re f";
+    let (even_run, uneven_run, opaque_run) = (format!("/B gs {even}"), format!("/B gs {uneven}"), format!("/B gs {opaque}"));
+    let blended = "/B gs /M gs /X2 Do";
+    let cases = [
+        ("/S gs /M gs", even_run.as_str(), "", true),
+        ("/S gs /M gs", uneven_run.as_str(), "", true),
+        ("/M gs", opaque_run.as_str(), "", true),
+        ("/M gs", blended, even, true),
+        ("/M gs", even_run.as_str(), "", false),
+        ("/M gs", uneven_run.as_str(), "", false),
+    ];
+    for (state, outer, inner, stays) in cases {
+        for (other, over) in [(UNDER, true), (BESIDE, false)] {
+            let r = page_with("", true, &format!("{other} {state} /X1 Do"), &[("", 100, outer), ("", 100, inner)]);
+            assert_eq!(masks_apart(&r), stays && over, "{other} {state} {outer}: {:?}", r.warnings);
+            if !stays {
+                // Right of x = 60 the mask hides the group.
+                let beside = if over { GREEN } else { WHITE };
+                assert_colors(&r.document, &[(5, beside), (20, [128, 128, 255]), (40, beside), (70, WHITE), (85, beside)]);
+            }
+        }
+    }
+    let between = "0 g 35 45 10 10 re f";
+    for (other, over) in [(UNDER, true), (between, false)] {
+        let forms = [("", 100, "/M gs /X2 Do"), ("", 100, "/B gs /M gs /X3 Do"), ("", 100, even)];
+        let r = page_with("", true, &format!("{other} /H gs /X1 Do"), &forms);
+        assert_eq!(masks_apart(&r), over, "{other}: {:?}", r.warnings);
+        // The extra mark keeps the opacity of /X4 on its own group inside the masked /X3 form.
+        let nested = [forms[0], forms[1], ("", 100, "0 g 10 10 5 5 re f /H gs /X4 Do"), ("", 100, opaque)];
+        let r = page_with("", true, &format!("{other} /H gs /X1 Do"), &nested);
+        assert_eq!(masks_apart(&r), over, "nested over {other}: {:?}", r.warnings);
+        let r = page("", true, other, "/M gs /X1 Do", ("", 100, &opaque_run));
+        assert_eq!(masks_apart(&r), over, "{other}: {:?}", r.warnings);
+        for inner in [opaque_run.as_str(), even_run.as_str()] {
+            let forms = [("", 100, "/M gs /X2 Do"), ("", 100, inner)];
+            let r = page_with("", true, &format!("{other} /S gs /M gs /X1 Do"), &forms);
+            assert_eq!(masks_apart(&r), over, "{other} {inner}: {:?}", r.warnings);
+            // The knockout group takes the blended form apart when the form round it has only an opacity.
+            let r = page_with("", true, &format!("{other} /H gs /X1 Do"), &forms);
+            assert!(!masks_apart(&r), "{other} {inner}: {:?}", r.warnings);
+        }
     }
 }
 

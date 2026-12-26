@@ -77,9 +77,10 @@ pub(super) const GROUP_TAKEN_APART: &str = "a see-through group that hides the a
 pub(super) const GROUP_SHOWS_BELOW: &str = "a group in a knockout group holds see-through art that overlaps: \
      the art below the group, which it should hide, may show through it";
 
-/// Warning: an object and its form keep separate soft masks over other art of their knockout group.
-pub(super) const MASKS_SHOW_BELOW: &str = "an object with a soft mask is alone in a form with another one in a knockout group, \
-     and the two can't be one mask: the art below it, which it should hide, may show through it";
+/// Warning: an object or a group with a soft mask stays inside a form with a transparency of its own, over
+/// other art of their knockout group.
+pub(super) const MASKS_SHOW_BELOW: &str = "art with a soft mask stays in a form with reduced opacity, a soft mask, a blend mode or isolation \
+     of its own in a knockout group, and can't take it from the form: the art below, which it should hide, may show through it";
 
 /// Warning: [`MAX_OBJECTS`] left no room for the group of an element of a knockout group that a color key,
 /// an explicit mask or an image mask bounds.

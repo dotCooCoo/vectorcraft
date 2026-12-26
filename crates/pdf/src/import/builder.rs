@@ -819,14 +819,64 @@ impl<'p> Builder<'p> {
             && self.own_mask_holds(own, mask).is_some()
     }
 
-    /// Warns when a lone object with a soft mask stays in a masked form over other art of its knockout group.
-    fn note_masks_apart(&mut self, children: &[Arc<Node>]) {
+    /// Warns when a form that ends now keeps its transparency round a lone object with a soft mask, over other
+    /// art of its knockout group: in the form the mask lessens what the form knocks out. `parted`: may the
+    /// form knock out once the forms round it end? The knockout group round it then takes it apart, unless
+    /// it has a mask (`masked`) or it and the object both blend ([`Self::elements_of`]). An isolated form
+    /// (`isolate`) has no blend mode inside that counts there.
+    fn note_masks_apart(&mut self, children: &[Arc<Node>], masked: bool, isolate: bool, parted: bool) {
         if let [only] = clip_chain(children).1
             && self.has_soft_mask(only)
-            && children.iter().any(|n| self.is_over_art(n))
+            && (masked || !parted || (!isolate && only.blend != BlendMode::Normal))
+            && self.paints_over_art(children)
         {
             self.warn(MASKS_SHOW_BELOW);
         }
+    }
+
+    /// Warns when a form that knocks out because its only group does (`lone`) keeps a soft mask inside, over
+    /// other art of its knockout group. `children`: the elements of the form. One with a soft mask leaves
+    /// the form later, unless the form has a mask (`masked`) or the form and the element both blend
+    /// ([`Self::elements_of`]). A mask further inside an element stays there.
+    fn note_lone_form_masks(&mut self, lone: bool, children: &[Arc<Node>], masked: bool, isolate: bool, blend: BlendMode) {
+        if !lone {
+            return;
+        }
+        let below = self.art_below();
+        let shows = children.iter().any(|n| {
+            if self.has_soft_mask(n) {
+                let stays = masked || (!isolate && blend != BlendMode::Normal && n.blend != BlendMode::Normal);
+                stays && self.any_painted_object(std::slice::from_ref(n), None, 0, true, &mut |_, r| below.meets(r))
+            } else {
+                self.masked_inside_meets(n, &below, None, 0)
+            }
+        });
+        if shows {
+            self.warn(MASKS_SHOW_BELOW);
+        }
+    }
+
+    /// May an object with a soft mask inside `n` paint over art of `below`? `within`: the clips round `n`.
+    /// `depth`: the groups it is in.
+    fn masked_inside_meets(&self, n: &Node, below: &Painted, within: Option<Rect>, depth: usize) -> bool {
+        let Some(children) = n.children().filter(|_| depth < vectorcraft_doc::MAX_DEPTH) else { return false };
+        // The first child of a clip group is its clip.
+        let clip = children.first().filter(|c| matches!(c.kind, NodeKind::Path { clipping: true, .. })).and_then(|c| c.geometric_bounds());
+        let within = clip.map(|r| within.map_or(r, |w| w.intersect(r))).or(within);
+        children.iter().any(|c| {
+            if self.has_soft_mask(c) {
+                self.any_painted_object(std::slice::from_ref(c), within, 0, true, &mut |_, r| below.meets(r))
+            } else {
+                self.masked_inside_meets(c, below, within, depth + 1)
+            }
+        })
+    }
+
+    /// May an object of `art`, drawn now, or one in a group of it, be over other art of the knockout groups
+    /// open now?
+    fn paints_over_art(&mut self, art: &[Arc<Node>]) -> bool {
+        let below = self.art_below();
+        self.any_painted_object(art, None, 0, true, &mut |_, r| below.meets(r))
     }
 
     /// Can the object `only` of a group take what the group has ([`Self::folded`]): its blend mode,
@@ -1130,6 +1180,7 @@ impl<'p> Builder<'p> {
                 if knockout {
                     self.keep_groups(&children);
                     children = self.knockout_elements(children, 0);
+                    self.note_lone_form_masks(lone, &children, mask.is_some(), isolate, blend);
                 }
                 let plain = opacity >= 0.999 && blend == BlendMode::Normal && mask.is_none() && !isolate && !knockout;
                 let node = if children.is_empty() {
@@ -1173,9 +1224,8 @@ impl<'p> Builder<'p> {
                     let off = !knockout && self.open_groups.in_knockout();
                     let mut inside = 1.0;
                     if off {
-                        if mask.is_some() {
-                            self.note_masks_apart(&children);
-                        }
+                        // Further in, a form can still become a knockout group ([`Self::knock_out_groups`]).
+                        self.note_masks_apart(&children, mask.is_some(), isolate, !self.open_groups.draws_elements());
                         open_blended_glyphs(&mut children);
                         inside = take_lone_opacity(&mut children);
                     }
@@ -1586,24 +1636,44 @@ impl<'p> Builder<'p> {
     /// transparency of its own, a group in more of them than a document can nest and the patches of a
     /// shading count as one object. `depth`: the groups `art` is in.
     fn painted_objects(&self, art: &[Arc<Node>], within: Option<Rect>, depth: usize, each: &mut dyn FnMut(&Arc<Node>, Rect)) {
+        self.any_painted_object(art, within, depth, false, &mut |n, r| {
+            each(n, r);
+            false
+        });
+    }
+
+    /// Stops at the first object for which `test` returns true. With `open_groups`, looks inside non-clip
+    /// groups even if they have transparency of their own. Shading patches stay together.
+    fn any_painted_object(
+        &self,
+        art: &[Arc<Node>],
+        within: Option<Rect>,
+        depth: usize,
+        open_groups: bool,
+        test: &mut dyn FnMut(&Arc<Node>, Rect) -> bool,
+    ) -> bool {
         let cut = |r: Rect| within.map_or(r, |w| w.intersect(r));
         for n in art {
-            if let NodeKind::Group { children, clip: true } = &n.kind
+            let found = if let NodeKind::Group { children, clip: true } = &n.kind
                 && let Some((path, art)) = children.split_first()
                 && n.has_default_transparency()
                 && depth < vectorcraft_doc::MAX_DEPTH
             {
-                self.painted_objects(art, path.geometric_bounds().map(cut).or(within), depth + 1, each);
-            } else if n.passes_knockout_through()
+                self.any_painted_object(art, path.geometric_bounds().map(cut).or(within), depth + 1, open_groups, test)
+            } else if (n.passes_knockout_through() || (open_groups && matches!(n.kind, NodeKind::Group { clip: false, .. })))
                 && depth < vectorcraft_doc::MAX_DEPTH
                 && let Some(art) = n.children()
                 && !art.iter().any(|c| matches!(c.kind, NodeKind::Mesh(_)))
             {
-                self.painted_objects(art, within, depth + 1, each);
-            } else if let Some(r) = self.reach(n).filter(|r| within.is_none_or(|w| w.overlaps(*r))) {
-                each(n, cut(r));
+                self.any_painted_object(art, within, depth + 1, open_groups, test)
+            } else {
+                self.reach(n).filter(|r| within.is_none_or(|w| w.overlaps(*r))).is_some_and(|r| test(n, cut(r)))
+            };
+            if found {
+                return true;
             }
         }
+        false
     }
 
     /// May an object of `art` show an earlier one of it?
