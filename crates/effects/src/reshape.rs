@@ -2616,8 +2616,8 @@ pub(crate) fn group_intertwines(doc: Option<&Document>, art: &mut Node) {
 /// Replace each visible live object in `art`, the art that symbol instance `n` places, at any depth of
 /// its groups and layers, by the art it draws with its own effects, type in it outlined, as
 /// [`outlined_members`] does in a group, so that the geometry effects of `n` reach it. It keeps its
-/// attributes, such as its URL. One that is or shapes a clipping path becomes
-/// the region it clips to. The members of a compound shape, or of a group or layer with a visible
+/// attributes, such as its URL. One that is or shapes a clipping path becomes the region it clips to
+/// ([`clipping_member_replaced`]). The members of a compound shape, or of a group or layer with a visible
 /// Pathfinder, geometry or 3D effect, stay for those operations to evaluate, and Intertwine groups stay
 /// for [`group_intertwines`]. A member that the generation budget refuses stays live and draws
 /// without the instance's geometry effects. The caller holds one generation budget for all members
@@ -2661,7 +2661,7 @@ fn live_members_as_art(
 }
 
 /// Report incomplete live art to inline placement and edits that require whole effects.
-fn note_unexpanded_live_art() {
+pub(crate) fn note_unexpanded_live_art() {
     note_inline_art_left(|| true);
     crate::note_incomplete_effect();
 }
@@ -2670,7 +2670,6 @@ fn note_unexpanded_live_art() {
 /// gives for each, told whether the object is the clipping path of `n` or holds one. `None` when none is
 /// replaced.
 fn live_members_replaced(n: &Node, evaluate: &dyn Fn(&Arc<Node>, bool) -> Option<Arc<Node>>) -> Option<Node> {
-    use vectorcraft_doc::live::{is_live, subtree_has_live};
     let (NodeKind::Group { children, .. } | NodeKind::Layer { children, .. }) = &n.kind else { return None };
     let own = !geometry_effects(n).is_empty() || crate::has_solid(n) || crate::has_revolve(n);
     if own || crate::group::cuts_members(n) {
@@ -2681,10 +2680,10 @@ fn live_members_replaced(n: &Node, evaluate: &dyn Fn(&Arc<Node>, bool) -> Option
     let mut out: Option<Node> = None;
     for (i, c) in children.iter().enumerate() {
         let art = if clips && i == 0 {
-            subtree_has_live(c).then(|| evaluate(c, true)).flatten()
+            clipping_member_replaced(c, evaluate)
         } else if !c.visible || matches!(c.kind, NodeKind::Intertwine { .. }) {
             None
-        } else if is_live(c) {
+        } else if vectorcraft_doc::live::is_live(c) {
             evaluate(c, false)
         } else {
             live_members_replaced(c, evaluate).map(Arc::new)
@@ -2695,6 +2694,37 @@ fn live_members_replaced(n: &Node, evaluate: &dyn Fn(&Arc<Node>, bool) -> Option
         }
     }
     out
+}
+
+/// `c`, a clipping path or a member of one, with its live objects evaluated for [`live_members_replaced`].
+/// The operands of a compound shape or a Pathfinder effect in it stay for that operation to take, and the
+/// members beside it are evaluated one by one.
+fn clipping_member_replaced(c: &Arc<Node>, evaluate: &dyn Fn(&Arc<Node>, bool) -> Option<Arc<Node>>) -> Option<Arc<Node>> {
+    if !vectorcraft_doc::live::subtree_has_live(c) {
+        return None;
+    }
+    if !holds_operation(c) {
+        return evaluate(c, true);
+    }
+    if crate::group::cuts_members(c) || !geometry_effects(c).is_empty() {
+        return None;
+    }
+    let _entered = enter_member(c);
+    let mut out: Option<Node> = None;
+    for (i, member) in crate::clip::clip_members(c) {
+        let Some(art) = clipping_member_replaced(member, evaluate) else { continue };
+        if let Some(slot) = out.get_or_insert_with(|| Node::clone(c)).children_mut().and_then(|ch| ch.get_mut(i)) {
+            *slot = art;
+        }
+    }
+    out.map(Arc::new)
+}
+
+/// Is `n`, or a group or layer in it outside its live objects, a compound shape or one with a Pathfinder
+/// effect ([`crate::group::cuts_members`])?
+fn holds_operation(n: &Node) -> bool {
+    let (NodeKind::Group { children, .. } | NodeKind::Layer { children, .. }) = &n.kind else { return false };
+    crate::group::cuts_members(n) || children.iter().any(|c| holds_operation(c))
 }
 
 /// Run `f`, which reshapes the art of a symbol instance. When that art holds live objects (`live`), they

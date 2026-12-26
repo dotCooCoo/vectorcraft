@@ -1,5 +1,5 @@
 use super::*;
-use craft_geom::{Point, Rect, shapes};
+use craft_geom::{BezPath, Point, Rect, shapes};
 use vectorcraft_color::{BlendMode, Color, Gradient, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::{CharStyle, Effect, FillLayer, NodeId, TextObject};
 
@@ -3171,6 +3171,15 @@ fn drawn_instance_of(art: &Node, n: &Node) -> Node {
     crate::reshape(Some(&doc_with_symbols(vec![("s", art.clone())])), n, Some(art)).unwrap()
 }
 
+/// The region of the single clip group in `art`, with its live objects evaluated.
+fn drawn_clip_region(art: &Node) -> (BezPath, FillRule) {
+    let mut groups = vec![];
+    art.walk(&mut |c| groups.extend(c.clips().then(|| c.children().unwrap()[0].clone())));
+    let [clip] = &groups[..] else { panic!("one clip group, not {groups:?}") };
+    assert_eq!(live_objects(clip), 0);
+    crate::clip_outline(clip).unwrap()
+}
+
 /// An instance's Offset Path, Warp or Transform reshapes a blend, an envelope, a repeat and a gradient
 /// mesh in its symbol as it does in a group with the same effect, after their own effects, also in a
 /// group of the symbol, and the instance is as large as that group.
@@ -3235,16 +3244,8 @@ fn an_instances_own_effect_leaves_hidden_live_objects_and_shapes_clipping_ones()
 
     let under = Node::path(NodeId(5), shapes::rectangle(Rect::new(100.0, 250.0, 200.0, 400.0)), black());
     let clipped = Node::new(NodeId(20), NodeKind::Group { children: vec![Arc::new(squares_blend(30)), Arc::new(under)], clip: true });
-    // The region that the clip group in `art` clips to.
-    let region = |art: &Node| {
-        let mut groups = vec![];
-        art.walk(&mut |c| groups.extend(c.clips().then(|| c.children().unwrap()[0].clone())));
-        let [clip] = &groups[..] else { panic!("one clip group, not {groups:?}") };
-        assert_eq!(live_objects(clip), 0);
-        crate::clip_outline(clip).unwrap()
-    };
-    let (group_clip, _) = region(&drawn_group(&doc_with_symbols(vec![]), vec![clipped.clone()], offset_10()));
-    let (symbol_clip, rule) = region(&offset(clipped));
+    let (group_clip, _) = drawn_clip_region(&drawn_group(&doc_with_symbols(vec![]), vec![clipped.clone()], offset_10()));
+    let (symbol_clip, rule) = drawn_clip_region(&offset(clipped));
     let in_group = craft_geom::Shape::bounding_box(&group_clip);
     let in_symbol = craft_geom::Shape::bounding_box(&symbol_clip);
     assert!(near(in_symbol, in_group), "{in_symbol:?}, not {in_group:?}");
@@ -3256,6 +3257,39 @@ fn an_instances_own_effect_leaves_hidden_live_objects_and_shapes_clipping_ones()
     assert!(contains(195.0), "the clip includes the middle step's offset margin");
     assert!(!contains(170.0), "the clip leaves the gap before the middle step open");
     assert!(!contains(270.0), "the clip leaves the gap after the middle step open");
+}
+
+/// Under an instance's Offset Path, a clipping path that groups a compound shape with a blend clips to
+/// both: the hole of the shape shrinks, and each step of the blend grows.
+#[test]
+fn a_blend_beside_a_compound_shape_in_a_clipping_path_takes_an_instances_effect() {
+    let mut front = Node::path(NodeId(2), shapes::rectangle(Rect::new(125.0, 125.0, 175.0, 175.0)), black());
+    front.extras_mut().shape_mode = ShapeMode::Subtract;
+    let ring = compound_of(22, vec![Arc::new(square_at_100()), Arc::new(front)]);
+    let clip = Node::group(NodeId(23), vec![Arc::new(ring), Arc::new(squares_blend(30))]);
+    let under = Node::path(NodeId(5), shapes::rectangle(Rect::new(80.0, 80.0, 360.0, 360.0)), black());
+    let clipped = Node::new(NodeId(20), NodeKind::Group { children: vec![Arc::new(clip), Arc::new(under)], clip: true });
+    let (path, rule) = drawn_clip_region(&drawn_instance_of(&clipped, &with_effect(instance_of(6, "s"), offset_10())));
+    let contains = |x, y| craft_geom::hit::fill_contains(&path, rule, Point::new(x, y));
+    assert!(contains(130.0, 150.0) && !contains(150.0, 150.0), "the hole shrinks by 10 pt on each side");
+    assert!(contains(195.0, 320.0) && !contains(170.0, 320.0), "the middle step grows by 10 pt on each side");
+}
+
+/// Under an instance's Offset Path, a blend that subtracts in a compound shape still cuts holes in the
+/// region when that shape is a clipping path.
+#[test]
+fn a_compound_clip_under_an_instances_effect_keeps_its_subtracting_blend() {
+    let back = Node::path(NodeId(21), shapes::rectangle(Rect::new(90.0, 290.0, 350.0, 350.0)), black());
+    let mut front = squares_blend(30);
+    front.extras_mut().shape_mode = ShapeMode::Subtract;
+    let clip = compound_of(22, vec![Arc::new(back), Arc::new(front)]);
+    let under = Node::path(NodeId(5), shapes::rectangle(Rect::new(80.0, 280.0, 360.0, 360.0)), black());
+    let clipped = Node::new(NodeId(20), NodeKind::Group { children: vec![Arc::new(clip), Arc::new(under)], clip: true });
+    let offset = effect("path.offsetPath", serde_json::json!({"offset": 2}));
+    let (path, rule) = drawn_clip_region(&drawn_instance_of(&clipped, &with_effect(instance_of(6, "s"), offset)));
+    let contains = |x| craft_geom::hit::fill_contains(&path, rule, Point::new(x, 320.0));
+    assert!(!contains(220.0), "the middle step cuts a hole");
+    assert!(contains(170.0), "the gap before the middle step stays inside");
 }
 
 /// Under an instance's own effect and those of its fill and stroke, the stroke that an envelope with
@@ -3378,6 +3412,38 @@ fn the_live_objects_that_an_instances_effect_reaches_keep_to_the_generation_limi
         assert!(expanded(0).is_none());
         assert!(expanded(MAX_GENERATED).is_some());
     }
+}
+
+/// A group's blend stays live if its Offset Path exceeds the budget, and the instance offsets the sibling's Pathfinder result.
+#[test]
+fn a_groups_own_effect_in_a_symbol_keeps_a_refused_blend_live() {
+    use vectorcraft_doc::live::{MAX_GENERATED, with_generation_budget};
+
+    let blend = with_effect(Node::group(NodeId(20), vec![Arc::new(squares_blend(30))]), offset_10());
+    let front = Node::path(NodeId(2), shapes::rectangle(Rect::new(125.0, 125.0, 175.0, 175.0)), black());
+    let ring = Node::group(NodeId(21), vec![Arc::new(square_at_100()), Arc::new(front)]);
+    let ring = with_effect(ring, effect("pathfinder.subtract", serde_json::json!({})));
+    let symbol = Node::group(NodeId(22), vec![Arc::new(blend), Arc::new(ring)]);
+    let instance = with_effect(instance_of(6, "s"), offset_10());
+    let doc = doc_with_symbols(vec![("s", symbol.clone())]);
+    let drawn = |limit| with_generation_budget(limit, || drawn_instance_of(&symbol, &instance));
+    let expanded = |limit| with_generation_budget(limit, || crate::expand_outlined(Some(&doc), &instance, Some(&symbol)));
+    let art = drawn(0);
+    assert_eq!(live_objects(&art), 1);
+    // The offset ring is a compound path, with its outline and its hole as members.
+    let (mut outline, mut hole) = (false, false);
+    art.walk(&mut |c| {
+        if let NodeKind::Compound { children, .. } = &c.kind {
+            for bounds in children.iter().filter_map(|c| c.path_data()?.bounds()) {
+                outline |= near(bounds, Rect::new(90.0, 90.0, 210.0, 210.0));
+                hole |= near(bounds, Rect::new(135.0, 135.0, 165.0, 165.0));
+            }
+        }
+    });
+    assert!(outline && hole, "Offset Path grows the ring and shrinks its hole");
+    assert!(expanded(0).is_none());
+    assert_eq!(live_objects(&drawn(MAX_GENERATED)), 0);
+    assert!(expanded(MAX_GENERATED).is_some());
 }
 
 /// Blends that exceed the generation budget keep their key paths even when the instance's fill has an effect.
