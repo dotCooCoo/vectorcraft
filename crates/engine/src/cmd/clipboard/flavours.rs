@@ -385,7 +385,7 @@ fn type_only(n: &Node) -> bool {
 /// The decoded byte count of image data URIs in the SVG writer's markup.
 fn embedded_bytes(svg: &str) -> usize {
     let mut bytes = 0;
-    for image in svg.split('<').filter(|tag| tag.starts_with("image ")) {
+    for image in svg.split('<').filter(|tag| tag.starts_with("image ") || tag.starts_with("feImage ")) {
         let Some((attributes, _)) = image.split_once('>') else { continue };
         // The writer escapes quotes inside attribute values.
         let mut parts = attributes.split('"');
@@ -395,7 +395,9 @@ fn embedded_bytes(svg: &str) -> usize {
             }
             if let Some((_, data)) = value.strip_prefix("data:image/").and_then(|uri| uri.split_once(";base64,")) {
                 let padding = data.len() - data.trim_end_matches('=').len();
-                bytes += (data.len() / 4 * 3).saturating_sub(padding);
+                // A filter keeps the percent escapes in its URLs: each is one character.
+                let chars = data.len().saturating_sub(2 * data.matches('%').count());
+                bytes += (chars / 4 * 3).saturating_sub(padding);
             }
         }
     }
@@ -1375,6 +1377,12 @@ mod tests {
             r#"<image xlink:href="data:image/png;base64,AAA="/>"#,
         );
         assert_eq!(embedded_bytes(svg), 5);
+
+        // The images in SVG filters count too.
+        let svg = r#"<filter id="f"><feImage result="a" xlink:href="data:image/png;base64,AAAA"/><feFlood/></filter><image href="data:image/png;base64,AAA="/>"#;
+        assert_eq!(embedded_bytes(svg), 5);
+        let svg = r#"<feImage xlink:href="data:image/png;base64,AA%2BA%2FAAA"/>"#;
+        assert_eq!(embedded_bytes(svg), 6, "a percent escape is one character");
 
         let svg = format!(r#"<image xlink:href="data:image/png;base64,{}AA=="/>"#, "AAAA".repeat(COPY_TEXT_IMAGE_BYTES / 3));
         assert_eq!(embedded_bytes(&svg), COPY_TEXT_IMAGE_BYTES);
