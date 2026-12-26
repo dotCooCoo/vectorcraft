@@ -8,23 +8,27 @@
 //! Alt-click, Shift+F10 (or the Menu key off macOS) on the focused chip, or a screen reader's context menu action
 //! sets the stroke (`paint.setStroke`).
 //! Neither changes which of the Fill and Stroke proxies is active.
+//!
+//! The chip of the fill the Fill and Stroke proxies show has a dot in its middle, and the chip of their stroke a ring
+//! ([`marked`]).
 
 use std::cell::RefCell;
+use std::hash::{Hash as _, Hasher as _};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use craft::behavior::{IconId, Proposal};
-use craft::theme::Srgba;
-use craft::ui::choice::Swatch;
+use craft::theme::{Srgba, extreme_ink};
+use craft::ui::choice::{Swatch, SwatchMetrics};
 use craft::ui::contract::overlay::offer_context_menu;
 use craft::ui::contract::{Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::Icon;
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::primitives::IconSpec;
+use craft::ui::primitives::{FacePaint, IconSpec, PaintShape, StrokeWidth, WellFill};
 use craft::ui::runtime::env::Env;
-use craft::ui::style::StyleCx;
-use egui::{Event, PointerButton, Rect, Ui, Vec2, vec2};
+use craft::ui::style::{DataColor, StyleCx};
+use egui::{Color32, Event, PointerButton, Rect, Ui, Vec2, vec2};
 use serde_json::{Value, json};
 use vectorcraft_color::Paint;
 use vectorcraft_doc::Document;
@@ -47,9 +51,11 @@ pub fn least_size(style: &StyleCx<'_>) -> Vec2 {
     vec2(chip + style.tokens.size.handle.sm, chip)
 }
 
-/// One chip: its name, the color it shows (`None`: the None chip) and the paint params a pick sends.
+/// One chip: its name, where its swatch is in the document's swatches (`None`: the None chip), the color it shows
+/// (`None`: the None chip) and the paint params a pick sends.
 struct Chip {
     name: String,
+    swatch: Option<usize>,
     color: Option<Srgba>,
     params: Value,
 }
@@ -61,11 +67,11 @@ fn chips(app: &VectorcraftApp) -> Vec<Chip> {
     let Some(st) = app.session.active() else { return Vec::new() };
     let d = &st.doc;
     let index = super::swatches::index_of(app);
-    let none = Chip { name: tl!("None").to_owned(), color: None, params: json!({"none": true}) };
-    let swatches = d.swatches_iter().filter_map(|s| match super::swatches::shown(d, &index, s).0 {
+    let none = Chip { name: tl!("None").to_owned(), swatch: None, color: None, params: json!({"none": true}) };
+    let swatches = d.swatches_iter().enumerate().filter_map(|(at, s)| match super::swatches::shown(d, &index, s).0 {
         Paint::Solid { color, .. } => {
             let color = srgba(&indicator_color(app, color));
-            Some(Chip { name: s.name.clone(), color: Some(color), params: json!({"swatch": s.name}) })
+            Some(Chip { name: s.name.clone(), swatch: Some(at), color: Some(color), params: json!({"swatch": s.name}) })
         }
         _ => None,
     });
@@ -137,6 +143,71 @@ fn display(app: &VectorcraftApp) -> Option<Rc<StripDisplay>> {
     }))
 }
 
+/// The radius of the stroke's ring, as a share of the chip's shorter side.
+const RING_RADIUS: f32 = 0.28;
+/// The radius of the fill's dot, as a share of the chip's shorter side: the dot lies clear inside the ring.
+const DOT_RADIUS: f32 = 0.13;
+
+/// Which of the shown fill and stroke a chip stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Marks {
+    fill: bool,
+    stroke: bool,
+}
+
+impl Marks {
+    /// What a screen reader says of the marks: "Fill", "Stroke", or both.
+    fn description(self) -> String {
+        let named = [(self.fill, tl!("Fill")), (self.stroke, tl!("Stroke"))];
+        named.into_iter().filter_map(|(on, name)| on.then_some(name)).collect::<Vec<_>>().join(", ")
+    }
+
+    /// A chip's face with these marks: `color`, or the None well, as the unmarked chip shows it, then the ring and the
+    /// dot in black or white, whichever stands out more.
+    fn face(self, color: Option<Srgba>) -> FacePaint {
+        let color = color.map(Srgba::to_rgba);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (self, color).hash(&mut hasher);
+        FacePaint::new(hasher.finish(), move |cx, chip| {
+            let style = cx.style_cx();
+            let [r, g, b, _] = extreme_ink([color.unwrap_or(style.tokens.color.surface.sunken)]).0;
+            let ink = DataColor::new(Color32::from_rgb(r, g, b));
+            let well = color.map_or(WellFill::None, |color| WellFill::Color(color.into()));
+            let side = chip.width().min(chip.height());
+            cx.with_draw(|draw| {
+                draw.swatch_well(chip, SwatchMetrics::of(&style).radius, well);
+                if self.stroke {
+                    draw.stroke(&PaintShape::Circle(chip.center(), side * RING_RADIUS), StrokeWidth::Medium, ink);
+                }
+                if self.fill {
+                    draw.data_fill(&PaintShape::Circle(chip.center(), side * DOT_RADIUS), ink);
+                }
+            });
+        })
+    }
+}
+
+/// Where the chips of the fill and of the stroke are in `chips`. They are the paints the Fill and Stroke proxies show:
+/// the tool's, the selection's, or with nothing selected those of new art. A color's chip is the swatch the Swatches panel
+/// highlights for it: the tint swatch if present, otherwise the linked one or the first of that very color. `None` for a
+/// paint without a chip: a color no swatch has, a gradient, a pattern, paints that differ between the selected objects,
+/// and the missing paints of images (a colorized image has its color as its fill).
+fn marked(app: &VectorcraftApp, chips: &[Chip]) -> [Option<usize>; 2] {
+    let Some(st) = app.session.active() else { return [None; 2] };
+    let (fill, stroke) = super::current_paints(app);
+    let (fill_mixed, stroke_mixed) = super::mixed_paints_now(app);
+    let chip_of = |paint: &Paint, stroke: bool| match paint {
+        Paint::None if super::swatches::images_lack_paint(app, stroke) => None,
+        Paint::None => chips.iter().position(|c| c.color.is_none()),
+        Paint::Solid { .. } => {
+            let (swatch, _) = super::swatches::solid_swatch_at(&st.doc, paint)?;
+            chips.iter().position(|c| c.swatch == Some(swatch))
+        }
+        Paint::Gradient(_) | Paint::Pattern { .. } => None,
+    };
+    [(fill, fill_mixed, false), (stroke, stroke_mixed, true)].map(|(paint, mixed, stroke)| if mixed { None } else { chip_of(&paint, stroke) })
+}
+
 /// What the strip shows while no document is open: the message, or the panel's icon where the panel is narrower than
 /// the other panels' minimum or too short for the message. The icon's name and tooltip say what the message says.
 fn no_document(ui: &mut Ui) {
@@ -166,6 +237,7 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
         return;
     };
     let StripDisplay { chips, keys } = display.as_ref();
+    let [fill, stroke] = marked(app, chips);
     let mut picked = None;
     // A secondary-button release in this frame: the chips' context requests then come from the pointer, which the
     // press tracking below handles, rather than from Shift+F10, the Menu key or a screen reader.
@@ -182,6 +254,8 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
                     Some(color) => Swatch::new(chip.name.clone(), color),
                     None => Swatch::optional(chip.name.clone(), None::<Srgba>),
                 };
+                let marks = Marks { fill: fill == Some(at), stroke: stroke == Some(at) };
+                let swatch = if marks.fill || marks.stroke { swatch.face(marks.face(chip.color)).description(marks.description()) } else { swatch };
                 let out = swatch.id_salt(key).tooltip(chip.name.clone()).show(ui);
                 // A screen reader's context menu action on the chip sets the stroke, as a right-click does.
                 offer_context_menu(ui.ctx(), out.response.id);
@@ -554,6 +628,189 @@ mod tests {
         let last = panel.rect("Strip Blue");
         assert!(last.top() >= first.bottom(), "in a narrow column a later chip wraps below the first: {first:?} {last:?}");
         assert!(last.right() <= one_chip * 2.5 + 0.5, "the chips stay inside the column: {last:?}");
+    }
+
+    /// The names and accessible descriptions of all marked chips. Unmarked chips have no description
+    /// because their tooltip repeats their name.
+    fn marks(panel: &Panel) -> Vec<(String, String)> {
+        super::chips(&panel.app()).into_iter().filter_map(|chip| panel.description(&chip.name).map(|marks| (chip.name, marks))).collect()
+    }
+
+    /// `marks` as [`marks`] gives them.
+    fn as_marked(marks: &[(&str, &str)]) -> Vec<(String, String)> {
+        marks.iter().map(|&(name, marks)| (name.to_owned(), marks.to_owned())).collect()
+    }
+
+    /// The id of a new rectangle at `x` with `fill` and `stroke`.
+    fn painted(app: &mut VectorcraftApp, x: f64, fill: serde_json::Value, stroke: serde_json::Value) -> serde_json::Value {
+        let id = app.run("shape.rectangle", json!({"x": x, "y": 80, "width": 20, "height": 20})).unwrap()["id"].clone();
+        app.run("paint.setFill", fill).unwrap();
+        app.run("paint.setStroke", stroke).unwrap();
+        id
+    }
+
+    #[test]
+    fn the_chips_of_the_fill_and_the_stroke_are_marked() {
+        let mut panel = Panel::new(app(), show);
+        panel.click("Strip Red");
+        panel.secondary_click("Strip Green");
+        panel.frame();
+        assert_eq!(marks(&panel), as_marked(&[("Strip Red", "Fill"), ("Strip Green", "Stroke")]), "each paint marks its chip");
+
+        panel.secondary_click("Strip Red");
+        panel.frame();
+        assert_eq!(marks(&panel), as_marked(&[("Strip Red", "Fill, Stroke")]), "one chip shows both marks");
+
+        panel.click("None");
+        panel.frame();
+        assert_eq!(marks(&panel), as_marked(&[("None", "Fill"), ("Strip Red", "Stroke")]), "no fill marks the None chip");
+    }
+
+    #[test]
+    fn the_marks_follow_the_selection_and_leave_out_paints_that_differ() {
+        let mut app = app();
+        // The second rectangle's fill is not linked to the red swatch: it has the same color.
+        let first = painted(&mut app, 10.0, json!({"swatch": "Strip Green"}), json!({"none": true}));
+        let second = painted(&mut app, 60.0, json!({"color": "#cc2222"}), json!({"none": true}));
+        let mut panel = Panel::new(app, show);
+        assert_eq!(marks(&panel), as_marked(&[("None", "Stroke"), ("Strip Red", "Fill")]), "a color marks the swatch that has it");
+
+        panel.app().run("select.set", json!({"ids": [first]})).unwrap();
+        panel.frame();
+        assert_eq!(marks(&panel), as_marked(&[("None", "Stroke"), ("Strip Green", "Fill")]), "another selection moves the marks");
+
+        panel.app().run("select.set", json!({"ids": [first, second]})).unwrap();
+        panel.frame();
+        assert_eq!(marks(&panel), as_marked(&[("None", "Stroke")]), "two different fills mark no chip, the shared stroke does");
+    }
+
+    #[test]
+    fn with_nothing_selected_the_marks_show_the_paints_of_new_art() {
+        let mut app = app();
+        app.run("select.none", json!({})).unwrap();
+        app.run("paint.setFill", json!({"swatch": "Strip Blue"})).unwrap();
+        app.run("paint.setStroke", json!({"none": true})).unwrap();
+        let panel = Panel::new(app, show);
+        assert_eq!(marks(&panel), as_marked(&[("None", "Stroke"), ("Strip Blue", "Fill")]));
+    }
+
+    #[test]
+    fn paints_without_a_chip_mark_none() {
+        let mut app = app();
+        painted(&mut app, 10.0, json!({"swatch": "Strip Ramp"}), json!({"color": "#123456"}));
+        let mut panel = Panel::new(app, show);
+        assert_eq!(marks(&panel), as_marked(&[]), "neither a gradient nor a color no swatch has marks a chip");
+
+        let png = vectorcraft_format::base64_encode(&crate::tests::sysclip::blue_png());
+        let first = panel.app().run("file.place", json!({"name": "a.png", "dataBase64": png, "link": false})).unwrap()["ids"][0].clone();
+        panel.frame();
+        assert!(marks(&panel).is_empty(), "a selected image marks no chip");
+
+        let second = panel.app().run("file.place", json!({"name": "b.png", "dataBase64": png, "link": false})).unwrap()["ids"][0].clone();
+        panel.app().run("select.set", json!({"ids": [first, second]})).unwrap();
+        panel.app().run("object.group", json!({})).unwrap();
+        panel.frame();
+        assert!(marks(&panel).is_empty(), "a selected group of images marks no chip");
+
+        {
+            let mut app = panel.app();
+            let st = app.session.doc_mut().expect("a document");
+            let group = st.selection.objects[0];
+            std::sync::Arc::make_mut(&mut st.doc).node_mut(group).expect("the group").appearance.set_stroke(Paint::None);
+            st.revision += 1;
+        }
+        panel.frame();
+        assert!(marks(&panel).is_empty(), "an inactive stroke row on the group marks no chip");
+
+        panel.app().run("appearance.setActiveItem", json!({"index": 0})).unwrap();
+        panel.frame();
+        assert_eq!(marks(&panel), as_marked(&[("None", "Stroke")]), "the group's active stroke row marks the None chip");
+
+        panel.app().run("tool.select", json!({"tool": "livePaintBucket"})).unwrap();
+        panel.app().run("paint.setFill", json!({"none": true})).unwrap();
+        panel.frame();
+        assert!(panel.description("None").is_some_and(|marks| marks.split(", ").any(|mark| mark == "Fill")));
+    }
+
+    #[test]
+    fn a_colorized_image_marks_the_chip_of_its_color_and_none_for_its_stroke() {
+        let mut app = app();
+        let png = vectorcraft_format::base64_encode(&crate::tests::sysclip::gray_png());
+        app.run("file.place", json!({"name": "a.png", "dataBase64": png, "link": false})).unwrap();
+        app.run("paint.setFill", json!({"swatch": "Strip Red"})).unwrap();
+        let panel = Panel::new(app, show);
+        assert_eq!(marks(&panel), as_marked(&[("Strip Red", "Fill")]));
+    }
+
+    #[test]
+    fn a_paint_marks_the_swatch_it_comes_from_of_three_with_one_name() {
+        let mut app = app();
+        let tint = app.run("swatch.new", json!({"swatch": "Strip Blue", "tint": 40})).unwrap()["name"].as_str().expect("a name").to_owned();
+        let st = app.session.doc_mut().expect("a document");
+        for name in ["Strip Green", tint.as_str()] {
+            std::sync::Arc::make_mut(&mut st.doc).swatch_mut(name).expect("the swatch").name = "Strip Red".to_owned();
+        }
+
+        let chips = super::chips(&app);
+        let named: Vec<usize> = (0..chips.len()).filter(|&at| chips[at].name == "Strip Red").collect();
+        let [red, green, tinted] = named[..] else { panic!("three chips named Strip Red: {named:?}") };
+        for (fill, chip) in
+            [(json!({"color": "#22aa44"}), green), (json!({"swatch": "Strip Blue", "tint": 40}), tinted), (json!({"swatch": "Strip Red"}), red)]
+        {
+            app.run("paint.setFill", fill.clone()).unwrap();
+            assert_eq!(super::marked(&app, &chips)[0], Some(chip), "the chip {fill} marks");
+        }
+    }
+
+    /// The circles drawn inside the chip `name`, each with its radius, its color and whether it is filled.
+    fn circles(panel: &mut Panel, name: &str) -> Vec<(f32, egui::Color32, bool)> {
+        let chip = panel.rect(name);
+        let shapes = panel.clipped_shapes();
+        let circles = shapes.iter().filter_map(|(_, shape)| match shape {
+            egui::Shape::Circle(c) if chip.contains(c.center) => Some(c),
+            _ => None,
+        });
+        circles
+            .map(|c| {
+                assert!((c.center - chip.center()).length() < 1.0, "the mark is in the middle of {chip:?}: {c:?}");
+                let filled = c.fill != egui::Color32::TRANSPARENT;
+                (c.radius, if filled { c.fill } else { c.stroke.color }, filled)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_fill_draws_a_dot_and_the_stroke_a_ring_that_stand_out_from_the_chip() {
+        use craft::theme::{Contrast, Rgba, contrast_ratio, non_text_contrast_min};
+
+        let mut app = app();
+        let chips = [("Pale", "#ffffcc"), ("Middle", "#777777"), ("Deep", "#101040")];
+        for (name, color) in chips {
+            app.run("swatch.new", json!({"name": name, "color": color, "global": true})).unwrap();
+        }
+        let mut panel = Panel::new(app, show);
+        for (name, color) in chips {
+            assert!(circles(&mut panel, name).is_empty(), "{name} has no mark before a pick");
+            panel.click(name);
+            panel.secondary_click(name);
+            panel.frame();
+            let drawn = circles(&mut panel, name);
+            let [(ring, ring_ink, false), (dot, dot_ink, true)] = drawn[..] else { panic!("{name}: a ring, then a dot: {drawn:?}") };
+            assert!(dot < ring && ring < panel.rect(name).width() / 2.0, "{name}: the dot is inside the ring, and the ring inside the chip");
+            let color = egui::Color32::from_hex(color).expect("a color");
+            let rgba = |c: egui::Color32| Rgba(c.to_srgba_unmultiplied());
+            for ink in [ring_ink, dot_ink] {
+                let contrast = contrast_ratio(rgba(ink), rgba(color));
+                assert!(contrast >= non_text_contrast_min(Contrast::Standard), "{name}: {ink:?} on {color:?} has contrast {contrast}");
+            }
+        }
+
+        panel.click("None");
+        panel.frame();
+        let drawn = circles(&mut panel, "None");
+        assert!(matches!(drawn[..], [(_, _, true)]), "the None chip shows the fill's dot alone: {drawn:?}");
+        let drawn = circles(&mut panel, "Deep");
+        assert!(matches!(drawn[..], [(_, _, false)]), "the last color keeps the stroke's ring alone: {drawn:?}");
     }
 
     /// Whether `node` holds panel `panel`.

@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 use vectorcraft_color::swatch::REGISTRATION;
 use vectorcraft_color::{Color, GradientKind, Paint, Swatch};
 use vectorcraft_doc::pattern::PatternDef;
-use vectorcraft_doc::{ColorMode, Document, Node, inks};
+use vectorcraft_doc::{ColorMode, Document, Node, NodeKind, inks};
 use vectorcraft_engine::cmd::clipboard::{ArtResources, art_resources};
 
 use super::color::printable_paint;
@@ -569,17 +569,35 @@ fn localized_labels(groups: &[SwatchGroup]) -> BTreeMap<SwatchKey, String> {
     labels
 }
 
-/// The swatch the active paint comes from ([`swatch_of`]); nothing for selected images.
+/// The swatch the active paint comes from ([`swatch_of`]); nothing for selected images without that paint.
 fn active_swatch(app: &VectorcraftApp) -> Option<String> {
-    // Images and placed files have no fill or stroke: no swatch (not None).
     let st = app.session.active()?;
-    let unpainted = |id: &vectorcraft_doc::NodeId| {
-        st.doc.node(*id).is_some_and(|n| matches!(n.kind, vectorcraft_doc::NodeKind::Image(_) | vectorcraft_doc::NodeKind::PlacedDocument(_)))
-    };
-    if !st.selection.objects.is_empty() && st.selection.objects.iter().all(unpainted) {
+    let paint = active_paint(app);
+    if paint.is_none() && images_lack_paint(app, !app.session.fill_active) {
         return None;
     }
-    swatch_of(&st.doc, &active_paint(app))
+    swatch_of(&st.doc, &paint)
+}
+
+/// Whether the selection consists only of images, placed files, or nonempty groups of them, and the
+/// Fill or Stroke proxy reads from an object without that paint. An active row set to `Paint::None`
+/// still supplies paint to the proxy, as does a colorized image for its fill.
+pub(super) fn images_lack_paint(app: &VectorcraftApp, stroke: bool) -> bool {
+    fn only_images(node: &Node) -> bool {
+        match &node.kind {
+            NodeKind::Image(_) | NodeKind::PlacedDocument(_) => true,
+            NodeKind::Group { children, .. } => !children.is_empty() && children.iter().all(|child| only_images(child)),
+            _ => false,
+        }
+    }
+
+    let Some(st) = app.session.active() else { return false };
+    !st.selection.objects.is_empty()
+        && st.selection.objects.iter().all(|&id| st.doc.node(id).is_some_and(only_images))
+        && app
+            .session
+            .proxy_source_id(stroke)
+            .is_some_and(|(id, item)| st.doc.node(id).is_some_and(|node| node.proxy_paint_only(stroke, item).is_none()))
 }
 
 /// The swatch of `d` that `paint` comes from: a linked color's global swatch (a tint's tint swatch when there is one),
@@ -587,20 +605,30 @@ fn active_swatch(app: &VectorcraftApp) -> Option<String> {
 /// nothing), a gradient's gradient swatch, the first swatch of a pattern's pattern, or `[None]` for no paint.
 pub(crate) fn swatch_of(d: &Document, paint: &Paint) -> Option<String> {
     match paint {
-        Paint::Solid { swatch: Some(n), tint, .. } => {
-            // At 100% the color is the global swatch itself, whatever tint swatch also holds it.
-            let tint_swatch = (*tint < 1.0).then(|| d.swatches_iter().find(|w| w.tint_of() == Some((n.as_str(), *tint)))).flatten();
-            Some(tint_swatch.map_or(n.clone(), |w| w.name.clone()))
-        }
-        // A process colour isn't linked: the swatch of that very colour.
-        Paint::Solid { color, swatch: None, .. } => {
-            d.swatches_iter().find(|w| matches!(w.paint, Paint::Solid { color: c, swatch: None, .. } if c == *color)).map(|w| w.name.clone())
-        }
+        Paint::Solid { swatch: Some(name), tint, .. } if *tint >= 1.0 => Some(name.clone()),
+        Paint::Solid { swatch, .. } => solid_swatch_at(d, paint).map(|(_, w)| w.name.clone()).or_else(|| swatch.clone()),
         Paint::Gradient(g) => g.swatch.clone(),
         Paint::Pattern { pattern, .. } => {
             d.swatches_iter().find(|w| matches!(&w.paint, Paint::Pattern { pattern: p, .. } if p == pattern)).map(|w| w.name.clone())
         }
         Paint::None => Some("[None]".to_string()),
+    }
+}
+
+/// The swatch of `d` that the solid color `paint` comes from ([`swatch_of`]) and its place in
+/// [`Document::swatches_iter`], which tells apart the swatches of an opened file that share a name. Nothing for a link
+/// to a swatch the list does not hold (Registration at 100%).
+pub(super) fn solid_swatch_at<'a>(d: &'a Document, paint: &Paint) -> Option<(usize, &'a Swatch)> {
+    let Paint::Solid { color, swatch, tint } = paint else { return None };
+    let at = |is: &dyn Fn(&Swatch) -> bool| d.swatches_iter().enumerate().find(|&(_, w)| is(w));
+    match swatch {
+        // At 100% the color is the global swatch itself, whatever tint swatch also holds it.
+        Some(n) => {
+            let tint_swatch = (*tint < 1.0).then(|| at(&|w| w.tint_of() == Some((n.as_str(), *tint)))).flatten();
+            tint_swatch.or_else(|| at(&|w| w.name == *n))
+        }
+        // A process color isn't linked: the swatch of that very color.
+        None => at(&|w| matches!(w.paint, Paint::Solid { color: c, swatch: None, .. } if c == *color)),
     }
 }
 

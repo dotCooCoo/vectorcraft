@@ -2503,8 +2503,8 @@ fn deselecting_keeps_the_arts_swatch_highlighted() {
     assert_eq!(shown(&mut app).as_deref(), Some("White"));
 }
 
-/// A selected image, or text in a colour no swatch has, highlights no swatch (not None); text in
-/// a swatch's colour highlights that swatch.
+/// Images, a group of images, and text in a color no swatch has highlight no swatch (not None); text in a swatch's
+/// color highlights that swatch.
 #[test]
 fn images_and_unswatched_text_highlight_no_swatch() {
     let mut app = app();
@@ -2545,14 +2545,32 @@ fn images_and_unswatched_text_highlight_no_swatch() {
     }
     .unwrap();
     let data = vectorcraft_format::base64_encode(&png);
-    app.run("file.place", json!({"name": "a.png", "dataBase64": data, "link": false})).unwrap();
-    assert_eq!(active_swatch(&app), None, "an image: no swatch");
+    let first = app.run("file.place", json!({"name": "a.png", "dataBase64": data, "link": false})).unwrap()["ids"][0].clone();
+    assert_eq!(active_swatch(&app), None, "a selected image highlights no swatch");
+    let second = app.run("file.place", json!({"name": "b.png", "dataBase64": data, "link": false})).unwrap()["ids"][0].clone();
+    app.run("object.group", json!({"ids": [first, second]})).unwrap();
+    assert_eq!(active_swatch(&app), None, "a selected group of images highlights no swatch");
+
     let text = app.run("text.create", json!({"x": 10, "y": 50, "text": "Hi"})).unwrap()["id"].clone();
     app.run("select.set", json!({"ids": [text]})).unwrap();
     app.run("paint.setFill", json!({"color": "#3a7b5c"})).unwrap();
     assert_eq!(active_swatch(&app), None, "a colour of its own: no swatch");
     app.run("swatch.new", json!({"name": "Moss", "color": "#3a7b5c"})).unwrap();
     assert_eq!(active_swatch(&app).as_deref(), Some("Moss"), "a swatch's colour");
+}
+
+/// A colorized image's fill is its color: its swatch is highlighted, and with the stroke active none is (not None).
+#[test]
+fn a_colorized_image_highlights_the_swatch_of_its_color() {
+    let mut app = app();
+    app.run("swatch.new", json!({"name": "Moss", "color": "#3a7b5c", "global": true})).unwrap();
+    let data = vectorcraft_format::base64_encode(&crate::tests::sysclip::gray_png());
+    app.run("file.place", json!({"name": "a.png", "dataBase64": data, "link": false})).unwrap();
+    app.run("paint.setFill", json!({"swatch": "Moss"})).unwrap();
+    app.session.fill_active = true;
+    assert_eq!(active_swatch(&app).as_deref(), Some("Moss"));
+    app.session.fill_active = false;
+    assert_eq!(active_swatch(&app), None);
 }
 
 #[test]

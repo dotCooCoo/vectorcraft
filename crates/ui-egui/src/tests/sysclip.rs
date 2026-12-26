@@ -508,6 +508,14 @@ pub(crate) fn blue_png() -> Vec<u8> {
     png
 }
 
+/// A 4 × 2 px opaque grayscale PNG.
+pub(crate) fn gray_png() -> Vec<u8> {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image, SampleType};
+
+    let img = Image::from_raw(4, 2, ChannelLayout::Gray, SampleType::U8, vec![128; 8]).unwrap();
+    craft_image_codecs::encode(&img, Format::Png, &EncodeOptions::default()).unwrap()
+}
+
 /// One headless frame of the app delivering `events` (its tick, then its pass: shortcuts too, from
 /// the second frame on), then the commands the frame fired, which the window runs before its next
 /// frame; in the test's one context (in a new one the app starts its fonts over).
