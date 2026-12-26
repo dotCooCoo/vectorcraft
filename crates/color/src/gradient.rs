@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::freeform::Freeform;
 use crate::{Color, ContourGradient};
 
+mod image;
+pub use image::image_area;
 mod spot;
 pub use spot::SpotMix;
 mod spread;

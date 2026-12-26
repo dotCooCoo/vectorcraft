@@ -1397,7 +1397,7 @@ impl Exporter<'_> {
         }
         let pushes = self.clip_area(s, ((geometry, clip), rule), (opacity, mode), page);
         if let Paint::Gradient(g) = p {
-            self.gradient_area(s, g, bounds, area, fill);
+            self.gradient_area(s, g, bounds, area, fill, page);
         }
         for _ in 0..pushes {
             s.pop();
@@ -1407,12 +1407,12 @@ impl Exporter<'_> {
 
     /// [`Self::area`] of gradient `g`, which has no contours, clipped by the caller.
     #[inline(never)]
-    fn gradient_area(&mut self, s: &mut Surface, g: &vectorcraft_color::GradientPaint, bounds: Rect, area: Rect, fill: bool) {
+    fn gradient_area(&mut self, s: &mut Surface, g: &vectorcraft_color::GradientPaint, bounds: Rect, area: Rect, fill: bool, page: Rect) {
         let pixels = g.draws_as_pixels(fill) && !self.perceptual_spot(g, fill);
         // A linear or radial gradient that repeats or reflects is drawn by `padded`.
         let drawn = !pixels && self.padded(s, g, bounds, area);
         if !drawn && (pixels || g.gradient.kind != GradientKind::Diamond || !self.diamond(s, g, bounds, area)) {
-            self.field_image(s, g, bounds, area, fill);
+            self.field_image(s, g, bounds, area, fill, page);
         }
     }
 
@@ -1904,6 +1904,9 @@ impl Exporter<'_> {
                     && let Some(clip) = to_path(s, &ws.clip)
                 {
                     self.warn("gradients along or across strokes are exported as slices of linear gradients");
+                    if let Paint::Gradient(g) = &st.paint {
+                        self.warn_registration(&g.gradient);
+                    }
                     if st.opacity < 1.0 {
                         s.push_opacity(norm(st.opacity));
                         pushes += 1;
