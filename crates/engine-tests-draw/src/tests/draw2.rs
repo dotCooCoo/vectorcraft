@@ -901,6 +901,38 @@ fn eraser_reports_a_path_too_complex_to_cut() {
     assert!((left.y0 - 110.0).abs() < 1e-6 && (left.y1 - 120.0).abs() < 1e-6, "{left:?}");
 }
 
+/// The Eraser over a compound path too complex to cut is an error that changes nothing, also where it
+/// meets only a simple member. When that member is isolated it is cut, also by a marquee that covers
+/// the complex member, and the complex member stays as it is.
+#[test]
+fn eraser_cuts_a_simple_member_of_a_too_complex_compound_path_when_isolated() {
+    let cases = [
+        (json!({"points": [[650, 80], [650, 220]], "size": 20}), vec![(600.0, 640.0), (660.0, 700.0)]),
+        (json!({"rect": [640, 90, 20, 120]}), vec![(600.0, 640.0), (660.0, 700.0)]),
+        (json!({"rect": [-1, -1, 651, 551]}), vec![(650.0, 700.0)]),
+    ];
+    for (p, expected) in cases {
+        let mut s = session();
+        let bars = rect(&mut s, 0.0, 0.0, 10.0, 10.0);
+        let square = rect(&mut s, 600.0, 100.0, 100.0, 100.0);
+        s.execute("select.set", &json!({"ids": [bars.0, square.0]})).unwrap();
+        s.execute("object.compoundPath.make", &json!({})).unwrap();
+        make_too_complex(&mut s, bars);
+        refuses_too_complex(&mut s, "path.eraseRegion", p.clone());
+        let whole = path(&s, bars);
+        s.execute("object.isolate", &json!({"id": square.0})).unwrap();
+        s.execute("path.eraseRegion", &p).unwrap();
+        assert_eq!(path(&s, bars), whole, "{p}");
+        let mut left: Vec<_> = paths(&s).into_iter().filter(|(id, _)| *id != bars).filter_map(|(_, piece)| piece.bounds()).collect();
+        left.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        assert_eq!(left.len(), expected.len(), "{p}: {left:?}");
+        for (piece, (x0, x1)) in left.iter().zip(expected) {
+            assert!((piece.x0 - x0).abs() < 0.1 && (piece.x1 - x1).abs() < 0.1, "{p}: {left:?}");
+            assert!((piece.y0 - 100.0).abs() < 0.1 && (piece.y1 - 200.0).abs() < 0.1, "{p}: {left:?}");
+        }
+    }
+}
+
 /// The Eraser over an open path with a fill and a painted stroke, too complex to cut, is an error that
 /// changes nothing, also where contours that run both ways cancel the fill under the Eraser and only the
 /// stroke shows. Between that path's contours it erases nothing.
