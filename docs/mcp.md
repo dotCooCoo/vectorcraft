@@ -1579,9 +1579,9 @@ undo step:
   `parent` and `index`. An inserted object gets new ids; the reply's `ids` lists the one of each insert, in order.
 - `remove` takes ids, and `order` a `parent` with the ids of its `children`, the bottom one first (the summary lists
   the top one first).
-- A patch does not change paint it does not name. The compound path holds the fill and stroke of its paths, so a path
-  that `order` takes out of one has no fill or stroke of its own: also `replace` the path with the compound path's
-  `appearance`, or use `node.move`, which gives it that look.
+- A patch does not change paint it does not name. A compound path draws its paths with its own appearance. A path
+  moved out by `order` keeps its own stored appearance, which Make Compound Path clears. To give it the compound
+  path's look, use `replace` with the compound path's `appearance`, or use `node.move`.
 - `threads` links type frames, `patterns` and `symbols` add or replace definitions the objects use, and `images` adds
   image data. To give an image object other data, also `replace` it with the new content key as its `key`.
 - What a patch sends is kept within the ranges a file's is: type values out of range are put back in it, and tags
