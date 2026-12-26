@@ -54,8 +54,7 @@ pub fn fits_letters(n: &Node) -> bool {
 /// The raster effects of `n` before its first Rasterize that is drawn, and that Rasterize, when its
 /// image draws the type in `n` on whole pixels.
 fn type_image(n: &Node) -> Option<(Vec<RasterFx>, Rasterize)> {
-    let holds_type = matches!(n.kind, NodeKind::Text(_) | NodeKind::Group { .. } | NodeKind::Layer { .. } | NodeKind::SymbolInstance { .. });
-    if !holds_type || !rasterizes(n) || outlines_type(n) {
+    if !rasterizes(n) || !matches!(n.kind, NodeKind::Text(_) | NodeKind::Group { .. } | NodeKind::Layer { .. }) || outlines_type(n) {
         return None;
     }
     let mut before = vec![];
@@ -195,8 +194,12 @@ impl<'a, 'd> MovedLetters<'a, 'd> {
         }
     }
 
-    /// [`Self::each`] of `n`, an instance of symbol `name` placed by `xf`: of the art it draws.
+    /// [`Self::each`] of `n`, an instance of symbol `name` placed by `xf`: of the art it draws. An
+    /// instance with effects of its own draws its type as outlines ([`crate::outline_art`]).
     fn instance(&mut self, n: &Node, name: &str, xf: Affine, add: &mut dyn FnMut(Rect)) {
+        if n.appearance.effects.iter().any(|e| e.visible) {
+            return;
+        }
         let Some(symbol) = self.symbols.symbol(name) else { return };
         if self.inside.len() >= MAX_DEPTH || self.inside.contains(&symbol.name.as_str()) {
             return;

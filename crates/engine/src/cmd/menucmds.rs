@@ -1072,13 +1072,16 @@ pub(crate) fn rasterize_art(
         // The letters lie on the pixels of the clipped image, which can start between those of the whole.
         let clipped = vectorcraft_render::effects::Rasterize { add_around: 0.0, ..image };
         let symbols = doc.symbol_boxes();
-        // Clamping the growth can shift the grid by a partial pixel at most once per axis.
+        let art = b;
+        // Room cut short by the clip moves the pixels, at most once per axis: the right and bottom sides
+        // are then measured again from the art.
         for _ in 0..3 {
             let grown = vectorcraft_render::effects::with_letters_room_of(&symbols, &nodes, &clipped, b, clip_bounds);
             let clamped = grown.intersect(clip_rect);
-            let remeasure = (grown.x0 < clamped.x0 && clamped.x0 < b.x0) || (grown.y0 < clamped.y0 && clamped.y0 < b.y0);
-            b = clamped;
-            if !remeasure {
+            if (grown.x0 < clamped.x0 && clamped.x0 < b.x0) || (grown.y0 < clamped.y0 && clamped.y0 < b.y0) {
+                b = Rect::new(clamped.x0, clamped.y0, art.x1, art.y1);
+            } else {
+                b = clamped;
                 break;
             }
         }

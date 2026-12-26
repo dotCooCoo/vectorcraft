@@ -400,24 +400,29 @@ fn a_letter_below_the_clip_does_not_widen_the_rasterize_image() {
 }
 
 /// A letter that passes the left edge moves the start of the image to the edge of `clipBounds`, between
-/// the pixels it was measured on, and the letter at the right edge has room on the new pixels.
+/// the pixels it was measured on, and the letter at the right edge gets the room it needs on the new
+/// pixels.
 #[test]
-fn a_clipped_rasterize_image_has_room_after_the_grid_origin_moves() {
+fn a_clipped_rasterize_image_measures_its_letters_on_the_pixels_that_the_clip_moves() {
     use craft_geom::Affine;
 
-    let (mut d, group) = barred_group(10.25);
-    let mut left = (*d.node(group).unwrap().children().unwrap()[0]).clone();
-    left.id = d.alloc_id();
-    // The reflected bar ends on the left at 1/12 and is drawn from -1/6 on the pixels that start at 0.
-    left.transform(Affine::translate((19.5, 0.0)) * Affine::scale_non_uniform(-1.0, 1.0), false);
-    d.insert(Some(group), 0, left).unwrap();
+    // On the pixels that start at -1/2, both right bars are drawn at 10 1/2 and end at 19 2/3, in column
+    // 21. The first ends at 19 5/12 and needs that column more. The second ends there in the art, and
+    // only the pixels that start at 0 would move it out to a further column.
+    for x in [10.25, 10.5] {
+        let (mut d, group) = barred_group(x);
+        let mut left = (*d.node(group).unwrap().children().unwrap()[0]).clone();
+        left.id = d.alloc_id();
+        // The reflected bar ends on the left at 1/12 and is drawn from -1/6 on the pixels that start at 0.
+        left.transform(Affine::translate((9.25 + x, 0.0)) * Affine::scale_non_uniform(-1.0, 1.0), false);
+        d.insert(Some(group), 0, left).unwrap();
 
-    let mut s = Session::new();
-    s.add_document(d, None);
-    let params = json!({"ids": [group.0], "ppi": 72, "antiAlias": "type", "padding": 0, "clipBounds": [-0.5, 0, 60, 60]});
-    let made = s.execute("object.rasterize", &params).unwrap();
-    // On the pixels that start at -1/2, the right bar is drawn at 10 1/2 and ends at 19 2/3, past column 20.
-    assert_eq!(made["width"], 21);
+        let mut s = Session::new();
+        s.add_document(d, None);
+        let params = json!({"ids": [group.0], "ppi": 72, "antiAlias": "type", "padding": 0, "clipBounds": [-0.5, 0, 60, 60]});
+        let made = s.execute("object.rasterize", &params).unwrap();
+        assert_eq!(made["width"], 21, "the bar at {x}");
+    }
 }
 
 #[test]
