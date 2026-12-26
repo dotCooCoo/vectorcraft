@@ -2818,7 +2818,7 @@ impl ClippedPage {
     /// Whether part of `bounds` is visible.
     fn shows(&self, bounds: Rect) -> bool {
         let part = self.bounds.intersect(bounds);
-        part.area() > 0.0 && self.outline.as_deref().is_none_or(|outline| covers_part_of(outline, FillRule::NonZero, part))
+        part.area() > 0.0 && self.outline.as_deref().is_none_or(|outline| all_cover_part_of([(outline, FillRule::NonZero)], part))
     }
 }
 
@@ -3744,95 +3744,132 @@ pub(crate) fn flatten_expanded_noting_in(doc: &Document, o: &FlattenOptions, reg
 
 /// Whether `path` covers part of one of `regions` (`None`: anywhere).
 fn shows_on(path: &PathData, regions: Option<&[Rect]>) -> bool {
-    path_shows_on(path, FillRule::NonZero, regions)
+    regions.is_none_or(|rs| rs.iter().any(|r| all_cover_part_of([(path, FillRule::NonZero)], *r)))
 }
 
-fn path_shows_on(path: &PathData, rule: FillRule, regions: Option<&[Rect]>) -> bool {
-    regions.is_none_or(|rs| rs.iter().any(|r| path.bounds().is_some_and(|b| b.intersect(*r).area() > 0.0) && covers_part_of(path, rule, *r)))
-}
-
-/// Whether `path` covers part of `rect`, which its bounds meet. An outline whose contours there are
-/// too complex to intersect counts as covering it.
-fn covers_part_of(path: &PathData, rule: FillRule, rect: Rect) -> bool {
-    let region = shapes::rectangle(rect);
-    let intersect = |path: &PathData| po::try_boolean(path, rule, &region, FillRule::NonZero, po::BoolOp::Intersect, po::DEFAULT_PRECISION);
-    let hit = match intersect(path) {
-        Ok(hit) => hit,
-        Err(_) => {
-            // Contours outside the rectangle do not affect winding inside it.
-            let subpaths: Vec<_> = path
-                .subpaths
-                .iter()
-                .cloned()
-                .filter_map(|subpath| {
-                    let mut contour = PathData::single(subpath);
-                    contour.bounds().filter(|bounds| bounds.intersect(rect).area() > 0.0)?;
-                    contour.subpaths.pop()
-                })
-                .collect();
-            if subpaths.is_empty() {
-                return false;
-            }
-            if subpaths.len() == path.subpaths.len() {
-                return true;
-            }
-            let Ok(hit) = intersect(&PathData::new(subpaths)) else { return true };
-            hit
+/// Whether `outlines` together cover part of `rect`: whether some of it lies in all of them. An
+/// outline too complex to intersect with what the ones before it cover counts with `rect` alone, and
+/// one whose contours there are too complex for that counts as covering all of it.
+fn all_cover_part_of<'a>(outlines: impl IntoIterator<Item = (&'a PathData, FillRule)>, rect: Rect) -> bool {
+    let has_area = |part: &PathData| po::try_area(part, FillRule::NonZero).map_or(true, |area| area > 1e-6);
+    let mut region = None;
+    outlines.into_iter().all(|(path, rule)| {
+        if path.bounds().is_none_or(|bounds| bounds.intersect(rect).area() <= 0.0) {
+            return false;
         }
-    };
-    po::try_area(&hit, FillRule::NonZero).map_or(true, |area| area > 1e-6)
+        if let Some(before) = &region
+            && let Some(hit) = covered_part(path, rule, before, rect)
+        {
+            let shows = has_area(&hit);
+            region = Some(hit);
+            return shows;
+        }
+        let Some(hit) = covered_part(path, rule, &shapes::rectangle(rect), rect) else { return true };
+        let shows = has_area(&hit);
+        region.get_or_insert(hit);
+        shows
+    })
+}
+
+/// The part of `region`, which lies in `rect`, that `path` covers. `None`: its contours there are too
+/// complex to intersect.
+fn covered_part(path: &PathData, rule: FillRule, region: &PathData, rect: Rect) -> Option<PathData> {
+    let intersect = |path: &PathData| po::try_boolean(path, rule, region, FillRule::NonZero, po::BoolOp::Intersect, po::DEFAULT_PRECISION).ok();
+    intersect(path).or_else(|| {
+        // Contours outside the rectangle do not affect winding inside it.
+        let subpaths: Vec<_> = path
+            .subpaths
+            .iter()
+            .cloned()
+            .filter_map(|subpath| {
+                let mut contour = PathData::single(subpath);
+                contour.bounds().filter(|bounds| bounds.intersect(rect).area() > 0.0)?;
+                contour.subpaths.pop()
+            })
+            .collect();
+        if subpaths.is_empty() {
+            return Some(PathData::new(vec![]));
+        }
+        if subpaths.len() == path.subpaths.len() {
+            return None;
+        }
+        intersect(&PathData::new(subpaths))
+    })
 }
 
 fn bounds_show_on(bounds: Rect, pages: Option<&[Rect]>) -> bool {
     pages.is_none_or(|pages| pages.iter().any(|page| bounds.intersect(*page).area() > 1e-6))
 }
 
-/// Whether changed, visible art in `expanded` meets the geometry test. A clipped outline is given
-/// with its clip, which may hide all of it: [`OpaqueArt::shows_on`] checks that.
+/// An outline that clips art, and its fill rule.
+type ClipOutline = (Arc<PathData>, FillRule);
+
+/// What the clip groups and clipping layers around an object show of it.
+struct ShownPart {
+    bounds: Rect,
+    /// The outline of each clipping path. One that has no outline counts with `bounds` alone.
+    outlines: Vec<ClipOutline>,
+}
+
+/// Whether changed, visible art in `expanded` meets the geometry test. Clipped art is given with the
+/// outlines that clip it, which may hide all of it: [`OpaqueArt::shows_on`] checks that.
 fn expanded_on(doc: &Document, expanded: &Document, test: &mut impl FnMut(OpaqueArt<'_>) -> bool) -> bool {
+    fn outline_of(mask: Option<&Arc<Node>>) -> Option<ClipOutline> {
+        let (outline, rule) = effects::clip_outline(mask?)?;
+        let path = PathData::from_bezpath(&outline);
+        (!path.subpaths.is_empty()).then(|| (Arc::new(path), rule))
+    }
     fn differs(
         before: &Node,
         after: &Node,
-        clip: Option<Rect>,
+        clip: Option<&ShownPart>,
         symbols: &vectorcraft_doc::SymbolBoxes,
         test: &mut impl FnMut(OpaqueArt<'_>) -> bool,
     ) -> bool {
         if !after.visible || after.opacity <= 0.0 || after.is_guide() || before == after {
             return false;
         }
-        let clipped = |bounds: Rect| clip.map_or(bounds, |clip| clip.intersect(bounds));
+        let clipped = |bounds: Rect| clip.map_or(bounds, |clip| clip.bounds.intersect(bounds));
+        let outlines = || clip.map(|clip| clip.outlines.clone()).unwrap_or_default();
+        let shown = |bounds: Rect| match outlines() {
+            outlines if outlines.is_empty() => OpaqueArt::Bounds(bounds),
+            outlines => OpaqueArt::Clipped(bounds, outlines),
+        };
         if matches!(after.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) && has_effects(after) {
             // Measure the container after its effects, which can move its children and clipping path.
             return vectorcraft_render::effect_bounds(symbols, after)
                 .map(clipped)
                 .filter(|bounds| clip.is_none_or(|_| bounds.area() > 0.0))
-                .is_some_and(|bounds| test(OpaqueArt::Bounds(bounds)));
+                .is_some_and(|bounds| test(shown(bounds)));
         }
         match (&before.kind, &after.kind) {
             (NodeKind::Group { children: a, .. }, NodeKind::Group { children: b, .. })
             | (NodeKind::Layer { children: a, .. }, NodeKind::Layer { children: b, .. })
                 if a.len() == b.len() =>
             {
-                let clip = if after.clips() {
-                    let Some(bounds) = painted(after).map(clipped) else { return false };
-                    Some(bounds)
-                } else {
-                    clip
-                };
-                a.iter().zip(b).any(|(a, b)| !Arc::ptr_eq(a, b) && differs(a, b, clip, symbols, test))
+                if !after.clips() {
+                    return a.iter().zip(b).any(|(a, b)| !Arc::ptr_eq(a, b) && differs(a, b, clip, symbols, test));
+                }
+                let Some(bounds) = painted(after).map(clipped) else { return false };
+                // The clipping path does not clip its own stroke.
+                let mask = ShownPart { bounds, outlines: outlines() };
+                let content = ShownPart { bounds, outlines: outlines().into_iter().chain(outline_of(b.first())).collect() };
+                a.iter().zip(b).enumerate().any(|(i, (a, b))| {
+                    let clip = if i == 0 { &mask } else { &content };
+                    !Arc::ptr_eq(a, b) && differs(a, b, Some(clip), symbols, test)
+                })
             }
             _ => {
                 let Some(bounds) = painted(after).map(clipped).filter(|bounds| clip.is_none_or(|_| bounds.area() > 0.0)) else {
                     return false;
                 };
                 if let NodeKind::Group { children, clip: true } = &after.kind
-                    && let Some((outline, rule)) = children.first().and_then(|mask| effects::clip_outline(mask))
+                    && let Some(own) = outline_of(children.first())
+                    && let Some(part) = own.0.bounds().map(clipped)
                 {
-                    let path = PathData::from_bezpath(&outline);
-                    let clip = clip.filter(|clip| path.bounds().is_some_and(|bounds| !clip.contains_rect(bounds)));
-                    return test(OpaqueArt::Path(Cow::Owned(path), rule, clip));
+                    return test(OpaqueArt::Clipped(part, outlines().into_iter().chain([own]).collect()));
                 }
-                test(OpaqueArt::Bounds(bounds))
+                test(shown(bounds))
             }
         }
     }
@@ -3852,22 +3889,24 @@ impl FlattenedArt {
 
 enum OpaqueArt<'a> {
     Bounds(Rect),
-    Path(Cow<'a, PathData>, FillRule, Option<Rect>),
-    Raster { pixels: Rect, clips: [Option<Cow<'a, PathData>>; 2] },
+    Path(Cow<'a, PathData>),
+    /// What the outlines all show of the art in the rectangle.
+    Clipped(Rect, Vec<ClipOutline>),
+    Raster {
+        pixels: Rect,
+        clips: [Option<Cow<'a, PathData>>; 2],
+    },
 }
 
 impl OpaqueArt<'_> {
     fn shows_on(&self, pages: Option<&[Rect]>) -> bool {
         match self {
             Self::Bounds(bounds) => bounds_show_on(*bounds, pages),
-            Self::Path(path, rule, Some(clip)) => match pages {
-                None => path_shows_on(path, *rule, Some(std::slice::from_ref(clip))),
-                Some(pages) => pages.iter().any(|page| {
-                    let part = clip.intersect(*page);
-                    part.area() > 1e-6 && path_shows_on(path, *rule, Some(std::slice::from_ref(&part)))
-                }),
-            },
-            Self::Path(path, rule, None) => path_shows_on(path, *rule, pages),
+            Self::Path(path) => shows_on(path, pages),
+            Self::Clipped(bounds, outlines) => {
+                let shows_in = |part: Rect| part.area() > 1e-6 && all_cover_part_of(outlines.iter().map(|(path, rule)| (&**path, *rule)), part);
+                pages.map_or_else(|| shows_in(*bounds), |pages| pages.iter().any(|page| shows_in(bounds.intersect(*page))))
+            }
             Self::Raster { pixels, clips } => pages.is_none_or(|pages| {
                 pages.iter().any(|page| {
                     let part = pixels.intersect(*page);
@@ -3880,7 +3919,8 @@ impl OpaqueArt<'_> {
     fn into_owned(self) -> OpaqueArt<'static> {
         match self {
             Self::Bounds(bounds) => OpaqueArt::Bounds(bounds),
-            Self::Path(path, rule, clip) => OpaqueArt::Path(Cow::Owned(path.into_owned()), rule, clip),
+            Self::Path(path) => OpaqueArt::Path(Cow::Owned(path.into_owned())),
+            Self::Clipped(bounds, outlines) => OpaqueArt::Clipped(bounds, outlines),
             Self::Raster { pixels, clips } => OpaqueArt::Raster { pixels, clips: clips.map(|clip| clip.map(|c| Cow::Owned(c.into_owned()))) },
         }
     }
@@ -3888,7 +3928,7 @@ impl OpaqueArt<'_> {
 
 fn opaque_art<'a>(plan: &'a Plan, d: &'a Document) -> impl Iterator<Item = OpaqueArt<'a>> {
     let replaced = plan.flat.iter().flat_map(|f| {
-        let paths = f.regions.iter().map(|(path, _)| OpaqueArt::Path(Cow::Borrowed(path), FillRule::NonZero, None));
+        let paths = f.regions.iter().map(|(path, _)| OpaqueArt::Path(Cow::Borrowed(path)));
         let raster = f.raster.iter().map(|r| OpaqueArt::Raster {
             pixels: r.xf.transform_rect_bbox(Rect::new(0.0, 0.0, f64::from(r.width), f64::from(r.height))),
             clips: [&r.clip, &r.painted].map(|clip| clip.as_ref().map(Cow::Borrowed)),
