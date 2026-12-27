@@ -1821,7 +1821,9 @@ fn a_form_of_type_that_is_no_notice_opens_as_the_page() {
         let file = repeated_form_ai(b"%AI12_CompressedData not zlib", turn, resources, form);
         let mut s = Session::new();
         let r = open(&mut s, "text.ai", &file, json!({})).unwrap();
-        assert!(s.doc().unwrap().doc.art_bounds().is_some(), "{turn} {resources} {form}: {r}");
+        // Two columns 100 pt apart, of four rows 24 pt apart.
+        let art = s.doc().unwrap().doc.art_bounds().unwrap();
+        assert!(art.width() > 100.0 && art.height() > 72.0, "{turn} {resources} {form}: {art:?} {r}");
     }
 }
 
