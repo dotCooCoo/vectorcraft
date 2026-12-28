@@ -356,6 +356,27 @@ fn attaching_to_an_unusable_directory_reports_an_error_and_keeps_logging() {
     let _ = std::fs::remove_file(&dir);
 }
 
+/// The next launch finds a crash that was no panic. An abort is one that every Unix catches; the shared crate tests the
+/// other signals and the Windows exceptions.
+#[cfg(unix)]
+#[test]
+fn a_crash_without_a_panic_is_reported_by_the_next_launch() {
+    const CHILD: &str = "VECTORCRAFT_NATIVE_CRASH_TEST_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        catch_native_crashes(Path::new(&dir));
+        std::process::abort();
+    }
+    let dir = temp_dir("native-crash");
+    let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "logging::tests::a_crash_without_a_panic_is_reported_by_the_next_launch", "--nocapture", "--test-threads=1"])
+        .env(CHILD, &*dir.path)
+        .output()
+        .expect("run the child test");
+    assert!(!output.status.success(), "the child ends by its abort");
+    let found = crate::crash_notice::at_launch(Some(dir.as_ref()), std::time::SystemTime::now()).text.unwrap_or_default();
+    assert!(found.starts_with("=== VectorCraft ") && found.contains("native crash: SIGABRT"), "{found}");
+}
+
 /// The Windows release build has no standard error: a panic must reach the log file, and its
 /// backtrace the crash log beside it.
 #[test]

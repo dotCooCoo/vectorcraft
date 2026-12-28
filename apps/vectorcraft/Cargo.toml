@@ -32,8 +32,8 @@ vectorcraft-text = { workspace = true }
 vectorcraft-render = { workspace = true }
 # Shared across the Craft suite: the UI runtime and its eframe hooks, settings, control server, file dialogs, the window
 # frame policy and placement store (so VectorCraft matches the rest on Linux, see #217), printing and
-# the update client.
-craft = { workspace = true, features = ["ui", "ui-app", "settings", "automation", "platform", "window", "dialogs", "print", "update"] }
+# the update client. `native-crash` writes crashes without a panic to the crash log (src/logging.rs).
+craft = { workspace = true, features = ["ui", "ui-app", "settings", "automation", "platform", "window", "dialogs", "print", "update", "native-crash"] }
 craft-nightly = { workspace = true }
 eframe = { workspace = true, features = ["clipboard", "default_fonts", "wayland", "x11"] }
 egui = { workspace = true }

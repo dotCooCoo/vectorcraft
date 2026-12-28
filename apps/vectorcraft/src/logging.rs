@@ -10,7 +10,8 @@
 //! <file>:<line>, thread <name>)`, and once the log file is attached its backtrace is appended to
 //! `crash-<days since 1970>.log` in the same folder (`craft_platform::logs::crash`). A panic with the
 //! message, place and thread of the last one logged is logged again only when a minute has passed or
-//! a new day's crash log starts. The Windows release build has no standard error, so these files are
+//! a new day's crash log starts. A crash without a panic (a fault in a graphics driver) gets an entry in
+//! the same file ([`catch_native_crashes`]). The Windows release build has no standard error, so these files are
 //! the only record of a crash there. The next launch reports the entries it finds (`crash_notice`).
 //!
 //! Levels: `info` for VectorCraft's own crates, `warn` for everything else. `RUST_LOG` replaces that
@@ -87,6 +88,15 @@ pub fn attach(logger: &AppLogger, dir: &Path) -> Result<PathBuf, String> {
     let path = logger.attach_dir(dir)?;
     crash::install(APP, vectorcraft_ui_egui::os_window::version(), Some(dir.to_path_buf()));
     Ok(path)
+}
+
+/// From now on, append an entry to `crash-<day>.log` in `dir` when a fatal signal or an unhandled Windows exception ends
+/// the app (`craft_native_crash`). Call it on the main thread, which the entry tells from the others. When the system
+/// refuses, the log says so and such a crash leaves no entry.
+pub fn catch_native_crashes(dir: &Path) {
+    if let Err(e) = craft::native_crash::install(APP, vectorcraft_ui_egui::os_window::version(), dir) {
+        log::warn!("crashes without a panic will not be in the crash log: {e}");
+    }
 }
 
 /// The logger [`install`] installed, if any.

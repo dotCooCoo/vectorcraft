@@ -9,7 +9,7 @@
 //! length in it ([`Cursor`]). With no such file, the files of the last [`FIRST_LOOK_DAYS`] days
 //! count. A panic the app caught and showed as an error is in the crash log too, so the notice says
 //! an internal error was recorded, not that the app closed. A crash that ends the process without a
-//! panic (a fault in a graphics driver) is not in the crash log.
+//! panic (a fault in a graphics driver) has an entry of the same form (`logging::catch_native_crashes`).
 //!
 //! The reader takes up to the last [`MAX_TAIL_BYTES`] of each of at most [`MAX_FILES`] files.
 //! If the limit cuts into unread text, the reader keeps any text before the first header as a
