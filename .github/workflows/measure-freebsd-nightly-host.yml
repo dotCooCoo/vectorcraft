@@ -1,0 +1,44 @@
+name: Measure the FreeBSD nightly compiled on Linux
+
+on:
+  push:
+    branches: [measure/i30208-freebsd-nightly]
+    paths: [.github/workflows/measure-freebsd-nightly-host.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      date: ${{ steps.plan.outputs.date }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        run: |
+          set -euo pipefail
+          base=$(sed -n 's/^version = "\([0-9.]*\)"$/\1/p' Cargo.toml | head -n 1)
+          test -n "$base"
+          now=$(date -u +%s)
+          echo "version=$base-nightly.$(date -u -d "@$now" +%Y%m%d).$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.g${GITHUB_SHA:0:12}" | tee -a "$GITHUB_OUTPUT"
+          echo "date=$(date -u -d "@$now" +%Y-%m-%d)" | tee -a "$GITHUB_OUTPUT"
+
+  freebsd:
+    needs: plan
+    uses: dotCooCoo/craft-common-actions/.github/workflows/freebsd.yml@measure/i30208-freebsd-nightly
+    permissions:
+      contents: read
+    with:
+      nightly-app: vectorcraft
+      nightly-version: ${{ needs.plan.outputs.version }}
+      nightly-date: ${{ needs.plan.outputs.date }}
+      craft-fonts-ref: 16bbfc3d451fad51971ca3f2a28c1e69e279b67c
+      architectures: '["x86_64","aarch64"]'
+      skip-tests: true
+      host-build: true
+      egress-policy: block
