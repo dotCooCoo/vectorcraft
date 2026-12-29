@@ -133,6 +133,7 @@ jobs:
       - name: Test
         env:
           GROUP: ${{ matrix.group }}
+          APPTEST_MINUTES: "25"
         run: |
           set -euo pipefail
           out=$RUNNER_TEMP/out

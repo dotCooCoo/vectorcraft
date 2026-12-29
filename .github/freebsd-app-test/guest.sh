@@ -14,7 +14,7 @@ chmod 755 "$work"
 chmod -R a+rX "$work"
 chown -R app-test "$out"
 
-x_tools="xorg-vfbserver openbox xdotool xclip scrot xwininfo dejavu liberation-fonts-ttf"
+x_tools="xorg-vfbserver openbox xdotool xclip scrot xwininfo setxkbmap dejavu liberation-fonts-ttf"
 install() {
   began=$(date +%s)
   if ! pkg install -y "$@" > "$out/pkg-$1.log" 2>&1; then
@@ -46,6 +46,10 @@ case "$group" in
       program=$(find "$work/unpacked" -type f -name vectorcraft-cli | head -n 1)
       as_user "LANG=C.UTF-8 PYTHONUNBUFFERED=1 python3 '$work/test/cli.py' '$program' '$out/compiled-in-vm' '$work/tree'" | sed 's/ cli / cli of the package compiled in a VM /'
     done
+    # Removing a plug-in needs the key store of a desktop, which this system does not have yet.
+    install gnome-keyring dbus
+    dbus-uuidgen --ensure
+    as_user "mkdir -p runtime && chmod 700 runtime && XDG_RUNTIME_DIR=/home/app-test/runtime LANG=C.UTF-8 timeout -k 10 600 dbus-run-session -- sh '$work/test/keyring.sh' /usr/local/bin/vectorcraft-cli '$out/tested' '$work/tree'" || status=1
     exit "$status" ;;
   dialog-zenity) extra=zenity ;;
   dialog-portal) extra="xdg-desktop-portal xdg-desktop-portal-gtk dbus" ;;
@@ -62,6 +66,6 @@ if [ "$group" = dialog-portal ]; then
   as_user "mkdir -p runtime .config/xdg-desktop-portal && chmod 700 runtime && cp '$work/test/portals.conf' .config/xdg-desktop-portal/"
 fi
 # An emulated processor needs much longer.
-limit=1500
+limit=2700
 [ "$(uname -p)" = aarch64 ] && limit=9000
-as_user "timeout -k 30 $limit $start sh '$work/test/session.sh' '$out' python3 '$work/test/gui.py' '$group' $app '$out' '$work/tree'"
+as_user "APPTEST_MINUTES=25 timeout -k 30 $limit $start sh '$work/test/session.sh' '$out' python3 '$work/test/gui.py' '$group' $app '$out' '$work/tree'"

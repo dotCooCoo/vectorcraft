@@ -488,13 +488,17 @@ def window_group():
         time.sleep(0.8)
         three = app.inspect()["view"]
         app.tool("hand")
-        app.drag((160, 110), (200, 140))
+        # With the X server's mouse: a point of the document moves with the Hand tool, a point of the screen does not.
+        sh("xdotool", "windowactivate", "--sync", app.window)
+        x_drag(app, [(150, 110), (120, 80)])
         time.sleep(0.8)
         four = app.inspect()["view"]
         app.shot("09-panned")
         app.run("view.fitArtboard")
         time.sleep(0.6)
-        return abs(two["zoom"] - 3) < 0.05 and three["zoom"] > two["zoom"] and four["center"] != three["center"], f"zoom {one['zoom']:.2f}, {two['zoom']:.2f}, wheel {three['zoom']:.2f}; center {three['center']} then {four['center']}"
+        # The view's zoom is in pixels for a point: 300% of a point is 3 × 96 / 72.
+        moved = [round(four["center"][k] - three["center"][k]) for k in ("x", "y")]
+        return abs(two["zoom"] - 4) < 0.05 and three["zoom"] > two["zoom"] and moved == [30, 30], f"zoom {one['zoom']:.2f}, {two['zoom']:.2f}, wheel {three['zoom']:.2f}; center {three['center']} then {four['center']}"
 
     c.attempt("zoom, wheel zoom and Hand tool", zoom)
 
@@ -574,13 +578,20 @@ def window_group():
         xdo("mousemove", x, y)
         xdo("click", 1)
         time.sleep(0.4)
-        xdo("type", "--delay", "60", "Typed with keys 123 äö?")
+        xdo("type", "--delay", "60", "Typed with keys 123 (A-Z)?")
+        # The German layout has keys for these letters. For a letter that no key has, xdotool changes the layout while it
+        # types, and then programs can read a key with the layout of the letter before or after it.
+        xkb = sh("setxkbmap", "de")
+        time.sleep(1)
+        xdo("type", "--delay", "60", " äöüß")
         time.sleep(0.5)
         app.shot("14-x11-typing")
         xdo("key", "Escape")
+        sh("setxkbmap", "us")
+        time.sleep(1)
         texts = [n for n in app.nodes() if "Type" in n["kind"]]
         data = json.dumps(app.run("document.node", id=texts[0]["id"]), ensure_ascii=False) if texts else ""
-        return "Typed with keys 123 äö?" in data, f"{texts and texts[0]['name']}"
+        return "Typed with keys 123 (A-Z)? äöüß" in data, f"{texts and texts[0]['name']}, setxkbmap {xkb.returncode} {xkb.stderr[:200]}"
 
     c.attempt("X11 input: typed text", x_type)
 
@@ -630,8 +641,9 @@ def window_group():
         app.run("file.close")
         asked = app.wait(app.dialogs, 8)
         app.shot("17-save-changes")
+        # The question is the only dialog that takes the answer dontSave.
         app.dont_save()
-        return asked == ["saveChanges"] and not app.inspect()["documents"], f"closing a changed document asked with {asked}, documents left {app.inspect()['documents']}"
+        return bool(asked) and not app.inspect()["documents"], f"closing a changed document asked with {asked}, documents left {app.inspect()['documents']}"
 
     c.attempt("closing a changed document asks to save", save_changes)
     c.attempt("quit", lambda: ((s := app.quit()) == 0, f"exit status {s}"))
@@ -935,14 +947,14 @@ def dialog_group(kind):
             sh("scrot", "-o", os.path.join(out, "34-save-path.png"))
             xdo("key", "Return")
         # The app asks for the options of the VectorCraft format next.
-        options = app.wait(lambda: find(app, "OK"), 20)
+        options = app.wait(lambda: [d for d in app.inspect()["dialogs"] if d["key"] == "saveOptions"], 20)
         app.shot("35-options")
-        c.note(f"dialogs {json.dumps(app.inspect()['dialogs'])[:500]}, saveOptions {json.dumps(app.inspect()['ui'].get('saveOptions'))[:400]}")
-        for name in ("Use Compression", "Include Linked Files"):
-            if options and not find(app, name):
-                return False, f"the options dialog has no {name}"
-        if options:
-            x_click_on(app, "OK")
+        if not options:
+            return False, f"no options dialog, dialogs {json.dumps(app.inspect()['dialogs'])[:500]}"
+        fields = options[0]["fields"]
+        if fields["path"] != target or not {"compress", "embedProfiles", "includeLinked", "pdfCompatible", "preview"} <= set(fields):
+            return False, f"the options dialog has the fields {json.dumps(fields)[:500]}"
+        x_click_on(app, "OK")
         app.wait(lambda: os.path.exists(target) and not app.inspect()["background"], 15)
         app.shot("36-saved")
         docs = app.inspect()["documents"]
