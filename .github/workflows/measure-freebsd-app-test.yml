@@ -1,0 +1,191 @@
+name: Test the FreeBSD package as a user
+
+on:
+  push:
+    branches: ["measure/i30208-app-test*"]
+    paths:
+      - .github/workflows/measure-freebsd-app-test.yml
+      - .github/freebsd-app-test/**
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PACKAGE_RUN: "52477503663"
+  PACKAGE_VERSION: "0.25.3"
+  RELEASE: https://github.com/storytold/vectorcraft/releases/download/v0.27.0
+
+jobs:
+  freebsd:
+    name: FreeBSD ${{ matrix.arch }} ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.arch == 'aarch64' && 240 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64]
+        group: [package, cli, window, desktop, dialog-none, dialog-zenity, dialog-portal, stability]
+        include:
+          - { arch: aarch64, group: package }
+          - { arch: aarch64, group: cli }
+          - { arch: aarch64, group: start }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/freebsd-app-test
+            examples
+            crates/plugins/tests/fixtures
+      - name: Download the package compiled on Linux
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-freebsd-${{ matrix.arch }}
+          path: ${{ runner.temp }}/package
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+      - name: Collect the files for the guest
+        env:
+          ARCH: ${{ matrix.arch }}
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          find "$RUNNER_TEMP/package" -type f -exec sha256sum {} +
+          share=$RUNNER_TEMP/share
+          mkdir -p "$share/tree/crates/plugins/tests" "$share/other"
+          cp -R .github/freebsd-app-test "$share/test"
+          cp -R examples "$share/tree/"
+          cp -R crates/plugins/tests/fixtures "$share/tree/crates/plugins/tests/"
+          cp "$RUNNER_TEMP"/package/*"$PACKAGE_VERSION"-freebsd-"$ARCH".pkg "$share/app.pkg"
+          if [ "$GROUP" = package ]; then
+            cp "$RUNNER_TEMP"/package/*"$PACKAGE_VERSION"-freebsd-"$ARCH".tar.gz "$share/app.tar.gz"
+          fi
+          if [ "$GROUP" = cli ]; then
+            curl -fsSL --retry 3 -o "$share/other/released.tar.gz" "$RELEASE/vectorcraft-0.27.0-freebsd-$ARCH.tar.gz"
+          fi
+      - name: Start the FreeBSD VM
+        uses: step-security/freebsd-vm@a2f5754275f7b0d5cea7f2762c9960727950f128 # v1.5.9
+        with:
+          release: "15.1"
+          arch: ${{ matrix.arch == 'aarch64' && 'aarch64' || '' }}
+          usesh: true
+          cpu: 4
+          mem: 8192
+          copyback: false
+          disable-cache: true
+      - name: Test
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          tar -C "$RUNNER_TEMP/share" -cf - . | ssh freebsd 'mkdir -p /var/tmp/app-test && tar -C /var/tmp/app-test -xf -'
+          status=0
+          ssh freebsd "sh /var/tmp/app-test/test/guest.sh '$GROUP' '$PACKAGE_VERSION'" < /dev/null 2>&1 | tee "$RUNNER_TEMP/$GROUP.log" || status=$?
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP/$GROUP.log" "$RUNNER_TEMP/out/"
+          grep -E '^(PASS|FAIL|SUMMARY)' "$RUNNER_TEMP/$GROUP.log" | cut -c1-400 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
+          ssh freebsd 'tar -C /var/tmp/app-test/out -cf - .' < /dev/null | tar -C "$RUNNER_TEMP/out" -xf - || { echo "::error::could not copy the guest's files"; status=1; }
+          exit "$status"
+      - name: Upload the evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-test-${{ matrix.arch }}-${{ matrix.group }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 30
+
+  # The same checks with the released Linux program, to tell a FreeBSD fault from a general one.
+  linux:
+    name: Linux x86_64 ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [cli, window, desktop, dialog-none, dialog-zenity, stability]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/freebsd-app-test
+            examples
+            crates/plugins/tests/fixtures
+      - name: Install the tools and the released program
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          extra=
+          if [ "$GROUP" = dialog-zenity ]; then extra=zenity; fi
+          sudo apt-get update -q
+          sudo apt-get install -yq xvfb openbox xdotool xclip scrot x11-utils mesa-vulkan-drivers libgl1-mesa-dri libxkbcommon-x11-0 libxcursor1 libxi6 fonts-dejavu fonts-liberation $extra > /dev/null
+          mkdir -p "$RUNNER_TEMP/app"
+          curl -fsSL --retry 3 "$RELEASE/vectorcraft-0.27.0-linux-x86_64.tar.gz" | tar -xz -C "$RUNNER_TEMP/app"
+          find "$RUNNER_TEMP/app" -maxdepth 3 | head -n 20
+      - name: Test
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          set -euo pipefail
+          out=$RUNNER_TEMP/out
+          mkdir -p "$out"
+          test=$PWD/.github/freebsd-app-test
+          cli=$(find "$RUNNER_TEMP/app" -type f -name vectorcraft-cli | head -n 1)
+          app=$(dirname "$cli")/vectorcraft
+          status=0
+          if [ "$GROUP" = cli ]; then
+            python3 "$test/cli.py" "$cli" "$out/linux" "$PWD" 2>&1 | tee "$out/cli.log" || status=$?
+          else
+            sh "$test/session.sh" "$out" python3 "$test/gui.py" "$GROUP" "$app" "$cli" "$out" "$PWD" 2>&1 | tee "$out/$GROUP.log" || status=$?
+          fi
+          exit "$status"
+      - name: Upload the evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-test-linux-${{ matrix.group }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 30
+
+  compare:
+    name: Compare the pictures and files of FreeBSD and Linux
+    needs: [freebsd, linux]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/freebsd-app-test
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: app-test-*-cli
+          path: ${{ runner.temp }}/in
+      - name: Compare
+        run: |
+          set -uo pipefail
+          in=$RUNNER_TEMP/in
+          mkdir -p "$RUNNER_TEMP/out"
+          # Differences are reported and do not fail the job. A comparison that could not be made does.
+          failed=0
+          compare() { python3 .github/freebsd-app-test/compare.py "$@" 2>&1 | tee -a "$RUNNER_TEMP/out/compare.txt" || failed=1; }
+          for arch in x86_64 aarch64; do
+            if [ ! -d "$in/app-test-$arch-cli" ]; then
+              echo "::error::no command-line results of $arch"
+              failed=1
+              continue
+            fi
+            compare "FreeBSD $arch 0.27.0, compiled in a VM" "$in/app-test-$arch-cli/compiled-in-vm" "Linux x86_64 0.27.0" "$in/app-test-linux-cli/linux"
+            # These two differ in the source version too: the tested package holds main of 2026-12-28.
+            compare "FreeBSD $arch tested package" "$in/app-test-$arch-cli/tested" "FreeBSD $arch 0.27.0, compiled in a VM" "$in/app-test-$arch-cli/compiled-in-vm"
+            compare "FreeBSD $arch tested package" "$in/app-test-$arch-cli/tested" "Linux x86_64 0.27.0" "$in/app-test-linux-cli/linux"
+          done
+          exit "$failed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app-test-compare
+          path: ${{ runner.temp }}/out/
+          retention-days: 30
