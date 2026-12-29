@@ -5,7 +5,7 @@ set -u
 out=$1
 shift
 export DISPLAY=:99 LANG=C.UTF-8 LC_ALL=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-export RUST_LOG="warn,vectorcraft*=info,wgpu_core=warn,eframe=info,egui_wgpu=info"
+export RUST_LOG="warn,vectorcraft=info,vectorcraft_ui_egui=debug,craft_platform=debug,eframe=info,egui_wgpu=info"
 export XDG_RUNTIME_DIR="$HOME/runtime"
 unset WAYLAND_DISPLAY
 mkdir -p "$XDG_RUNTIME_DIR" "$out"

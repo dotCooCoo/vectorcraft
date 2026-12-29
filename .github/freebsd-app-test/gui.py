@@ -234,22 +234,39 @@ def x_drag(app, points):
     time.sleep(0.4)
 
 
+# Lines that a check causes on purpose, by group. They are counted in the evidence.
+CAUSED = {
+    # No bus, no portal or no zenity: the app tries each of them and logs what is missing.
+    "dialog-none": r"rfd::backend::xdg_desktop_portal.*(Failed to connect to session bus|with zenity: No such file or directory)",
+    "dialog-zenity": r"rfd::backend::xdg_desktop_portal::portal.*(Failed to connect to session bus|org\.freedesktop\.portal\.Desktop was not provided)",
+    # The clipboard is asked for text while xclip offers only a picture.
+    "desktop": r"egui_winit::clipboard: arboard paste(-image)? error: .*incorrect type received",
+}
+
+
 def logs():
-    """The error lines of the app's log and the crash logs. The known line about missing fonts is not left out."""
+    """The error lines of the app's log and the crash logs."""
     errors, crashes = [], []
+    # Every start's own output, because the app keeps only the logs of its last three starts.
+    for path in glob.glob(os.path.join(out, "*.stdout.log")):
+        errors += [line for line in open(path, encoding="utf-8", errors="replace").read().splitlines() if " ERROR " in line]
     for path in glob.glob(os.path.join(config, "logs", "*")):
-        shutil.copy(path, os.path.join(out, "applog-" + os.path.basename(path)))
+        name = os.path.basename(path)
+        shutil.copy(path, os.path.join(out, "applog-" + name))
         text = open(path, encoding="utf-8", errors="replace").read()
-        if os.path.basename(path).startswith("crash"):
-            crashes.append((os.path.basename(path), text[:400]))
+        # crash-reported.txt holds the day and the size of the crash log that was reported last. 0 is none.
+        if name.startswith("crash") and not (name == "crash-reported.txt" and re.fullmatch(r"\d+ 0\s*", text)):
+            crashes.append((name, text[:400]))
         errors += [line for line in text.splitlines() if " ERROR " in line]
-    return errors, crashes
+    return list(dict.fromkeys(errors)), crashes
 
 
 def last_checks():
     errors, crashes = logs()
-    c.check("no crash log", not crashes, crashes or "no crash file in the logs folder")
-    c.check("no error line in the log", not errors, errors[:4] or "0 ERROR lines")
+    c.check("no crash log", not crashes, crashes or f"files in the logs folder: {sorted(os.listdir(os.path.join(config, 'logs')))}")
+    caused = [line for line in errors if group in CAUSED and re.search(CAUSED[group], line)]
+    others = [line for line in errors if line not in caused]
+    c.check("no error line in the log", not others, others[:4] or f"0 ERROR lines, and {len(caused)} that the test causes on purpose {sorted({line[25:200] for line in caused})}")
     warnings = sorted({re.sub(r"^\S+\s+", "", line) for path in glob.glob(os.path.join(config, "logs", "vectorcraft*.log")) for line in open(path, errors="replace") if " WARN " in line})
     for line in warnings[:25]:
         c.note("log warning: " + line.strip()[:300])
@@ -261,7 +278,29 @@ def start(name="app", *files, env=None):
     c.check(f"{name}: the window opens and the control port answers", app.window is not None, f"{app.started:.1f} s, window {app.geometry()}, adapter {json.dumps(state['graphicsAdapter'])[:200]}")
     sh("xdotool", "windowactivate", "--sync", app.window)
     time.sleep(1)
+    # A version older than the newest release offers the update some seconds after the start.
+    if app.wait(lambda: find(app, "Later"), 12):
+        app.shot(f"00-update-offer-{name}")
+        x_click_on(app, "Later")
+        c.check(f"{name}: a click on Later closes the update offer", app.wait(lambda: not find(app, "Later"), 10), "the app offers the newest release at its start")
     return app
+
+
+def find(app, name, **more):
+    """The control of the app's window with this name, or None."""
+    try:
+        return app.call("ui.find", name=name, **more)
+    except RuntimeError:
+        return None
+
+
+def x_click_on(app, name, **more):
+    """Clicks the middle of a control with the X server's mouse."""
+    rect, g = find(app, name, **more)["rect"], app.geometry()
+    scale = g["WIDTH"] / app.inspect()["window"][0]
+    xdo("mousemove", round(g["X"] + (rect[0] + rect[2] / 2) * scale), round(g["Y"] + (rect[1] + rect[3] / 2) * scale))
+    xdo("click", 1)
+    time.sleep(0.5)
 
 
 def new_document(app):
@@ -397,9 +436,9 @@ def window_group():
         seen, bad = {}, []
         app.tool("selection")
         app.click(160, 110)
-        for command in ("object.move", "object.rotate", "file.documentSetup", "file.print", "file.exportAs", "edit.preferences", "help.about", "file.exportForScreens", "edit.keyboardShortcuts", "type.findFont", "ui.recolorDialog"):
+        for command in ("object.move", "object.rotate", "file.documentSetup", "file.print", "file.exportAs", "edit.preferences", "help.about", "file.exportForScreens", "type.findFont", "ui.recolorDialog"):
             try:
-                app.call("ui.menu.invoke", command=command, params={})
+                app.call("ui.menu.invoke", command=command)
                 found = app.wait(app.dialogs, 8)
                 seen[command] = found
                 app.shot(f"07-dialog-{command}")
@@ -415,6 +454,17 @@ def window_group():
         return not bad, f"{seen}; problems {bad}"
 
     c.attempt("dialogs open and close", dialogs)
+
+    def shortcuts():
+        # ui.inspect does not list this dialog, so its controls are looked up by name.
+        app.call("ui.menu.invoke", command="edit.keyboardShortcuts")
+        opened = app.wait(lambda: find(app, "New Set…") or find(app, "New Set..."), 8)
+        app.shot("07-dialog-edit.keyboardShortcuts")
+        x_click_on(app, "Cancel")
+        closed = app.wait(lambda: not find(app, "Cancel"), 8)
+        return bool(opened and closed), f"opened {bool(opened)}, closed by a click on Cancel {bool(closed)}"
+
+    c.attempt("the Keyboard Shortcuts dialog opens, and a click on Cancel closes it", shortcuts)
 
     def zoom():
         app.run("view.fitArtboard")
@@ -537,13 +587,7 @@ def window_group():
     c.attempt("X11 input: Ctrl+Z and Ctrl+Shift+Z", x_undo)
 
     def x_menu():
-        g = app.geometry()
-        found = app.call("ui.find", name="Object")
-        c.note(f"ui.find: {json.dumps(found)[:300]}")
-        rect = found["rect"]
-        scale = g["WIDTH"] / app.inspect()["window"][0]
-        xdo("mousemove", round(g["X"] + (rect[0] + rect[2] / 2) * scale), round(g["Y"] + (rect[1] + rect[3] / 2) * scale))
-        xdo("click", 1)
+        x_click_on(app, "Object")
         path = app.shot("15-x11-menu")
         xdo("key", "Escape")
         time.sleep(0.4)
@@ -668,7 +712,7 @@ def desktop_group():
 
     def printing():
         printers = app.run("print.printers")
-        app.call("ui.menu.invoke", command="file.print", params={})
+        app.call("ui.menu.invoke", command="file.print")
         found = app.wait(app.dialogs)
         app.shot("21-print-dialog")
         app.call("ui.dialog.cancel")
@@ -680,24 +724,36 @@ def desktop_group():
 
     c.attempt("print dialog, and print to a PDF and a PostScript file", printing)
 
-    def second():
-        path = os.path.join(out, "second.svg")
-        with open(path, "wb") as file:
-            file.write(svg)
-        before = len(app.inspect()["documents"])
-        started = time.time()
-        done = subprocess.Popen([app_path, path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        app.wait(lambda: len(app.inspect()["documents"]) > before, 20)
-        docs = app.inspect()["documents"]
-        try:
-            status = done.wait(15)
-        except subprocess.TimeoutExpired:
-            windows = sh("xdotool", "search", "--onlyvisible", "--class", "vectorcraft").stdout.split()
-            done.kill()
-            return False, f"the second process stayed open, windows {windows}, documents in the first {docs}"
-        return len(docs) == before + 1 and status == 0, f"documents {[d['title'] for d in docs]}, second process ended with {status} after {time.time() - started:.1f} s"
+    def second_start():
+        """Two starts without a control port, as a file manager makes them: the second hands its file over and ends."""
+        paths = [os.path.join(out, name) for name in ("first-file.svg", "second-file.svg")]
+        for path in paths:
+            with open(path, "wb") as file:
+                file.write(svg)
 
-    c.attempt("a file given to a second start opens in the first window", second)
+        def title():
+            return {w: n for w, n in visible().items() if "VectorCraft" in n}
+
+        def holds(name):
+            return any(name in t for t in title().values())
+
+        first = subprocess.Popen([app_path, paths[0]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        ready = app.wait(lambda: holds("first-file"), 40)
+        one, began = title(), time.time()
+        done = subprocess.Popen([app_path, paths[1]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            status = done.wait(30)
+        except subprocess.TimeoutExpired:
+            done.kill()
+            status = "still running after 30 seconds"
+        took = time.time() - began
+        app.wait(lambda: holds("second-file"), 15)
+        two = title()
+        sh("scrot", "-o", os.path.join(out, "25-second-start.png"))
+        first.terminate()
+        first.wait(30)
+        same = [w for w, n in one.items() if "first-file" in n] == [w for w, n in two.items() if "second-file" in n]
+        return bool(ready) and status == 0 and list(one) == list(two) and same, f"window titles {one}, then {two}; the second start ended with {status} after {took:.1f} s"
 
     def preferences():
         app.run("prefs.set", key="ctrlWheelScrollsSideways", value=False)
@@ -731,20 +787,20 @@ def desktop_group():
         time.sleep(1.5)
         again.shot("24-recovery")
         found = again.run("file.recovery.list")
-        docs, asked = again.inspect()["documents"], again.dialogs()
-        copies = found.get("copies") if isinstance(found, dict) else found
-        return bool(docs or copies), f"documents {docs}, dialogs {asked}, recovery list {json.dumps(found)[:300]}"
+        copies = [copy["title"] for copy in found["copies"]]
+        x_click_on(again, "Recover")
+        again.wait(lambda: again.inspect()["documents"], 15)
+        time.sleep(1)
+        docs = again.inspect()["documents"]
+        items = [(n["kind"], box(n)) for n in again.nodes()] if docs else []
+        again.shot("24-recovered")
+        return copies == ["Untitled-1"] and items == [("Rectangle", [100.0, 100.0, 200.0, 100.0])], f"copies {copies}; after a click on Recover: documents {docs}, objects {items}"
 
-    c.attempt("the document is offered again after the app was killed", recovery)
+    c.attempt("the document comes back after the app was killed", recovery)
     app = state["app"]
-    try:
-        while app.dialogs():
-            app.call("ui.dialog.cancel")
-            time.sleep(0.5)
-        app.close_documents()
-    except RuntimeError as error:
-        c.note(f"closing the recovered document: {error}")
+    app.close_documents()
     c.attempt("quit", lambda: ((s := app.quit()) == 0, f"exit status {s}"))
+    c.attempt("a file given to a second start opens in the first window", second_start)
     last_checks()
 
 
@@ -807,7 +863,14 @@ def dialog_group(kind):
         shot = app.shot("30-open")
         c.note(f"windows {new}, fileDialog {state['fileDialog']}, dialogs {json.dumps(state['dialogs'])[:500]}, status {state['ui'].get('status')}")
         if kind == "none":
-            return bool(state["dialogs"]) or "dialog" in str(state["ui"].get("status")).lower(), f"dialogs {[d.get('key') for d in state['dialogs']]}, status {state['ui'].get('status')!r}, other windows {new}, picture {os.path.basename(shot)}"
+            # The app's own chooser, which says what to install and takes a folder and a name.
+            app.call("ui.dialog.set", fields=[{"field": "folder", "value": out}, {"field": "name", "value": "to-open.svg"}])
+            app.shot("31-open-path")
+            app.call("ui.dialog.confirm")
+            docs = app.wait(lambda: app.inspect()["documents"], 15) or []
+            app.shot("32-opened")
+            fills = [n.get("fill") for n in app.nodes()] if docs else []
+            return "#8020c0" in fills, f"the app's own chooser, fields {json.dumps(state['dialogs'][0]['fields'])[:200]}; documents {docs}, fills {fills}, other windows {new}, picture {os.path.basename(shot)}"
         if not new:
             return False, f"no dialog window opened; fileDialog {state['fileDialog']}, status {state['ui'].get('status')!r}"
         window = list(new)[-1]
@@ -815,8 +878,11 @@ def dialog_group(kind):
         # A GTK file chooser takes a typed path after Ctrl+L.
         xdo("key", "ctrl+l")
         time.sleep(0.6)
-        xdo("type", "--delay", "30", source)
+        xdo("key", "ctrl+a")
+        xdo("type", "--delay", "60", source)
         time.sleep(0.8)
+        # Delete removes what the chooser completes behind the typed path.
+        xdo("key", "Delete")
         app_shot = os.path.join(out, "31-open-path.png")
         sh("scrot", "-o", app_shot)
         xdo("key", "Return")
@@ -844,20 +910,31 @@ def dialog_group(kind):
         state = app.inspect()
         app.shot("33-save-as")
         c.note(f"windows {new}, fileDialog {state['fileDialog']}, dialogs {json.dumps(state['dialogs'])[:700]}, status {state['ui'].get('status')}")
-        if kind == "none":
-            return bool(state["dialogs"]) or "dialog" in str(state["ui"].get("status")).lower(), f"dialogs {[d.get('key') for d in state['dialogs']]}, status {state['ui'].get('status')!r}"
-        if not new:
-            return False, f"no dialog window opened; fileDialog {state['fileDialog']}, status {state['ui'].get('status')!r}"
         target = os.path.join(out, f"saved-{kind}.vectorcraft")
-        sh("xdotool", "windowactivate", "--sync", list(new)[-1])
-        xdo("key", "ctrl+a")
-        xdo("type", "--delay", "30", target)
-        time.sleep(0.8)
-        sh("scrot", "-o", os.path.join(out, "34-save-path.png"))
-        xdo("key", "Return")
-        app.wait(lambda: os.path.exists(target), 15)
-        app.shot("35-saved")
-        return os.path.exists(target), f"windows {list(new.values())}, file {os.path.exists(target) and os.path.getsize(target)} bytes, documents {app.inspect()['documents']}"
+        if kind == "none":
+            app.call("ui.dialog.set", fields=[{"field": "folder", "value": out}, {"field": "name", "value": os.path.basename(target)}])
+            app.shot("34-save-path")
+            app.call("ui.dialog.confirm")
+        elif not new:
+            return False, f"no dialog window opened; fileDialog {state['fileDialog']}, status {state['ui'].get('status')!r}"
+        else:
+            sh("xdotool", "windowactivate", "--sync", list(new)[-1])
+            xdo("key", "ctrl+a")
+            xdo("type", "--delay", "60", target)
+            time.sleep(0.8)
+            sh("scrot", "-o", os.path.join(out, "34-save-path.png"))
+            xdo("key", "Return")
+        # The app asks for the options of the VectorCraft format next.
+        options = app.wait(lambda: find(app, "Embed ICC Profiles"), 20)
+        app.shot("35-options")
+        if options:
+            x_click_on(app, "OK")
+        app.wait(lambda: os.path.exists(target) and not app.inspect()["background"], 15)
+        app.shot("36-saved")
+        docs = app.inspect()["documents"]
+        size = os.path.exists(target) and os.path.getsize(target)
+        done = sh(cli, "info", target)
+        return bool(size) and done.returncode == 0 and docs[0]["dirty"] is False, f"windows {list(new.values())}, options dialog {bool(options)}, file {size} bytes, vectorcraft-cli info ends with {done.returncode}, documents {docs}"
 
     c.attempt("Ctrl+Shift+S: the save dialog", saved)
     for _ in range(4):
@@ -884,7 +961,9 @@ def stability_group():
             for i in range(12):
                 app.tool(("rectangle", "ellipse", "star", "pencil")[i % 4])
                 x, y = 60 + (i % 4) * 130, 80 + (i // 4) * 180
-                app.drag((x, y), (x + 100, y + 60), (x + 110, y + 120))
+                # With nothing selected, a drag that begins beside an object's corner draws and does not rotate it.
+                app.run("select.none")
+                app.drag((x, y), (x + 60, y + 20), (x + 70, y + 90))
                 app.run("paint.setFill", color=f"#{40 + i * 17:02x}{(rounds * 13 + i * 31) % 256:02x}{220 - i * 15:02x}")
             app.tool("type")
             app.click(80, 700)
@@ -910,7 +989,7 @@ def stability_group():
                 raise RuntimeError(f"round {rounds}: {len(app.nodes())} objects after Undo and Redo, not 13")
             app.run("window.panel", panel=("layers", "swatches", "appearance", "symbols")[rounds % 4])
             for command in ("object.move", "file.documentSetup"):
-                app.call("ui.menu.invoke", command=command, params={})
+                app.call("ui.menu.invoke", command=command)
                 app.wait(app.dialogs, 8)
                 app.call("ui.dialog.cancel")
             path = os.path.join(out, "round.vectorcraft")
@@ -938,6 +1017,11 @@ def stability_group():
         c.check("memory does not grow steadily", end - middle < 60, f"first round {samples[0][1] / 1024:.0f} MiB, second quarter {middle:.0f} MiB, last quarter {end:.0f} MiB, {each:.2f} MiB a round, highest {max(m for _, m in samples) / 1024:.0f} MiB")
     else:
         c.check("memory does not grow steadily", False, f"only {len(samples)} rounds")
+    if app.alive():
+        while app.dialogs():
+            app.call("ui.dialog.cancel")
+            time.sleep(0.5)
+        app.close_documents()
     c.attempt("quit", lambda: ((s := app.quit()) == 0, f"exit status {s}"))
     last_checks()
 

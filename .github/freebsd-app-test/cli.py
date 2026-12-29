@@ -332,16 +332,24 @@ c.attempt("run a script", script)
 def wasm_plugin():
     name = "org.vectorcraft.example.desaturate"
     red = node_with("#e03020")["id"]
-    steps = [("plugin.install", {"path": plugin, "grant": ["doc.read", "doc.write", "state"]}), ("select.set", {"ids": [red]}), ("plugin.run", {"id": name}), ("document.node", {"id": red, "summary": True}), ("plugin.list", {}), ("plugin.remove", {"id": name}), ("plugin.list", {})]
+    steps = [("plugin.install", {"path": plugin, "grant": ["doc.read", "doc.write", "state"]}), ("select.set", {"ids": [red]}), ("plugin.run", {"id": name}), ("document.node", {"id": red, "summary": True}), ("plugin.list", {})]
     result = commands(steps, "--in", master, "--allow-plugin-grants")
     fill = result[3].get("fill", "")
     channels = [int(fill[i : i + 2], 16) for i in (1, 3, 5)]
-    listed, left = [p["id"] for p in result[4]["plugins"]], [p["id"] for p in result[6]["plugins"]]
-    return max(channels) - min(channels) <= 1 and name in listed and name not in left, f"the red fill #e03020 became {fill}, installed {listed}, after removal {left}"
+    listed = [p["id"] for p in result[4]["plugins"]]
+    return max(channels) - min(channels) <= 1 and name in listed, f"the red fill #e03020 became {fill}, installed {listed}"
+
+
+def remove_plugin():
+    name = "org.vectorcraft.example.desaturate"
+    steps = [("plugin.install", {"path": plugin, "grant": ["doc.read", "doc.write", "state"]}), ("plugin.remove", {"id": name}), ("plugin.list", {})]
+    left = [p["id"] for p in commands(steps, "--allow-plugin-grants")[2]["plugins"]]
+    return name not in left, f"after removal {left}"
 
 
 plugin = os.path.join(source_tree, "crates/plugins/tests/fixtures/desaturate.wasm")
-c.attempt("install, run and remove a WebAssembly plug-in", wasm_plugin)
+c.attempt("install and run a WebAssembly plug-in", wasm_plugin)
+c.attempt("remove the plug-in", remove_plugin)
 
 
 def mcp():

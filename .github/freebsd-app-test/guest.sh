@@ -30,12 +30,10 @@ app="/usr/local/bin/vectorcraft /usr/local/bin/vectorcraft-cli"
 
 case "$group" in
   package)
-    # shellcheck disable=SC2086
-    install python3 $x_tools
-    sh "$work/test/package.sh" "$work" "$expected"
+    sh "$work/test/package.sh" "$work" "$expected" "$x_tools"
     exit $? ;;
   cli)
-    install python3
+    install python3 dejavu liberation-fonts-ttf
     pkg install -y "$work/app.pkg" > "$out/install.log" 2>&1 || exit 1
     as_user "LANG=C.UTF-8 PYTHONUNBUFFERED=1 python3 '$work/test/cli.py' /usr/local/bin/vectorcraft-cli '$out/tested' '$work/tree' '$expected'"
     status=$?

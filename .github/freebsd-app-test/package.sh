@@ -1,9 +1,10 @@
 #!/bin/sh
 # Tests the pkg(8) package and the tar.gz form in the FreeBSD guest, as root.
-# Usage: package.sh WORK-FOLDER EXPECTED-VERSION
+# Usage: package.sh WORK-FOLDER EXPECTED-VERSION TOOLS
 set -u
 work=$1
 expected=$2
+tools=$3
 out=$work/out
 name=vectorcraft
 id=ai.storyteller.vectorcraft
@@ -24,6 +25,24 @@ pkg query -F "$work/app.pkg" 'name %n, version %v, ABI %q, origin %o, prefix %p,
 pkg query -F "$work/app.pkg" '%dn' | sort > "$out/declared.txt"
 pass "package data" "$(one_line "$out/package.txt")"
 
+# A system without any other package: what pkg takes from the repository has to be enough.
+pkg info -q | sort > "$out/packages-clean.txt"
+if pkg install -y "$work/app.pkg" > "$out/install-clean.log" 2>&1; then
+  pass "pkg install on a system without other packages" "$(wc -l < "$out/packages-clean.txt" | tr -d ' ') packages before, $(pkg info -q | wc -l | tr -d ' ') after; $(grep -E 'to be installed|more space|to be downloaded' "$out/install-clean.log" | tr '\n' ' ')"
+else
+  fail "pkg install on a system without other packages" "$(tail -n 8 "$out/install-clean.log" | tr '\n' ' ')"
+fi
+for program in vectorcraft vectorcraft-cli; do
+  ldd "/usr/local/bin/$program" > "$out/ldd-clean-$program.txt" 2>&1
+  linked=$?
+  text=$("/usr/local/bin/$program" --version 2>&1)
+  status=$?
+  check "with only its dependencies, $program finds its libraries and starts" "$text; status $status, ldd status $linked, not found: $(grep -c 'not found' "$out/ldd-clean-$program.txt")" sh -c "[ '$text $status $linked' = '$program $expected 0 0' ] && ! grep -q 'not found' '$out/ldd-clean-$program.txt'"
+done
+pkg delete -y "$name" > "$out/delete-clean.log" 2>&1
+
+# shellcheck disable=SC2086
+if ! pkg install -y python3 $tools > "$out/x-tools.log" 2>&1; then fail "pkg install of the test's tools" "$(tail -n 4 "$out/x-tools.log" | tr '\n' ' ')"; fi
 # shared-mime-info and the two caches come first, as on a desktop, so that the package's triggers can run.
 pkg install -y shared-mime-info desktop-file-utils gtk-update-icon-cache > "$out/tools.log" 2>&1
 pkg info -q | sort > "$out/packages-before.txt"
@@ -92,8 +111,8 @@ check "the desktop database opens .vectorcraft files with the app" "${default:-n
 # The tar.gz form, unpacked by an ordinary user, while the package's files are there and again after they are gone.
 su -l app-test -c "tar -xzf '$work/app.tar.gz' -C /home/app-test" > "$out/tar.txt" 2>&1
 tree=$(find /home/app-test -maxdepth 1 -type d -name 'vectorcraft-*-freebsd-*')
-text=$(su -l app-test -c "'$tree/bin/vectorcraft-cli' --version" 2>&1)
-check "tar.gz: vectorcraft-cli --version" "$tree: $text" test "$text" = "vectorcraft-cli $expected"
+text=$(su -l app-test -c "'$tree/bin/vectorcraft-cli' --version; echo status \$?" 2>&1 | tail -n 2 | tr '\n' ' ')
+check "tar.gz: vectorcraft-cli --version" "$tree: $text" test "$text" = "vectorcraft-cli $expected status 0 "
 different=0
 while read -r file; do
   case "$file" in
