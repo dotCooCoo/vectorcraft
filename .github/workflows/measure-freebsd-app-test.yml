@@ -30,6 +30,8 @@ jobs:
           - { arch: aarch64, group: package }
           - { arch: aarch64, group: cli }
           - { arch: aarch64, group: start }
+          - { arch: aarch64, group: window }
+          - { arch: aarch64, group: desktop }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,11 +83,17 @@ jobs:
         run: |
           set -euo pipefail
           date -u
-          tar -C "$RUNNER_TEMP/share" -cf - . | ssh freebsd 'mkdir -p /var/tmp/app-test && tar -C /var/tmp/app-test -xf -'
-          here=$(sha256sum < "$RUNNER_TEMP/share/app.pkg" | cut -d ' ' -f 1)
-          there=$(ssh freebsd 'sha256 -q /var/tmp/app-test/app.pkg' < /dev/null)
-          date -u
-          if [ "$here" != "$there" ]; then echo "::error::the package changed on its way into the VM: $here, $there"; exit 1; fi
+          tar -C "$RUNNER_TEMP/share" -cf "$RUNNER_TEMP/share.tar" .
+          here=$(sha256sum < "$RUNNER_TEMP/share.tar" | cut -d ' ' -f 1)
+          there=
+          for try in 1 2 3 4 5; do
+            ssh freebsd 'cat > /var/tmp/share.tar' < "$RUNNER_TEMP/share.tar" || true
+            there=$(ssh freebsd 'sha256 -q /var/tmp/share.tar' < /dev/null) || true
+            echo "NOTE transfer | $(date -u) | try $try: $here here, $there in the VM"
+            if [ "$here" = "$there" ]; then break; fi
+          done
+          if [ "$here" != "$there" ]; then echo "::error::the files changed on their way into the VM"; exit 1; fi
+          ssh freebsd 'mkdir -p /var/tmp/app-test && tar -C /var/tmp/app-test -xf /var/tmp/share.tar && rm /var/tmp/share.tar' < /dev/null
           status=0
           ssh freebsd "sh /var/tmp/app-test/test/guest.sh '$GROUP' '$PACKAGE_VERSION'" < /dev/null 2>&1 | tee "$RUNNER_TEMP/$GROUP.log" || status=$?
           mkdir -p "$RUNNER_TEMP/out"

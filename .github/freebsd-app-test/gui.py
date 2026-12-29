@@ -27,6 +27,12 @@ c = Checks(group, out)
 config = os.path.expanduser("~/.config/vectorcraft")
 TOKEN = "5a" * 32
 PORT = 7979
+# GitHub has no FreeBSD machine with an ARM processor, so that VM is always an emulated one.
+EMULATED = os.uname().sysname == "FreeBSD" and os.uname().machine == "arm64"
+# That VM draws about one picture a second, so every pause and every limit is longer there.
+SLOWER = 8 if EMULATED else 1
+short_sleep = time.sleep
+time.sleep = lambda seconds: short_sleep(seconds * SLOWER)
 
 
 def sh(*args, **more):
@@ -68,6 +74,17 @@ class App:
         self.call("auth", token=TOKEN)
 
     def call(self, method, **params):
+        end = time.time() + 180
+        while True:
+            try:
+                return self.ask(method, **params)
+            except RuntimeError as error:
+                # An emulated processor can need more than the two seconds in which a frame has to take a request.
+                if not EMULATED or "safe to re-send" not in str(error) or time.time() > end:
+                    raise
+                c.note(f"{method} is sent again: no frame in 2 seconds")
+
+    def ask(self, method, **params):
         line = json.dumps({"id": 1, "method": method, "params": params}) + "\n"
         for attempt in (0, 1):
             try:
@@ -177,12 +194,12 @@ class App:
         return found
 
     def wait(self, what, seconds=15):
-        end = time.time() + seconds
+        end = time.time() + seconds * SLOWER
         while time.time() < end:
             value = what()
             if value:
                 return value
-            time.sleep(0.25)
+            short_sleep(0.25)
         return None
 
     def dont_save(self):
@@ -207,7 +224,7 @@ class App:
         except (OSError, RuntimeError) as error:
             c.note(f"quit: {error}")
         try:
-            return self.process.wait(30)
+            return self.process.wait(30 * SLOWER)
         except subprocess.TimeoutExpired:
             self.process.send_signal(signal.SIGKILL)
             self.process.wait()
@@ -759,6 +776,13 @@ def desktop_group():
             return any(name in t for t in title().values())
 
         first = subprocess.Popen([app_path, paths[0]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        window = app.wait(lambda: next(iter(title()), None), 40)
+        # The app holds files back while a dialog is open. Escape closes the offer of a newer release, which has no
+        # sign outside the window and comes some seconds after the start.
+        time.sleep(8)
+        sh("scrot", "-o", os.path.join(out, "25-first-start.png"))
+        sh("xdotool", "windowactivate", "--sync", window)
+        xdo("key", "Escape")
         ready = app.wait(lambda: holds("first-file"), 40)
         one, began = title(), time.time()
         done = subprocess.Popen([app_path, paths[1]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
