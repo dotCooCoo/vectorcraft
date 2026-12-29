@@ -58,10 +58,15 @@ impl<'a, 'i> Parts<'a, 'i> {
         self.of(n, tag).filter(|s| alone(s) && !self.styles.declared(n).contains_key(tag))
     }
 
-    /// The text of `n` past its id, or all of it without one.
+    /// The text of `n` past its id, or all of it without one. `None` when another attribute is before the
+    /// id, where the export writes none.
     fn text(&self, n: XNode<'a, 'i>) -> Option<&'a str> {
         let range = n.range();
-        self.svg.get(n.attribute_node("id").map_or(range.start, |id| id.range().end)..range.end)
+        let Some(id) = n.attribute_node("id") else { return self.svg.get(range) };
+        if self.svg.get(range.start..id.range().start)?.contains('=') {
+            return None;
+        }
+        self.svg.get(id.range().end..range.end)
     }
 
     /// Does the text of `parts` have the mark of `g`, so that no other program changed them?

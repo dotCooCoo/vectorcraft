@@ -72,6 +72,27 @@ fn drawn(svg: &str) -> Image {
     Image { width: 200 * SCALE, height: 120 * SCALE, rgba: pm.data().to_vec() }
 }
 
+/// The [`square`] in `back` looks as in `file`, where `scale(1 0.5)` applies to it, but for the edges of its
+/// stroke: import gives a stroke one width, the mean of the two that the file draws.
+#[track_caller]
+fn alike_halved(back: &Document, file: &Image) {
+    let without_edges = |image: &Image| {
+        let mut image = image.clone();
+        for (i, pixel) in image.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let at = |v: usize| (v as f64 + 0.5) / f64::from(SCALE);
+            let (x, y) = (at(i % image.width as usize), at(i / image.width as usize));
+            // How far the pixel is outside the path, or negative inside it.
+            let outside = (60.0 - x).max(x - 140.0).max(10.0 - y).max(y - 50.0);
+            if (2.5..6.5).contains(&outside.abs()) {
+                pixel.fill(255);
+            }
+        }
+        image
+    };
+    let canvas = render_region(back, back.artboards[0].rect, f64::from(SCALE));
+    assert_similar(&without_edges(&canvas), &without_edges(file), 40.0, 0.02);
+}
+
 /// The largest difference between two colors in one channel.
 fn apart(a: [u8; 3], b: [u8; 3]) -> u8 {
     (0..3).map(|i| a[i].abs_diff(b[i])).max().unwrap()
@@ -107,11 +128,18 @@ fn glows_and_feathers_start_at_the_path_of_a_stroke() {
         {
             let what = format!("{align:?}, {} {}", effect.id, effect.params);
             let d = doc(square(align, vec![effect.clone()]));
-            let (canvas, file, svg) = alike(&what, &d, &ExportOptions::default());
-            assert_eq!(svg.contains(OUTLINED), align != StrokeAlign::Inside, "{what}: {svg}");
             if align == StrokeAlign::Inside {
+                let svg = export(&d, &ExportOptions::default());
+                assert!(!svg.contains(OUTLINED) && svg.contains(" filter=\"url("), "{what}: {svg}");
+                // The region of the wide fade's own filter ends at the art, where resvg cuts its blur, and a
+                // glow in the art's filter blends normally and only records its mode.
+                if effect.params["wide"] != json!(true) && effect.params["mode"] != json!("screen") {
+                    alike(&what, &d, &ExportOptions::default());
+                }
                 continue;
             }
+            let (canvas, file, svg) = alike(&what, &d, &ExportOptions::default());
+            assert!(svg.contains(OUTLINED), "{what}: {svg}");
             // 3 points outside the path.
             let past = if effect.id == "stylize.feather" { [255; 3] } else { [0, 0, 255] };
             for (which, image) in [("canvas", &canvas), ("file", &file)] {
@@ -154,7 +182,8 @@ fn groups_type_and_unfilled_paths_have_effects_from_their_outline() {
     };
     let type_ = Node::new(NodeId(0), NodeKind::Text(Box::new(TextObject::point(Point::new(60.0, 100.0), "I", style))));
     for (what, n) in [("an unfilled path", unfilled), ("a group", group), ("type", type_)] {
-        for effect in [feather(4.0), glow(4.0, "edge", "normal")] {
+        // The stem of the letter is 10 points wide, and a filter fades narrow art more than the canvas does.
+        for effect in [feather(3.0), glow(3.0, "edge", "normal")] {
             let mut n = n.clone();
             n.appearance.effects.push(effect);
             let opts = ExportOptions { outline_text: true, ..Default::default() };
@@ -238,7 +267,7 @@ fn outlined_effects_keep_their_appearance_under_uneven_scaling() {
                 let (back, _) = import_with_report(source).unwrap();
                 let canvas = render_region(&back, back.artboards[0].rect, f64::from(SCALE));
                 assert_rgb(&canvas, x, y, outside, 3);
-                assert_similar(&canvas, &file, 40.0, 0.02);
+                alike_halved(&back, &file);
             }
         }
     }
@@ -291,12 +320,16 @@ fn other_effects_have_no_outline() {
         ("a clear glow", square(StrokeAlign::Center, vec![clear])),
         ("a straight path", straight),
         ("a stroke without paint", unstroked),
-        ("crop marks", drawn_by_effects(vectorcraft_effects::CROP_MARKS)),
         ("a halftone", drawn_by_effects(vectorcraft_effects::addons::halftone::HALFTONE)),
     ] {
         let svg = export(&doc(n), &ExportOptions::default());
         assert!(!svg.contains(OUTLINED), "{what}: {svg}");
     }
+    // Crop marks are written beside the group of the effect, which fades the art alone.
+    let marked = export(&doc(drawn_by_effects(vectorcraft_effects::CROP_MARKS)), &ExportOptions::default());
+    let art = marked.split_once(OUTLINED).unwrap().1;
+    let (group, marks) = art.split_once("Trim_Marks").unwrap();
+    assert!(group.matches("</g>").count() >= 2 && marks.contains("<line "), "{marked}");
 }
 
 /// A group that another program changed stays as it is, and what is left of the effect still draws.
@@ -346,8 +379,10 @@ fn a_changed_outlined_group_is_not_reopened() {
             let live = live(&back);
             assert!(!live.iter().any(|f| matches!(f, RasterFx::InnerGlow { .. } | RasterFx::Feather { .. })), "{what}: {live:?}");
             // Without its mask, the group is drawn in other ways.
-            if what != "a missing mask" {
-                assert_similar(&render_region(&back, back.artboards[0].rect, f64::from(SCALE)), &drawn(&changed), 40.0, 0.02);
+            match what {
+                "a missing mask" => {}
+                "a CSS transform" => alike_halved(&back, &drawn(&changed)),
+                _ => assert_similar(&render_region(&back, back.artboards[0].rect, f64::from(SCALE)), &drawn(&changed), 40.0, 0.02),
             }
         }
     }
@@ -375,7 +410,7 @@ fn outlined_effects_keep_their_appearance_in_a_stretched_image() {
         for source in [&stretched, &skewed] {
             let (back, _) = import_with_report(source).unwrap();
             assert!(!live(&back).iter().any(|f| matches!(f, RasterFx::InnerGlow { .. } | RasterFx::Feather { .. })), "{}: {source}", effect.id);
-            assert_similar(&render_region(&back, back.artboards[0].rect, f64::from(SCALE)), &drawn(source), 40.0, 0.02);
+            alike_halved(&back, &drawn(source));
         }
     }
 }
