@@ -61,4 +61,7 @@ if [ "$group" = dialog-portal ]; then
   dbus-uuidgen --ensure
   as_user "mkdir -p runtime .config/xdg-desktop-portal && chmod 700 runtime && cp '$work/test/portals.conf' .config/xdg-desktop-portal/"
 fi
-as_user "$start sh '$work/test/session.sh' '$out' python3 '$work/test/gui.py' '$group' $app '$out' '$work/tree'"
+# An emulated processor needs much longer.
+limit=1500
+[ "$(uname -p)" = aarch64 ] && limit=9000
+as_user "timeout -k 30 $limit $start sh '$work/test/session.sh' '$out' python3 '$work/test/gui.py' '$group' $app '$out' '$work/tree'"

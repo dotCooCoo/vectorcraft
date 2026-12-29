@@ -93,8 +93,17 @@ class App:
         return self.call("ui.inspect")
 
     def geometry(self, window=None):
-        text = sh("xdotool", "getwindowgeometry", "--shell", window or self.window).stdout
-        return {k: int(v) for k, v in re.findall(r"(\w+)=(-?\d+)", text)}
+        # xwininfo, because some versions of xdotool add the window manager's frame to the position.
+        text = sh("xwininfo", "-id", window or self.window).stdout
+        names = (("X", "Absolute upper-left X"), ("Y", "Absolute upper-left Y"), ("WIDTH", "Width"), ("HEIGHT", "Height"))
+        return {k: int(found.group(1)) if (found := re.search(rf"{name}:\s+(-?\d+)", text)) else 0 for k, name in names}
+
+    def open_dialog(self, command):
+        """Opens the dialog of a menu item. The two transform items run their command unless a menu asks for the dialog."""
+        if command in ("object.move", "object.rotate"):
+            self.call("ui.menu.invoke", command="ui.menuDialog", params={"command": command})
+        else:
+            self.call("ui.menu.invoke", command=command)
 
     def nodes(self):
         found = []
@@ -438,7 +447,7 @@ def window_group():
         app.click(160, 110)
         for command in ("object.move", "object.rotate", "file.documentSetup", "file.print", "file.exportAs", "edit.preferences", "help.about", "file.exportForScreens", "type.findFont", "ui.recolorDialog"):
             try:
-                app.call("ui.menu.invoke", command=command)
+                app.open_dialog(command)
                 found = app.wait(app.dialogs, 8)
                 seen[command] = found
                 app.shot(f"07-dialog-{command}")
@@ -829,8 +838,9 @@ def start_group():
 
 
 def visible():
+    """The programs' windows by id, with their titles. A title can be empty."""
     names = {}
-    for window in sh("xdotool", "search", "--onlyvisible", "--name", ".").stdout.split():
+    for window in sh("xdotool", "search", "--onlyvisible", "--class", ".").stdout.split():
         names[window] = sh("xdotool", "getwindowname", window).stdout.strip()
     return names
 
@@ -925,8 +935,12 @@ def dialog_group(kind):
             sh("scrot", "-o", os.path.join(out, "34-save-path.png"))
             xdo("key", "Return")
         # The app asks for the options of the VectorCraft format next.
-        options = app.wait(lambda: find(app, "Embed ICC Profiles"), 20)
+        options = app.wait(lambda: find(app, "OK"), 20)
         app.shot("35-options")
+        c.note(f"dialogs {json.dumps(app.inspect()['dialogs'])[:500]}, saveOptions {json.dumps(app.inspect()['ui'].get('saveOptions'))[:400]}")
+        for name in ("Use Compression", "Include Linked Files"):
+            if options and not find(app, name):
+                return False, f"the options dialog has no {name}"
         if options:
             x_click_on(app, "OK")
         app.wait(lambda: os.path.exists(target) and not app.inspect()["background"], 15)
@@ -989,7 +1003,7 @@ def stability_group():
                 raise RuntimeError(f"round {rounds}: {len(app.nodes())} objects after Undo and Redo, not 13")
             app.run("window.panel", panel=("layers", "swatches", "appearance", "symbols")[rounds % 4])
             for command in ("object.move", "file.documentSetup"):
-                app.call("ui.menu.invoke", command=command)
+                app.open_dialog(command)
                 app.wait(app.dialogs, 8)
                 app.call("ui.dialog.cancel")
             path = os.path.join(out, "round.vectorcraft")

@@ -38,6 +38,17 @@ jobs:
             .github/freebsd-app-test
             examples
             crates/plugins/tests/fixtures
+      # Before the download, because the action copies the whole work folder into the VM.
+      - name: Start the FreeBSD VM
+        uses: step-security/freebsd-vm@a2f5754275f7b0d5cea7f2762c9960727950f128 # v1.5.9
+        with:
+          release: "15.1"
+          arch: ${{ matrix.arch == 'aarch64' && 'aarch64' || '' }}
+          usesh: true
+          cpu: 4
+          mem: 8192
+          copyback: false
+          disable-cache: true
       - name: Download the package compiled on Linux
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -64,22 +75,17 @@ jobs:
           if [ "$GROUP" = cli ]; then
             curl -fsSL --retry 3 -o "$share/other/released.tar.gz" "$RELEASE/vectorcraft-0.27.0-freebsd-$ARCH.tar.gz"
           fi
-      - name: Start the FreeBSD VM
-        uses: step-security/freebsd-vm@a2f5754275f7b0d5cea7f2762c9960727950f128 # v1.5.9
-        with:
-          release: "15.1"
-          arch: ${{ matrix.arch == 'aarch64' && 'aarch64' || '' }}
-          usesh: true
-          cpu: 4
-          mem: 8192
-          copyback: false
-          disable-cache: true
       - name: Test
         env:
           GROUP: ${{ matrix.group }}
         run: |
           set -euo pipefail
+          date -u
           tar -C "$RUNNER_TEMP/share" -cf - . | ssh freebsd 'mkdir -p /var/tmp/app-test && tar -C /var/tmp/app-test -xf -'
+          here=$(sha256sum < "$RUNNER_TEMP/share/app.pkg" | cut -d ' ' -f 1)
+          there=$(ssh freebsd 'sha256 -q /var/tmp/app-test/app.pkg' < /dev/null)
+          date -u
+          if [ "$here" != "$there" ]; then echo "::error::the package changed on its way into the VM: $here, $there"; exit 1; fi
           status=0
           ssh freebsd "sh /var/tmp/app-test/test/guest.sh '$GROUP' '$PACKAGE_VERSION'" < /dev/null 2>&1 | tee "$RUNNER_TEMP/$GROUP.log" || status=$?
           mkdir -p "$RUNNER_TEMP/out"
