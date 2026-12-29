@@ -1076,8 +1076,127 @@ def stability_group():
     last_checks()
 
 
+def memory_group():
+    """Repeats each kind of work alone, to find the one that makes the program's memory grow."""
+    app = start()
+    counter = [0]
+
+    def shapes(n=12):
+        for i in range(n):
+            app.tool(("rectangle", "ellipse", "star", "pencil")[i % 4])
+            app.run("select.none")
+            x, y = 60 + (i % 4) * 130, 80 + (i // 4) * 180
+            app.drag((x, y), (x + 60, y + 20), (x + 70, y + 90))
+
+    def empty():
+        new_document(app)
+        app.close_documents()
+
+    def drawn():
+        new_document(app)
+        shapes()
+        app.close_documents()
+
+    def dragged():
+        shapes(1)
+        app.run("edit.undo")
+
+    def typed():
+        counter[0] += 1
+        app.tool("type")
+        app.click(80, 700)
+        app.call("ui.text", text=f"Round {counter[0]}")
+        app.key("Escape")
+        app.tool("selection")
+        # The text object and its letters can be separate undo steps.
+        for _ in range(3):
+            if len(app.nodes()) > 12:
+                app.run("edit.undo")
+        if len(app.nodes()) != 12:
+            raise RuntimeError(f"{len(app.nodes())} objects after the text was undone, not 12")
+
+    def written():
+        if not app.wait(lambda: not app.inspect()["background"]):
+            raise RuntimeError("the file was not written in time")
+
+    def effect():
+        app.run("select.set", ids=[app.nodes()[0]["id"]])
+        app.run("effect.apply", effect="blur.gaussian", params={"radius": 6})
+        app.run("edit.undo")
+
+    def zoomed():
+        for zoom in (400, 100, 30):
+            app.run("view.setZoom", zoom=zoom, center=[300, 300])
+            time.sleep(0.1)
+
+    def undone():
+        for _ in range(5):
+            app.run("edit.undo")
+        for _ in range(5):
+            app.run("edit.redo")
+
+    def panels():
+        counter[0] += 1
+        app.run("window.panel", panel=("layers", "swatches", "appearance", "symbols")[counter[0] % 4])
+
+    def dialogs():
+        for command in ("object.move", "file.documentSetup"):
+            app.open_dialog(command)
+            app.wait(app.dialogs, 8)
+            app.call("ui.dialog.cancel")
+
+    def saved():
+        app.call("app.save", path=os.path.join(out, "memory.vectorcraft"))
+        written()
+
+    def exported():
+        app.call("app.export", path=os.path.join(out, "memory.png"), format="png", scale=1)
+        written()
+
+    without = [("only looking (ui.inspect)", app.inspect), ("new document and close", empty), ("new document, 12 shapes and close", drawn)]
+    within = [
+        ("one shape and undo", dragged),
+        ("type text and undo", typed),
+        ("apply an effect and undo", effect),
+        ("zoom", zoomed),
+        ("undo and redo", undone),
+        ("switch panels", panels),
+        ("two dialogs", dialogs),
+        ("save", saved),
+        ("export a PNG", exported),
+    ]
+
+    def repeat(name, work, seconds=75):
+        """The first third of the time fills caches; the growth is measured over the rest."""
+        began, times, start_rss, start_times = time.time(), 0, None, 0
+        first = app.rss()
+        while time.time() - began < seconds:
+            work()
+            times += 1
+            if start_rss is None and time.time() - began > seconds / 3:
+                start_rss, start_times = app.rss(), times
+        end = app.rss()
+        rest = times - start_times
+        if rest < 1:
+            raise RuntimeError(f"{name}: only {times} times in {seconds} s, too few to measure")
+        c.note(f"{name}: {times} times, {first / 1024:.0f} MiB before, {start_rss / 1024:.0f} after a third, {end / 1024:.0f} at the end, {(end - start_rss) / rest:.1f} KiB each time")
+
+    for name, work in without:
+        repeat(name, work)
+    new_document(app)
+    shapes()
+    for name, work in within:
+        repeat(name, work)
+    app.close_documents()
+    repeat("new document, 12 shapes and close, again", drawn)
+    c.attempt("quit", lambda: ((s := app.quit()) == 0, f"exit status {s}"))
+    last_checks()
+
+
 try:
-    if group == "window":
+    if group == "memory":
+        memory_group()
+    elif group == "window":
         window_group()
     elif group == "desktop":
         desktop_group()

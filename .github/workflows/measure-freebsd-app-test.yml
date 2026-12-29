@@ -23,15 +23,11 @@ jobs:
     timeout-minutes: ${{ matrix.arch == 'aarch64' && 240 || 60 }}
     strategy:
       fail-fast: false
+      # A branch whose name ends with -memory runs only the group that looks for the cause of memory growth.
       matrix:
         arch: [x86_64]
-        group: [package, cli, window, desktop, dialog-none, dialog-zenity, dialog-portal, stability]
-        include:
-          - { arch: aarch64, group: package }
-          - { arch: aarch64, group: cli }
-          - { arch: aarch64, group: start }
-          - { arch: aarch64, group: window }
-          - { arch: aarch64, group: desktop }
+        group: ${{ fromJSON(endsWith(github.ref_name, '-memory') && '["memory"]' || '["package", "cli", "window", "desktop", "dialog-none", "dialog-zenity", "dialog-portal", "stability"]') }}
+        include: ${{ fromJSON(endsWith(github.ref_name, '-memory') && '[]' || '[{"arch":"aarch64","group":"package"},{"arch":"aarch64","group":"cli"},{"arch":"aarch64","group":"start"},{"arch":"aarch64","group":"window"},{"arch":"aarch64","group":"desktop"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -117,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: [cli, window, desktop, dialog-none, dialog-zenity, stability]
+        group: ${{ fromJSON(endsWith(github.ref_name, '-memory') && '["memory"]' || '["cli", "window", "desktop", "dialog-none", "dialog-zenity", "stability"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,7 +163,7 @@ jobs:
   compare:
     name: Compare the pictures and files of FreeBSD and Linux
     needs: [freebsd, linux]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !endsWith(github.ref_name, '-memory') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
