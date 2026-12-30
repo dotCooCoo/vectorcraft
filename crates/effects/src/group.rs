@@ -4618,12 +4618,9 @@ pub(crate) fn is_own_paint_art(c: &Node, id: NodeId) -> bool {
 /// The bounds of the shapes that a Shaper group draws in `piece`, the evaluated art of the group
 /// `source`, whose own fills or strokes paint: without the art of those ([`is_own_paint_art`]),
 /// in the art itself or in each copy that an earlier Transform effect made
-/// ([`crate::reshape::copied_container_art`]). Marks that are not told apart from the shapes of a copy
-/// ([`crate::marks::copy_in_marks`]) count.
+/// ([`crate::reshape::copied_container_art`]). `piece` has no marks that its copies carry
+/// ([`crate::without_carried_marks`]).
 fn faces_bounds(doc: Option<&Document>, source: &Node, piece: &Node) -> Option<Rect> {
-    if let Some((copy, marks)) = crate::marks::copy_in_marks(piece) {
-        return craft_geom::union_opt(faces_bounds(doc, source, copy), measured_bounds(doc, marks));
-    }
     let members = piece.children()?;
     if let Some(t) = crate::reshape::copied_container_raster_at(source) {
         let mut before = source.clone();
@@ -4637,7 +4634,7 @@ fn faces_bounds(doc: Option<&Document>, source: &Node, piece: &Node) -> Option<R
 /// [`evaluate_container`] makes of `n`, and the place of that fill or stroke among those with art.
 /// Each copy that a Transform effect makes with the raster effects before it gives its own.
 pub fn each_own_paint_art(n: &Node, art: &Node, f: &mut dyn FnMut(usize, &Node)) {
-    if let Some((copy, _)) = crate::marks::copy_in_marks(art) {
+    if let Some((copy, _)) = crate::marks::marked_copy(art) {
         return each_own_paint_art(n, copy, f);
     }
     let Some(members) = art.children().filter(|_| has_own_paint(n)) else { return };
@@ -4719,7 +4716,7 @@ fn copied_container(doc: Option<&Document>, n: &Node, t: usize, keep: fn(&Appear
     // The source can hold its type as outlines already, whose marks go around the type itself.
     let mut listed = m.clone();
     listed.appearance.effects.clone_from(&source.appearance.effects);
-    let marks = crate::marks::carried_marks(doc, &listed, &mut piece).map(crate::marks::flagged_marks);
+    let marks = crate::marks::carried_marks(doc, &listed, &mut piece);
     // A layer's copies are groups in it.
     if let NodeKind::Layer { children, clip, .. } = &mut piece.kind {
         piece.kind = NodeKind::Group { children: std::mem::take(children), clip: *clip };

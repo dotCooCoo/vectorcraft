@@ -453,8 +453,8 @@ struct OutlineDepth<'a> {
     in_live: bool,
     // What becomes of type frames that only Crop Marks draw.
     frames: MarkedFrames,
-    // The characters carry no marks: the copies of a repeat and the steps of a blend have no ids to tell
-    // them by.
+    // The characters carry no frame that only Crop Marks draw: they are in the copies of a repeat or the
+    // steps of a blend, where type has no id.
     no_marks: bool,
 }
 
@@ -538,11 +538,11 @@ fn collect_ids(node: &Node, ids: &mut HashSet<NodeId>) {
     }
 }
 
-/// Mark the type and the objects with Crop Marks in `node` and its opacity masks that live objects made
-/// with the id 0, before they get ids of their own: the marks that their copies carry stay marks that are
-/// not told apart, as on the canvas ([`vectorcraft_doc::NodeExtras::untold_marks`]).
+/// Mark the type in `node` and its opacity masks that live objects made with the id 0, before it gets ids of
+/// its own: it still carries no frame that only Crop Marks draw, as on the canvas
+/// ([`vectorcraft_doc::NodeExtras::untold_marks`]).
 fn keep_marks_untold(node: &mut Node) {
-    if node.id == NodeId(0) && (matches!(node.kind, NodeKind::Text(_)) || effects::has_crop_marks(node)) {
+    if node.id == NodeId(0) && matches!(node.kind, NodeKind::Text(_)) {
         node.extras_mut().untold_marks = true;
     }
     if let Some(mask) = node.extras_if_any().and_then(|extras| extras.mask.as_mut()) {
@@ -764,7 +764,7 @@ impl<'a> CharacterOutlines<'a> {
         {
             // The envelope maps from the bounds of the art that replaces its contents, so that art is on its plane.
             let Surroundings { in_envelope, in_repeat, frames, .. } = around;
-            let no_marks = in_repeat || (matches!(node.kind, NodeKind::Text(_)) && node.extras().untold_marks);
+            let no_marks = in_repeat || node.extras().untold_marks;
             let depth = OutlineDepth { remaining: depth, slice_levels: 0, clip_groups: None, in_envelope, in_live: in_envelope, frames, no_marks };
             self.outline(node, depth, 0, &effects::InstanceRowEffects::default())?;
             darken_overprints(node, &self.white, &placed.images);
@@ -1016,9 +1016,6 @@ impl<'a> CharacterOutlines<'a> {
             let mut art = super::flatten::carry(self.doc, node, art, false);
             art.knockout = Knockout::Off;
             art.visible = node.visible;
-            if node.extras().untold_marks {
-                art.extras_mut().untold_marks = true;
-            }
             if let Some(projection) = projection.filter(|_| flat) {
                 art.extras_mut().flat_of = Some(Box::new(projection));
             }

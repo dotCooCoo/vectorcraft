@@ -3518,39 +3518,44 @@ fn the_copies_of_a_shaper_group_with_its_own_fill_are_made_about_its_faces() {
     let art = crate::evaluate_container(None, &own_fill(vec![shadow(10.0, 0.0, 4.0), halved()])).unwrap();
     let want = [Rect::new(22.25, 0.0, 109.75, 50.0), Rect::new(0.0, 0.0, 175.0, 50.0)];
     assert!(rects_close(&copy_bounds(&art), &want), "{:?}", copy_bounds(&art));
-    // Copies of copies: the faces reach 0..175 together, 0..189 with the shadow, and the fill 0..275. Copies
-    // without crop marks are measured alike in a group whose marks would not be told apart.
-    let mut twice = own_fill(vec![shadow(10.0, 0.0, 4.0), transform(json!({"moveH": 100, "copies": 1})), halved()]);
-    for untold in [false, true] {
-        twice.extras_mut().untold_marks = untold;
-        let art = crate::evaluate_container(None, &twice).unwrap();
-        let want = [Rect::new(47.25, 0.0, 184.75, 50.0), Rect::new(0.0, 0.0, 275.0, 50.0)];
-        assert!(rects_close(&copy_bounds(&art), &want), "untold: {untold}, {:?}", copy_bounds(&art));
-    }
+    // Copies of copies: the faces reach 0..175 together, 0..189 with the shadow, and the fill 0..275.
+    let twice = own_fill(vec![shadow(10.0, 0.0, 4.0), transform(json!({"moveH": 100, "copies": 1})), halved()]);
+    let art = crate::evaluate_container(None, &twice).unwrap();
+    let want = [Rect::new(47.25, 0.0, 184.75, 50.0), Rect::new(0.0, 0.0, 275.0, 50.0)];
+    assert!(rects_close(&copy_bounds(&art), &want), "{:?}", copy_bounds(&art));
     let turned = own_fill(vec![shadow(10.0, 0.0, 4.0), halved(), transform(json!({"rotate": 90}))]);
     assert_eq!(crate::outer_effects(&turned).len(), 3);
     let art = crate::evaluate_container(None, &turned).unwrap();
     assert_eq!(shadows_in(&art).len(), 1, "{:?}", shadows_in(&art));
 }
 
-/// A second Transform effect copies the copies of a filled Shaper group that carry crop marks, also where
-/// those marks are not told apart from the shapes.
-#[test]
-fn a_second_transform_copies_a_filled_shaper_group_with_untold_marks() {
-    for untold in [false, true] {
-        let effects = vec![
-            shadow(10.0, 0.0, 4.0),
-            fx(crate::CROP_MARKS, json!({})),
-            transform(json!({"moveH": 300, "copies": 1})),
-            transform(json!({"moveV": 200, "copies": 1})),
-        ];
-        let mut g = shaper(310, effects);
-        g.appearance.items = Appearance::basic(Paint::solid(Color::rgb(0.0, 0.0, 1.0)), Paint::None, 0.0).items;
-        g.extras_mut().untold_marks = untold;
-        let art = crate::evaluate_container(None, &g).unwrap();
-        assert_eq!(art.children().map(Vec::len), Some(2), "untold: {untold}");
-        assert_eq!(shadows_in(&art).len(), 4, "untold: {untold}");
+/// `n` with the id 0 on every object, as in a step of a blend.
+fn as_step(mut n: Node) -> Node {
+    n.id = NodeId(0);
+    for c in n.children_mut().into_iter().flatten() {
+        *c = Arc::new(as_step(Node::clone(c)));
     }
+    n
+}
+
+/// A second Transform effect copies the copies of a filled Shaper group that carry crop marks, about the
+/// same place in a step of a blend.
+#[test]
+fn a_second_transform_copies_a_filled_shaper_group_with_marked_copies() {
+    let effects = vec![
+        shadow(10.0, 0.0, 4.0),
+        fx(crate::CROP_MARKS, json!({})),
+        transform(json!({"moveH": 300, "copies": 1})),
+        transform(json!({"scaleV": 200, "copies": 1})),
+    ];
+    let mut g = shaper(310, effects);
+    g.appearance.items = Appearance::basic(Paint::solid(Color::rgb(0.0, 0.0, 1.0)), Paint::None, 0.0).items;
+    let [named, step] = [g.clone(), as_step(g)].map(|g| crate::evaluate_container(None, &g).unwrap());
+    for (ids, art) in [("ids of their own", &named), ("the id 0", &step)] {
+        assert_eq!(art.children().map(Vec::len), Some(2), "{ids}");
+        assert_eq!(shadows_in(art).len(), 4, "{ids}");
+    }
+    assert!(rects_near(&marks_in(&step), &marks_in(&named)), "{:?}, not {:?}", marks_in(&step), marks_in(&named));
 }
 
 /// The art of a 3D effect on a Shaper group is no Shaper group, so its bounds take in its first
@@ -4576,6 +4581,33 @@ fn later_effects_leave_the_crop_marks_on_copies_as_lines() {
             let (marks, want) = (marks_in(&evaluated(&n)), marks_in(&evaluated(&plain)));
             assert_eq!(want.len(), 2);
             assert!(rects_near(&marks, &want), "{}: {marks:?}, not {want:?}", later.id);
+        }
+    }
+}
+
+/// The effects after the copies leave the crop marks on them in the same places in a step of a blend, whose
+/// objects have the id 0, as in its source, and place the copies alike. The fill of a group paints none of
+/// the lines of those marks.
+#[test]
+fn later_effects_treat_the_crop_marks_on_copies_in_a_blend_step_as_in_its_source() {
+    let warp = || fx("warp.arc", json!({"bend": 50}));
+    let shape = || fx("convertToShape.rectangle", json!({}));
+    let turn = || transform(json!({"rotate": 90, "copies": 1}));
+    for (what, later) in [("a Warp", warp()), ("Convert to Shape", shape()), ("a second copying Transform", turn())] {
+        let effects = || vec![crop_marks(), transform(json!({"scaleH": 200, "scaleV": 200, "moveH": 300, "copies": 1})), later.clone()];
+        let member = square(373, vec![crop_marks(), transform(json!({"moveH": 100, "copies": 1}))]);
+        let mut filled = group(372, vec![member], vec![later.clone()]);
+        filled.appearance.items = square(374, vec![]).appearance.items.clone();
+        for (kind, n) in
+            [("a path", square(370, effects())), ("a group", group(370, vec![square(371, vec![])], effects())), ("a filled group", filled)]
+        {
+            let [named, step] = [n.clone(), as_step(n)].map(|n| evaluated(&n));
+            let (marks, want) = (marks_in(&step), marks_in(&named));
+            assert!(want.len() >= 2, "{what} on {kind}: marks around each copy");
+            assert!(rects_near(&marks, &want), "{what} on {kind}: {marks:?}, not {want:?}");
+            assert_eq!(paths_in(&step), paths_in(&named), "{what} on {kind}: the paths");
+            let [drawn, source] = [&step, &named].map(|art| crate::without_carried_marks(art).geometric_bounds().unwrap());
+            assert!(rects_near(&[drawn], &[source]), "{what} on {kind}: {drawn:?}, not {source:?}");
         }
     }
 }

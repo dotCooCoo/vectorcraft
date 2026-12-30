@@ -505,7 +505,7 @@ type Maker<'a> = (NodeId, Option<&'a Node>);
 /// fills and strokes paint ([`crate::group::is_own_paint_art`]), and its clip group taken apart
 /// ([`painted_clip_inner`]).
 fn carried_members(art: &Node, (id, made): Maker) -> Vec<usize> {
-    let every = made.is_none_or(|made| crate::marks::copy_in_marks(art).is_some() || copied_container_raster_at(made).is_some());
+    let every = made.is_none_or(|made| crate::is_marked_copy(art) || copied_container_raster_at(made).is_some());
     let inner = if every { None } else { painted_clip_inner_at(art) };
     let carried = |(i, c): &(usize, &Arc<Node>)| c.id == id && (every || inner == Some(*i) || crate::group::is_own_paint_art(c, id));
     art.children().into_iter().flatten().enumerate().filter(carried).map(|(i, _)| i).collect()
@@ -515,7 +515,7 @@ fn carried_members(art: &Node, (id, made): Maker) -> Vec<usize> {
 /// last copying Transform effect.
 fn before_copies(art: &Node, made: Option<&Node>) -> Option<Node> {
     let made = made?;
-    let t = copied_container_raster_at(made).filter(|_| crate::marks::copy_in_marks(art).is_none())?;
+    let t = copied_container_raster_at(made).filter(|_| !crate::is_marked_copy(art))?;
     let mut before = made.clone();
     before.appearance.effects.truncate(t);
     Some(before)
@@ -6503,7 +6503,7 @@ fn tell_clip_pieces(n: &mut Node, inner_at: usize) {
 /// Keep the pieces in evaluated art `n` and its opacity masks that are told by the ids they share
 /// ([`shares_ids`]) told apart once they get ids of their own
 /// ([`vectorcraft_doc::NodeExtras::told_pieces`]). The id 0 tells nothing: unrelated objects that live
-/// objects made have it too. A flag tells a clip group with that id
+/// objects made have it too. A flag tells a clip group and crop marks with that id
 /// ([`vectorcraft_doc::NodeExtras::clip_apart`]).
 pub fn keep_pieces_told(n: &mut Node) {
     if let Some(at) = painted_clip_inner_at(n) {
@@ -6907,8 +6907,8 @@ fn framed_type_art(doc: Option<&Document>, n: &Node, frames: MarkedFrames) -> Op
 
 /// Groups the frame and characters of [`framed_type_art`] before the group's effects apply.
 /// With [`MarkedFrames::Carried`], returns `None` for a painted frame or for type without an ID.
-/// A repeat makes copies of the type without IDs, so those copies cannot carry marks, also once print
-/// gives them IDs ([`vectorcraft_doc::NodeExtras::untold_marks`]).
+/// The type in the copies of a repeat and the steps of a blend has no ID, so it carries no frame, also once
+/// print gives it one ([`vectorcraft_doc::NodeExtras::untold_marks`]).
 pub fn framed_type_group(doc: Option<&Document>, n: &Node, frames: MarkedFrames) -> Option<Node> {
     let has_frame = match frames {
         MarkedFrames::LeftOut => false,
@@ -7591,7 +7591,7 @@ fn copied_raster_art(
     // the Transform effects that ran left them.
     let mut ran = n.appearance.effects.clone();
     left.hide_skipped(&mut ran);
-    let marks = crate::marks::carried_marks(doc, &source, &mut piece).map(crate::marks::flagged_marks);
+    let marks = crate::marks::carried_marks(doc, &source, &mut piece);
     piece.appearance.effects.retain(|e| !crate::is_adjustment(&e.id));
     // Each copy is the piece with its marks.
     let piece = crate::marks::with_marks(piece, marks);
@@ -7729,7 +7729,7 @@ fn follow_live_copy(copy: &mut Node, original: &Node, id: NodeId, a: Affine, ear
 /// them.
 fn map_filters_of_copies(copy: &mut Node, original: &Node, xf: Affine, earlier: usize) {
     map_own_filters(copy, original, xf);
-    let marked = crate::marks::copy_in_marks(original).is_some();
+    let marked = crate::is_marked_copy(original);
     let levels = if marked { Some(earlier) } else { earlier.checked_sub(1) };
     let Some(inner) = levels else { return };
     let (Some(ch), Some(was)) = (copy.children_mut(), original.children()) else { return };
@@ -10283,7 +10283,7 @@ impl Step<'_> {
                 bounds = bounds.union(crate::geometry::stroked_box(&self.e.id, self.params, &path, self.bounds, &GeomContext::of(n), 1.0));
             } else if let NodeKind::Group { children, .. } = &n.kind {
                 // A copy and its crop marks are in a group that is no level of copies.
-                let inside = if crate::marks::copy_in_marks(n).is_some() { copies } else { copies.saturating_sub(1) };
+                let inside = if crate::is_marked_copy(n) { copies } else { copies.saturating_sub(1) };
                 waiting.extend(self.measured_in(art.id, n, children, copies).into_iter().map(|c| (c, inside)));
             }
         }
@@ -10302,7 +10302,7 @@ impl Step<'_> {
             return all(children.iter().any(|c| c.id == id));
         }
         let ArtOf::Members(_) = self.of.get() else { return all(!n.extras().inline_art) };
-        if let Some((copy, marks)) = crate::marks::copy_in_marks(n) {
+        if let Some((copy, marks)) = crate::marks::marked_copy(n) {
             return std::iter::once(copy).chain(marks.children().into_iter().flatten()).map(|c| &**c).collect();
         }
         if copies > 0 {

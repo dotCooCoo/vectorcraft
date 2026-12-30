@@ -150,14 +150,15 @@ pub struct NodeExtras {
     /// effect and, last, the art that effect draws. The effects around it take only that art into their
     /// reference box. Copies keep it. Documents do not save it.
     pub measured_by_last: bool,
-    /// While print outlines characters: a live object made this object with the id 0, and print gave it
-    /// an id of its own. As without an id, the crop marks that its copies carry are not told apart from
-    /// its shapes, and its type carries no frame. Copies keep it. Documents do not save it.
+    /// While print outlines characters: a live object made this type with the id 0, and print gave it an id
+    /// of its own. As without an id, the type carries no frame that only Crop Marks draw in a group or
+    /// layer that paints the shapes of its members. The Crop Marks of the type itself are not affected.
+    /// Copies keep it. Documents do not save it.
     pub untold_marks: bool,
-    /// While print outlines characters: the pieces that this group holds are told by the ids they shared
-    /// before print gave them ids of their own. They are a copy and the crop marks it carries, or a clip
-    /// group and what its clipping type paints beside it. That clip group has the flag too. Copies keep
-    /// it. Documents do not save it.
+    /// While print outlines characters: the pieces that this group holds are told by the ids they shared,
+    /// or by [`Self::clip_apart`] with the id 0, before print gave them ids of their own. They are a copy
+    /// and the crop marks it carries, or a clip group and what its clipping type paints beside it. That
+    /// clip group has the flag too. Copies keep it. Documents do not save it.
     pub told_pieces: bool,
     /// While art is evaluated: this object with the id 0 is a piece that its id would tell from the
     /// members of the group around it. Unrelated objects that live objects make share the id 0. It is
