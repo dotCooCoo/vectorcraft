@@ -188,19 +188,9 @@ pub(crate) fn with_frame_marks(text: Node, frame: Arc<Node>) -> Node {
 /// makes share one too, so the marks have to be a group. An object and its 3D
 /// art in a group that the art measures ([`vectorcraft_doc::NodeExtras::measured_by_last`]) share one as
 /// well, and are no copy. Unrelated objects that live objects make, such as those in a step of a blend,
-/// share the id 0, so a flag tells the marks there ([`vectorcraft_doc::NodeExtras::clip_apart`]).
+/// share the id 0, so a flag tells the marks there ([`vectorcraft_doc::NodeExtras::clip_apart`]). The
+/// copies that a repeat makes of pieces that print gave ids of their own have the id 0 too.
 pub(crate) fn marked_copy(n: &Node) -> Option<(&Arc<Node>, &Arc<Node>)> {
-    let flagged = || {
-        let [piece, marks] = n.children()?.as_slice() else { return None };
-        // A clip group with the id 0 can have the flag too.
-        let flagged = marks.extras().clip_apart && matches!(marks.kind, NodeKind::Group { clip: false, .. });
-        (flagged && marks.name.as_deref() == Some(TrimMarks::GROUP_NAME)).then_some((piece, marks))
-    };
-    if n.id == NodeId(0) { flagged() } else { copy_and_marks(n) }
-}
-
-/// The two members of `n`, a group that [`with_marks`] made of a copy with an id and its marks.
-fn copy_and_marks(n: &Node) -> Option<(&Arc<Node>, &Arc<Node>)> {
     if n.extras().measured_by_last {
         return None;
     }
@@ -208,10 +198,16 @@ fn copy_and_marks(n: &Node) -> Option<(&Arc<Node>, &Arc<Node>)> {
     let [piece, marks] = children.as_slice() else { return None };
     let NodeKind::Group { children: lines, clip: false } = &marks.kind else { return None };
     let named = marks.name.as_deref() == Some(TrimMarks::GROUP_NAME);
-    let shared = || piece.id == n.id && marks.id == n.id && lines.iter().all(|l| l.id == n.id);
+    let shared = || {
+        if n.id == NodeId(0) {
+            // A group around a clip group and what its clipping type paints has the flag too, whatever its name.
+            return marks.extras().clip_apart && crate::reshape::painted_clip_inner(marks).is_none();
+        }
+        piece.id == n.id && marks.id == n.id && lines.iter().all(|l| l.id == n.id)
+    };
     // A group around a clip group and the stroke of its clipping type is marked too, and so is that clip group.
     let told = n.extras().told_pieces && !(piece.clips() && piece.extras().told_pieces);
-    (n.id != NodeId(0) && named && (told || shared())).then_some((piece, marks))
+    (named && (told || shared())).then_some((piece, marks))
 }
 
 /// Is `n`, in evaluated art, a copy with the crop marks it carries: a group of the copy, and of its
@@ -622,7 +618,30 @@ mod tests {
             crate::keep_pieces_told(&mut copy);
             renumber(&mut copy, &mut 20);
             assert!(is_marked_copy(&copy), "id {id}, ids of their own");
+            // A repeat gives its copies the id 0, and the new ids have taken the flag off the marks.
+            copy.id = NodeId(0);
+            for piece in copy.children_mut().unwrap() {
+                let piece = Arc::make_mut(piece);
+                piece.id = NodeId(0);
+                piece.extras_mut().clip_apart = false;
+            }
+            assert!(is_marked_copy(&copy), "id {id}, in a copy that a repeat makes");
         }
+    }
+
+    /// A clip group named as crop marks are, whose clipping type paints a stroke, is no crop marks of the
+    /// object below it when both have the id 0.
+    #[test]
+    fn a_clip_group_taken_apart_is_no_crop_marks() {
+        let square = || Arc::new(Node::path(NodeId(0), shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), Appearance::default_art()));
+        let mut inner = Node::group(NodeId(0), vec![square(), square()]);
+        inner.set_clips(true);
+        inner.extras_mut().clip_apart = true;
+        let mut apart = Node::group(NodeId(0), vec![Arc::new(inner), square()]);
+        apart.name = Some(TrimMarks::GROUP_NAME.into());
+        apart.extras_mut().clip_apart = true;
+        assert!(crate::reshape::painted_clip_inner(&apart).is_some(), "the clip group is found");
+        assert!(!is_marked_copy(&Node::group(NodeId(0), vec![square(), Arc::new(apart)])));
     }
 
     /// A clip group stays told apart from the stroke that its clipping type paints beside it when the pieces
