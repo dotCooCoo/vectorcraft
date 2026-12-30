@@ -452,10 +452,18 @@ fn passes_end(along: &PathSeg, foot: &Foot, p: Point) -> bool {
 }
 
 /// Does `edge` run in about the direction of `along` at `places`? The places on `along` beside an edge that
-/// leaves it at an angle are closer together than those on the edge.
+/// leaves it at an angle are closer together than those on the edge. What reaches past an end of `along` is
+/// left out: beside an edge shorter than the gap it can be longer than the edge.
 fn runs_along(edge: &PathSeg, along: &PathSeg, places: &[f64]) -> bool {
-    let points: Vec<Point> = places.iter().map(|&t| edge.eval(t)).collect();
-    let feet: Vec<Point> = points.iter().map(|&p| foot(along, p).at).collect();
+    let (points, feet): (Vec<Point>, Vec<Point>) = places
+        .iter()
+        .map(|&t| {
+            let p = edge.eval(t);
+            let f = foot(along, p);
+            let past_end = if f.t <= 0.0 || f.t >= 1.0 { (p - f.at).dot(bez::tangent(along, f.t)) } else { 0.0 };
+            (p - past_end * bez::tangent(along, f.t), f.at)
+        })
+        .unzip();
     let length = |points: &[Point]| points.iter().zip(points.iter().skip(1)).map(|(a, b)| a.distance(*b)).sum::<f64>();
     let covered = length(&feet);
     covered > 0.0 && covered >= 0.9 * length(&points)
