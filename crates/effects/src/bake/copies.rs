@@ -559,6 +559,13 @@ pub(super) fn counted(d: &mut Document, n: &Node, bake: impl Fn(&mut Document) -
     if !needs_bake(n) || !copies_art(n) {
         return bake(d);
     }
+    counted_apart(d, n, bake)
+}
+
+/// [`counted`] for an `n` whose copies are counted here. Its frame is large and is on the stack once, as
+/// [`INSIDE`] is set below it. Inlined, it would be there for each level of objects.
+#[inline(never)]
+fn counted_apart(d: &mut Document, n: &Node, bake: impl Fn(&mut Document) -> Option<Node>) -> Option<Node> {
     let _inside = Inside::enter();
     let _masks = FreshMasks::enter();
     let Some((object, room, limit, keys_alone)) = counting(|c| {

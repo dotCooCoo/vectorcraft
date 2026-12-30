@@ -3,6 +3,7 @@ use craft_geom::{Point, Rect, Shape, shapes};
 use serde_json::json;
 use vectorcraft_color::{BlendMode, Color, Paint};
 use vectorcraft_doc::{CharStyle, Effect, NodeId, SliceKind, SliceOptions, TextObject};
+mod stack_probe;
 
 /// Type tests need glyph outlines, which only the optional craft-fonts build input provides.
 fn skip_without_craft_fonts() -> bool {
