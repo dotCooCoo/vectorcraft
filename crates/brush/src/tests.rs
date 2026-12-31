@@ -4928,14 +4928,59 @@ fn clipped_text_frame_paints_participate_in_brush_overprint() {
         clip.set_clipping_path(true);
         let mut art = Node::new(NodeId(2), NodeKind::Group { children: vec![Arc::new(clip)], clip: true });
 
-        assert_eq!(brush_has_knockout(&art, &plate), knocks_out);
+        assert_eq!(brush_has_knockout(&art, &|paint: &Paint| plate.discards_white(paint)), knocks_out);
         if knocks_out {
-            darken_brush_paints(&mut art, &plate);
+            darken_brush_paints(&mut art, &|paint: &Paint| plate.discards_white(paint));
             let frame = art.children().unwrap()[0].clip_paint().background.unwrap();
             let blend = |paint: &Paint| if plate.discards_white(paint) { BlendMode::Normal } else { BlendMode::Darken };
             assert_eq!(frame.appearance.fill().unwrap().blend, blend(&fill));
             assert_eq!(frame.appearance.stroke().unwrap().blend, blend(&stroke));
         }
+    }
+}
+
+/// A preview draws a brush piece's hidden root and skips its hidden members.
+#[test]
+fn preview_overprints_include_a_hidden_brush_root() {
+    let white = Paint::solid(Color::WHITE);
+    let discards = |paint: &Paint| paint == &white;
+    let look = Appearance {
+        items: vec![AppearanceItem::Fill(FillLayer::new(Paint::solid(Color::BLACK))), AppearanceItem::Fill(FillLayer::new(white.clone()))],
+        ..Appearance::default()
+    };
+    let mut piece = Node::path(NodeId(1), shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), look);
+    piece.visible = false;
+    let mut group = Node::group(NodeId(2), vec![Arc::new(piece.clone())]);
+    group.isolate = true;
+    assert!(!art_knocks_out(&group, &discards));
+    darken_overprinting_art(&mut group, &discards, &|_| false);
+    assert_eq!(group.blend, BlendMode::Darken);
+    assert_eq!(group.children().unwrap()[0].appearance, piece.appearance);
+
+    assert!(!brush_has_knockout(&piece, &discards));
+    assert!(art_knocks_out(&piece, &discards));
+    darken_overprinting_art(&mut piece, &discards, &|_| false);
+    assert_eq!(piece.appearance.items[0].blend(), BlendMode::Darken);
+    assert_eq!(piece.appearance.items[1].blend(), BlendMode::Normal);
+}
+
+/// White spaces in preview knock out where an underline can draw.
+#[test]
+fn preview_white_spaces_knock_out_only_with_a_drawn_bar() {
+    use vectorcraft_doc::TextRun;
+
+    let white = Paint::solid(Color::WHITE);
+    let discards = |paint: &Paint| paint == &white;
+    let style = CharStyle { font_family: "Source Sans 3".into(), ..Default::default() };
+    let mut t = TextObject::point(Point::ZERO, "i", style.clone());
+    t.runs.push(TextRun::new("   ", CharStyle { fill: white.clone(), ..style.clone() }));
+    t.runs.push(TextRun::new("i", style));
+    for (underline, vertical, knocks_out) in [(false, false, false), (true, false, true), (true, true, false)] {
+        t.runs[1].style.underline = underline;
+        t.vertical = vertical;
+        let art = Node::new(NodeId(1), NodeKind::Text(Box::new(t.clone())));
+        assert_eq!(art_knocks_out(&art, &discards), knocks_out, "underline {underline}, vertical {vertical}");
+        assert!(brush_has_knockout(&art, &discards));
     }
 }
 
@@ -4957,7 +5002,7 @@ fn a_clipping_path_counts_above_or_below_the_art_it_clips() {
     for (order, children) in [("below", vec![clip.clone(), art.clone()]), ("above", vec![art, clip])] {
         let children = children.into_iter().map(Arc::new).collect();
         let group = Node::new(NodeId(3), NodeKind::Group { children, clip: true });
-        assert!(brush_has_knockout(&group, &plate), "the white fill, {order}");
+        assert!(brush_has_knockout(&group, &|paint: &Paint| plate.discards_white(paint)), "the white fill, {order}");
         // The room for a 1 pt stroke, out to the points its art runs to at the right angles.
         let reach = reach_within(&Document::new(1.0, 1.0).symbol_boxes(), &group);
         assert!((reach - 24.0 * std::f64::consts::SQRT_2).abs() < 1e-9, "the 1 pt stroke's reach, {order}: {reach}");
