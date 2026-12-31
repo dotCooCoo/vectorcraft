@@ -885,6 +885,7 @@ pub fn palette(data: &[u8], patterns: &[PatternDef], mode: ColorMode, names: &mu
         .into_iter()
         .chain(pattern_appearance_note(&r, &added, &renamed))
         .chain(r.definitions_note())
+        .chain(r.styles_note())
         .map(str::to_owned)
         .collect();
     Some(PaletteSwatches { swatches, groups, patterns: added, images, notes })
@@ -951,7 +952,7 @@ pub fn brushes(data: &[u8], patterns: &[PatternDef], mode: ColorMode, names: &mu
     if !notes.iter().any(|w| w == APPEARANCE_LEFT_OUT) {
         notes.extend(pattern_appearance_note(&r, &added, &renamed).map(str::to_owned));
     }
-    notes.extend(r.definitions_note().map(str::to_owned));
+    notes.extend(r.definitions_note().into_iter().chain(r.styles_note()).map(str::to_owned));
     Some(Brushes { brushes: lib, patterns: added, images, notes })
 }
 
@@ -1017,7 +1018,7 @@ pub struct GraphicStyles {
     pub own_size: bool,
     /// Why no style is read, or the patterned styles that aren't.
     pub warning: Option<String>,
-    /// The styles without a pattern that aren't read, or only in part ([`StyleLosses::notes`]).
+    /// Notes on unread or partial styles without a pattern, and [`STYLES_PAST_LIMIT`](super::types::STYLES_PAST_LIMIT).
     pub notes: Vec<String>,
     /// The note when a recovered tile or arrowhead has incomplete appearance.
     pub appearance_note: Option<&'static str>,
@@ -1027,7 +1028,8 @@ pub struct GraphicStyles {
 /// style library has none), as [`read`] makes them, with ids from 1, and the data's declared large
 /// canvas scale (1 when it declares none). `large_canvas`: as [`read`] takes it. The styles are
 /// those the list names before reading stops, and none when the data has no style list or lists no
-/// style this reads. The notes name the styles read in part and those that aren't read.
+/// style this reads. The notes name unread and partial styles and include
+/// [`STYLES_PAST_LIMIT`](super::types::STYLES_PAST_LIMIT) when it applies.
 /// `visible_space` is the transform to an EPS's interpreted page, when present.
 /// `pattern_placement_known` allows reusable patterns when the visible pages have a common basis.
 /// `mode`: as [`palette`] takes it. If a nonempty style list yields no styles, the result carries
@@ -1157,7 +1159,7 @@ pub fn graphic_styles(
         canvas_scale: r.canvas_scale,
         own_size: r.symbols_own_size,
         warning,
-        notes,
+        notes: notes.into_iter().chain(r.styles_note().map(str::to_owned)).collect(),
         appearance_note,
     }
 }
@@ -1218,7 +1220,7 @@ pub struct Symbols {
     pub blends_drawn: bool,
     /// The note when definitions of symbols, patterns or brush art were left out for a limit.
     pub limit_note: Option<&'static str>,
-    /// The notes on the look of type in the definitions that was left out for a limit.
+    /// Notes on text appearance left out of definitions, and [`STYLES_PAST_LIMIT`](super::types::STYLES_PAST_LIMIT).
     pub text_notes: Vec<&'static str>,
 }
 

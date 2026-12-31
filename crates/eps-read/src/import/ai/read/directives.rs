@@ -10,7 +10,7 @@ use super::profile::Foreign;
 use super::raster::{end_hex, push_hex};
 use super::types::{
     APPEARANCE_LEFT_OUT, DEFINITIONS_LEFT_OUT, FLIP, Kind, MAX_DEPTH, MAX_LISTED, MAX_NOTE, MAX_PATTERNS, MAX_PLACED_FOLDER, MAX_STACK,
-    MAX_SUBREADERS, MAX_SYMBOLS, PatternHead, Place, Raster, SKIPPED, SymbolHead, VERSIONED_UNENDED,
+    MAX_SUBREADERS, MAX_SYMBOLS, PatternHead, Place, Raster, SKIPPED, STYLES_PAST_LIMIT, SymbolHead, VERSIONED_UNENDED,
 };
 use super::{Affine, Arc, BrushArtColors, FillRule, Global, Lexer, Node, NodeKind, PatternDef, Reader, Rect, Tok, V, marker, obj, paint};
 use crate::import::ai::envelope::show_members;
@@ -832,7 +832,7 @@ impl<'a> Reader<'a> {
             }
             // Why the swatch is missing.
             if without_foreign {
-                for w in sub.warnings.iter().filter(|w| *w != APPEARANCE_LEFT_OUT) {
+                for w in sub.warnings.iter().filter(|w| *w != APPEARANCE_LEFT_OUT && *w != STYLES_PAST_LIMIT) {
                     self.warn(w);
                 }
             }
@@ -887,6 +887,7 @@ impl<'a> Reader<'a> {
         }
         self.doc.patterns.push(def);
         self.mesh_link_bytes = sub.mesh_link_bytes;
+        self.keep_style_budget(&sub);
         self.rgb_rasters.extend(sub.rgb_rasters);
         for (key, blob) in sub.doc.images {
             self.doc.images.entry(key).or_insert(blob);
@@ -1050,6 +1051,7 @@ impl<'a> Reader<'a> {
         self.keep_symbol_parts(&named, &read_art, head.parts, &sub.looks_beside);
         self.doc.symbols.push(Symbol { name: named.clone(), art: Arc::new(art), dynamic });
         self.mesh_link_bytes = sub.mesh_link_bytes;
+        self.keep_style_budget(&sub);
         if let Some(reg) = registration.and_then(symbol_registration) {
             self.doc.set_symbol_registration(&named, reg);
         }
@@ -1388,7 +1390,7 @@ impl<'a> Reader<'a> {
             && sub.unknown.is_empty()
             && sub.unread.is_empty()
             && sub.hidden_unread.is_empty()
-            && sub.warnings.iter().all(|w| w == MESH_LINKS_LIMIT || w == APPEARANCE_LEFT_OUT || w == DEFINITIONS_LEFT_OUT)
+            && sub.warnings.iter().all(|w| [MESH_LINKS_LIMIT, APPEARANCE_LEFT_OUT, DEFINITIONS_LEFT_OUT, STYLES_PAST_LIMIT].contains(&w.as_str()))
             && sub.frames.len() == 1
             && sub.doc.images.is_empty();
         let Some(frame) = sub.frames.pop().filter(|f| whole && !f.children.is_empty()) else { return };
@@ -1403,6 +1405,7 @@ impl<'a> Reader<'a> {
         self.brush_art_looks.insert(name.clone(), sub.drawn_looks);
         self.brush_art.insert(name.clone(), node);
         self.mesh_link_bytes = sub.mesh_link_bytes;
+        self.keep_style_budget(&sub);
         if sub.warnings.iter().any(|w| w == MESH_LINKS_LIMIT) {
             self.warn(MESH_LINKS_LIMIT);
         }
@@ -1457,8 +1460,8 @@ impl<'a> Reader<'a> {
     /// checking envelopes, aligned dashes, outlines, Transform's copies, moved objects, brushes at a
     /// path's own settings, the colors of drawn looks, groups with drawn looks put back in them and
     /// groups whose own paint goes over live blends, envelopes or masked objects, listing the type
-    /// beside type that lost its look, finding the areas that compound paths with type clip to, keeping
-    /// placed PDFs in symbols, cutting type into horizontal blocks, the styles of its runs, its
+    /// beside type that lost its look, reading the styles of its objects (only a kept definition commits what
+    /// they hold), finding the areas that compound paths with type clip to, keeping placed PDFs in symbols, cutting type into horizontal blocks, the styles of its runs, its
     /// characters, the swatch names of gradient mesh points and what geometry effects make for the comparisons with
     /// drawn looks ([`Reader::take_back_budgets`] takes back what is left; only a kept definition
     /// commits its mesh link bytes), with the scale to compare the outlines at and the patterns and spot
@@ -1496,6 +1499,7 @@ impl<'a> Reader<'a> {
         sub.brush_checks = self.brush_checks;
         sub.look_comparisons = self.look_comparisons;
         sub.type_cut_work = self.type_cut_work;
+        sub.style_room = self.style_room;
         (sub.member_looks.left, sub.member_looks.paint_left) = (self.member_looks.left, self.member_looks.paint_left);
         std::mem::swap(&mut sub.symbol_pdfs, &mut self.symbol_pdfs);
         std::mem::swap(&mut sub.placed_parts, &mut self.placed_parts);
@@ -1512,9 +1516,22 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The text attribute notes present in this reader's warnings.
+    /// The text attribute notes present in this reader's warnings, and [`Self::styles_note`].
     pub(super) fn definition_text_notes(&self) -> impl Iterator<Item = &'static str> + '_ {
-        DEFINITION_TEXT_NOTES.into_iter().filter(|note| self.warnings.iter().any(|w| w.as_str() == *note))
+        DEFINITION_TEXT_NOTES.into_iter().filter(|note| self.warnings.iter().any(|w| w.as_str() == *note)).chain(self.styles_note())
+    }
+
+    /// The note [`STYLES_PAST_LIMIT`], if objects didn't take their styles for a limit.
+    pub(super) fn styles_note(&self) -> Option<&'static str> {
+        self.warnings.iter().any(|w| w == STYLES_PAST_LIMIT).then_some(STYLES_PAST_LIMIT)
+    }
+
+    /// Commit a kept definition's style budget and note.
+    fn keep_style_budget(&mut self, sub: &Reader<'_>) {
+        self.style_room = sub.style_room;
+        if let Some(note) = sub.styles_note() {
+            self.warn(note);
+        }
     }
 
     /// The note [`DEFINITIONS_LEFT_OUT`], if definitions were left out for a limit.
@@ -1550,6 +1567,7 @@ impl<'a> Reader<'a> {
         self.brush_checks = sub.brush_checks;
         self.look_comparisons = sub.look_comparisons;
         self.type_cut_work = sub.type_cut_work;
+        self.style_room.take_reads(sub.style_room);
         (self.member_looks.left, self.member_looks.paint_left) = (sub.member_looks.left, sub.member_looks.paint_left);
         std::mem::swap(&mut sub.symbol_pdfs, &mut self.symbol_pdfs);
         std::mem::swap(&mut sub.placed_parts, &mut self.placed_parts);
@@ -2578,6 +2596,82 @@ mod tests {
         let mut reader = Reader::new(b"");
         reader.define_brush_art(format!("(A)\n0 A\n{}", blend()).as_bytes());
         assert!(reader.blend_budget < super::super::types::BLEND_BUDGET, "a brush's blend");
+    }
+
+    /// A square with a drawn look and its live style.
+    fn styled_square() -> (String, crate::import::ai::style::ArtStyle) {
+        use crate::import::ai::style::{ArtStyle, StyleItem};
+        let square = "0 0 m\n0 9 L\n9 9 L\n9 0 L\n";
+        let art = format!("u\n0 0 0 0 1 0 0 Xa\n{square}f\nU\n%_{}\n%_n\n1 (Red) XW\n", square.trim_end().replace('\n', "\n%_"));
+        let red = vectorcraft_doc::Paint::solid(vectorcraft_color::Color::rgb(1.0, 0.0, 0.0));
+        let style = ArtStyle { plain: true, simple: true, items: vec![StyleItem::Fill(red)], counted: 1, ..Default::default() };
+        (art, style)
+    }
+
+    /// Kept definitions share the page's style budget and pass along its limit note.
+    #[test]
+    fn readers_of_definitions_share_the_room_for_styles() {
+        let (art, style) = styled_square();
+        // A definition whose last group doesn't end isn't kept.
+        for (room, end, kept) in [(1, "E\n", 1), (1, "u\n", 0), (0, "E\n", 1), (0, "u\n", 0)] {
+            let mut reader = Reader::new(b"");
+            reader.style_room = super::super::types::StyleRoom::of(room);
+            reader.styles.insert("Red".into(), style.clone());
+            reader.define_pattern(format!("(P) 0 0 9 9\n0 A\n0 Xw\n0 Ae\n{art}{end}").as_bytes());
+            assert_eq!((reader.doc.patterns.len(), reader.style_room.held()), (kept, kept * room), "{end:?}, room {room}");
+            assert_eq!(reader.styles_note(), (room == 0 && kept == 1).then_some(STYLES_PAST_LIMIT), "{end:?}, room {room}");
+        }
+    }
+
+    #[test]
+    fn brush_art_and_symbols_keep_their_drawn_looks_past_the_style_limit() {
+        let (art, style) = styled_square();
+        for brush in [true, false] {
+            let mut reader = Reader::new(b"");
+            reader.style_room = super::super::types::StyleRoom::of(0);
+            reader.styles.insert("Red".into(), style.clone());
+            let kept = if brush {
+                reader.define_brush_art(format!("(Art)\n0 A\n{art}").as_bytes());
+                &reader.brush_art["Art"]
+            } else {
+                reader.define_symbol(symbol_section("Art", &art).as_bytes());
+                let [symbol] = reader.doc.symbols.as_slice() else { panic!("expected one symbol") };
+                symbol.art.as_ref()
+            };
+            let mut filled_paths = 0;
+            kept.walk(&mut |node| {
+                if matches!(node.kind, NodeKind::Path { .. }) && node.appearance.fill().is_some_and(|fill| !fill.paint.is_none()) {
+                    filled_paths += 1;
+                }
+            });
+            assert_eq!(filled_paths, 1, "brush: {brush}");
+            assert_eq!(reader.style_room.held(), 0);
+            assert_eq!(reader.styles_note(), Some(STYLES_PAST_LIMIT), "brush: {brush}");
+        }
+    }
+
+    #[test]
+    fn discarded_definitions_spend_style_reads() {
+        let (art, style) = styled_square();
+        let incomplete = format!("(P) 0 0 9 9\n0 A\n0 Xw\n0 Ae\n{art}u\n");
+        let mut reader = Reader::new(art.as_bytes());
+        reader.style_room = super::super::types::StyleRoom::of(1);
+        reader.styles.insert("Red".into(), style);
+        // Each discarded pattern reads one part and holds none of the reader's room.
+        for _ in 0..super::super::types::STYLE_READS {
+            reader.define_pattern(incomplete.as_bytes());
+        }
+        assert!(reader.doc.patterns.is_empty());
+        assert_eq!(reader.style_room.held(), 0);
+        assert_eq!(reader.styles_note(), None);
+
+        reader.open(Kind::Group, false).unwrap();
+        reader.run().unwrap();
+        let [look] = reader.frames.last().unwrap().children.as_slice() else { panic!("expected one look") };
+        let [square] = look.children().unwrap().as_slice() else { panic!("expected the drawn square") };
+        assert!(square.appearance.fill().is_some_and(|fill| !fill.paint.is_none()));
+        assert_eq!(reader.style_room.held(), 0);
+        assert_eq!(reader.styles_note(), Some(STYLES_PAST_LIMIT));
     }
 
     /// The readers of definitions, one inside another too, take what geometry effects make for their
