@@ -53,6 +53,8 @@ pub(super) struct Frame {
     /// Where the first `measured` of `children` paint ([`Builder::art_below`]).
     pub(super) painted: Painted,
     pub(super) measured: usize,
+    /// Is its art left out, as there is no room for the clip round it ([`Builder::clip_frame`])?
+    pub(super) no_room: bool,
     /// The opacity and the soft mask of the transparency group are part of its shape
     /// ([`Builder::alpha_is_shape`]).
     pub(super) alpha_is_shape: bool,
@@ -62,6 +64,7 @@ pub(super) struct Frame {
 }
 
 impl Frame {
+    /// An empty frame whose art is kept.
     pub(super) fn new(kind: FrameKind) -> Self {
         Self {
             kind,
@@ -70,6 +73,7 @@ impl Frame {
             child_groups: vec![],
             painted: Painted::default(),
             measured: 0,
+            no_room: false,
             alpha_is_shape: false,
             from_group: None,
         }
