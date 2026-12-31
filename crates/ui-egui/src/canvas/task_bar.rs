@@ -368,11 +368,7 @@ fn offer(app: &VectorcraftApp, images_memo: &mut Memo, smooth_memo: &mut Memo) -
             items.push((tl!("Edit Clipping Path"), "dc-direct", "object.clippingMask.editMask", none()));
             items.push((tl!("Release Clipping Mask"), "dc-clipping-mask-release", "object.clippingMask.release", none()));
         } else if is_group {
-            items.push((tl!("Ungroup"), "dc-ungroup", "object.ungroup", none()));
-            // Isolate is left out while Enter Isolation Mode is off, as it is while an opacity mask is edited.
-            if crate::menus::enabled(app, "object.isolate") {
-                items.push((tl!("Isolate"), "dc-isolate", "object.isolate", none()));
-            }
+            group_items(app, &mut items);
         } else if is_compound {
             if !direct {
                 items.push(edit_path());
@@ -862,6 +858,18 @@ fn link_items(app: &VectorcraftApp, id: u64, linked: bool, items: &mut Vec<Actio
             LinkAction::Unembed => continue,
         };
         items.push((action.label(), icon, cmd, json!({ "id": id })));
+    }
+}
+
+/// The Contextual Task Bar's Ungroup and Isolate for a group. Ungroup is left out for a group used as a clipping path
+/// that Ungroup Keeps Clipping Masks keeps whole. Isolate is left out while Enter Isolation Mode is off, as it is
+/// while an opacity mask is edited.
+fn group_items(app: &VectorcraftApp, items: &mut Vec<Action>) {
+    if crate::menus::enabled(app, "object.ungroup") {
+        items.push((tl!("Ungroup"), "dc-ungroup", "object.ungroup", json!({})));
+    }
+    if crate::menus::enabled(app, "object.isolate") {
+        items.push((tl!("Isolate"), "dc-isolate", "object.isolate", json!({})));
     }
 }
 
