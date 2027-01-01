@@ -114,7 +114,7 @@ defaults chosen for VectorCraft. They keep coverage, paint nothing outside the o
 at any Document Raster Effects resolution.
 - Colored Pencil (Pencil Width 1–24, default 4; Stroke Pressure 0–15, default 8; Paper Brightness 0–50, default
   25): crossed diagonal lines on the dark side of edges and in busy areas. Strokes are left out over colors that are
-  lighter than those around them. An outline inside the object's bounds is an edge; the sides of an image are not. The
+  lighter than those around them. An outline inside the object's painted bounds is an edge; the sides of an image are not. The
   bands along edges widen with Pencil Width, and more paper shows through them at a lower Stroke Pressure. Flat areas
   stay as gray paper, from black at Paper Brightness 0 to white at 50.
 - Neon Glow (Glow Size -24–24, default 5; Glow Brightness 0–50, default 15; Color, default blue): the object
@@ -130,7 +130,7 @@ at any Document Raster Effects resolution.
   without a line.
 - Rough Pastels (Stroke Length 0–40, default 6; Stroke Detail 1–20, default 4; Relief 0–50, default 20; Light
   Direction, default Bottom): colors dragged up to the right in strokes that the surface breaks up: its raised parts
-  keep the object's own colors. White paper is dragged in from the parts of the object's bounds that it does not
+  keep the object's own colors. White paper is dragged in from the parts of the object's painted bounds that it does not
   cover. Stroke Detail sets how much each stroke stands out from those beside it, and Relief how sharply the surface
   breaks them up. Flat areas show the surface only faintly.
 - Underpainting (Brush Size 0–40, default 6; Texture Coverage 0–40, default 16; Relief 0–50, default 4): soft
@@ -149,7 +149,8 @@ covers. Art below about 6% opacity is too faint to repaint and stays as it is, u
 only the bristle marks and specks of Paint Daubs are drawn on it.
 The tone of a color is its largest channel, so Fresco and Watercolor draw no dark border between white and a
 pure color. Both spread the tones of the whole object, so a zoomed-in view draws them from a raster of all of
-it, as with Cutout. The transparent part of the object's bounds counts as white among those tones. In a CMYK
+it, as with Cutout. The transparent part of the object's painted bounds (the box of what it paints, without the room
+for longer miters or members that paint nothing) counts as white among those tones. In a CMYK
 document they leave the tones of the black ink unspread, except in Separations Preview, which filters screen
 colors.
 - Dry Brush (Brush Size 1–10, default 2; Brush Detail 0–10, default 8; Texture 1–3, default 1): small dabs
@@ -188,7 +189,7 @@ image in SVG and PDF. Ranges and defaults are chosen for VectorCraft, not assert
 - Watercolor (Brush Detail 1–14, Shadow Intensity 0–10, Texture 1–3): flat, round washes with darker borders and
   dark flecks in the dark ones, larger as Brush Detail falls, the object's tones spread from black to white.
   Shadow Intensity turns more of the dark tones black. Texture above 1 draws tide lines beside the edges,
-  brightens the paper there and lets uneven light paint settle in patches. An object of a single color that fills its bounds keeps it.
+  brightens the paper there and lets uneven light paint settle in patches. An object of a single color that fills its painted bounds keeps it.
 
 Tests: `pixel::tests_paint::*`, `pixel::tests_artistic::*`, `tests_rasterfilters`, `dialogs::tests::raster_filter_dialogs_*`,
 `tests_labels::effect_menu_lists_the_artistic_filters_*` and the `command_sweep` structured junk.

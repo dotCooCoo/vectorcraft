@@ -598,7 +598,8 @@ fn a_rasterize_image_composed_in_bands_matches_the_whole_image() {
         ("turned", Affine::translate((6.0, -1.0)) * Affine::rotate(0.4) * Affine::scale(0.29), 6000.0),
     ] {
         let (w, h) = (40, 36);
-        let space = PixelSpace { to_doc, px: 0.37, center: Point::ORIGIN, size: Vec2::ZERO, channels: Channels::Rgb, line: cell, extent: 0.0 };
+        let space =
+            PixelSpace { to_doc, px: 0.37, center: Point::ORIGIN, size: Vec2::ZERO, painted: None, channels: Channels::Rgb, line: cell, extent: 0.0 };
         let mut whole = vec![0u8; w * h * 4];
         r.compose(&mut whole, w, h, &space, &image, cols, rows, rect);
         let bands = image_bands(rect, cell, to_doc, (w, h), budget).expect("bands");
@@ -637,7 +638,8 @@ fn a_rasterize_image_composed_in_bands_matches_the_whole_image() {
     let (mut mismatched, mut banded_turns) = (vec![], 0);
     for (turn, (to_doc, px)) in turns.chain(near).enumerate() {
         let (w, h) = (40, 120);
-        let space = PixelSpace { to_doc, px, center: Point::ORIGIN, size: Vec2::ZERO, channels: Channels::Rgb, line: 0.03, extent: 0.0 };
+        let space =
+            PixelSpace { to_doc, px, center: Point::ORIGIN, size: Vec2::ZERO, painted: None, channels: Channels::Rgb, line: 0.03, extent: 0.0 };
         let mut whole = vec![0u8; w * h * 4];
         thin.compose(&mut whole, w, h, &space, &stripes, 12, 40, grid);
         let Some(bands) = image_bands(grid, 0.03, to_doc, (w, h), 60.0) else { continue };
@@ -666,6 +668,7 @@ fn a_rasterize_image_composed_in_bands_matches_the_whole_image() {
         px: 0.25,
         center: Point::ORIGIN,
         size: Vec2::ZERO,
+        painted: None,
         channels: Channels::Rgb,
         line: 0.125,
         extent: 0.0,
@@ -4332,6 +4335,7 @@ fn a_rasterize_band_with_a_reduced_filter_falls_back_to_the_frame() {
             cache: None,
             reach: rect,
             object: rect,
+            painted: &|| None,
             outline: None,
             letters: None,
             loose: false,
@@ -4390,6 +4394,7 @@ fn a_rasterize_band_with_reduced_pixel_content_falls_back_to_the_frame() {
             cache: Some(0),
             reach: rect,
             object: rect,
+            painted: &|| None,
             outline: None,
             letters: None,
             loose: false,
@@ -4456,6 +4461,7 @@ fn a_rasterize_band_with_reduced_croppable_pixel_content_falls_back_to_the_frame
             cache: None,
             reach: rect,
             object: rect,
+            painted: &|| None,
             outline: None,
             letters: None,
             loose: false,
@@ -4502,6 +4508,7 @@ fn a_rasterize_band_with_a_reduced_cropped_shadow_falls_back_to_the_frame() {
             cache: None,
             reach: rect,
             object: rect,
+            painted: &|| None,
             outline: None,
             letters: None,
             loose: false,
@@ -4562,6 +4569,7 @@ fn a_rasterize_band_that_exceeds_the_group_offscreen_budget_falls_back_to_the_fr
             cache: Some(0),
             reach: rect,
             object: rect,
+            painted: &|| None,
             outline: None,
             letters: None,
             loose: false,
@@ -4612,6 +4620,7 @@ fn a_rasterize_band_with_reduced_whole_object_pixel_content_keeps_the_bands() {
             cache: None,
             reach: rect,
             object: rect,
+            painted: &|| None,
             outline: None,
             letters: None,
             loose: false,
@@ -4662,6 +4671,7 @@ fn a_reduced_filter_on_a_nested_rasterize_grid_keeps_the_outer_bands() {
             cache: None,
             reach: rect,
             object: rect,
+            painted: &|| None,
             outline: None,
             letters: None,
             loose: false,
@@ -4782,6 +4792,7 @@ fn only_kept_rasterize_bands_report_stroke_lobe_fallbacks() {
             cache: None,
             reach: rect,
             object: rect,
+            painted: &|| None,
             outline: None,
             letters: None,
             loose: false,
@@ -5007,6 +5018,7 @@ fn a_nested_rasterize_reports_a_fallback_when_it_uses_the_band_resolution() {
             cache: None,
             reach: rect,
             object: rect,
+            painted: &|| None,
             outline: None,
             letters: None,
             loose: false,
@@ -5215,6 +5227,7 @@ fn a_rasterize_image_drawn_in_bands_charges_for_one_image_stack_draw() {
             px: 1.0,
             center: rect.center(),
             size: rect.size().to_vec2(),
+            painted: None,
             channels: Channels::Rgb,
             line: 1.0,
             extent: 0.0,
@@ -5253,6 +5266,7 @@ fn extra_rasterize_band_work_skips_later_attempts_in_the_same_frame() {
             cache: None,
             reach: rect,
             object: rect,
+            painted: &|| None,
             outline: None,
             letters: None,
             loose: false,
