@@ -64,6 +64,8 @@ pub struct Pending {
     version: Option<SourceStamp>,
     /// The reads of the file as it was before, which go on when this one fails.
     replaces: Outdated,
+    /// It opens as a document of its own ([`crate::closed_docs::opening_apart`]).
+    apart: bool,
 }
 
 /// How far the thread reading a file has got through a PDF's pages: the counts its import
@@ -480,18 +482,33 @@ impl Drop for Outdated {
 }
 
 impl Outdated {
-    /// After the file at `path` was asked for again: these reads go on when it couldn't be read (`reread` is false), wait
-    /// for the outcome of its new read or conversion while that runs, and stop when the file has opened or asks for its
-    /// import options.
-    pub(crate) fn end(self, app: &mut VectorcraftApp, path: &str, reread: bool) {
-        if !reread {
-            return self.resume(app);
-        }
+    /// After the file at `path` was asked for again, with the reply `r`: these reads go on when it couldn't be opened, wait
+    /// for the outcome of its new read or conversion while that runs and for the answer to its profile question, and stop
+    /// when the file has opened or asks for its import options.
+    pub(crate) fn end(self, app: &mut VectorcraftApp, path: &str, r: &Result<Value, String>) {
+        let Ok(reply) = r else { return self.resume(app) };
         let Opening { pending, converting, .. } = &mut app.opening;
         let read = pending.iter_mut().filter(|p| !p.template && p.path == path).map(|p| &mut p.replaces);
         let converted = converting.iter_mut().filter(|c| c.opens() && c.path.as_deref() == Some(path)).map(|c| &mut c.replaces);
         if let Some(replaces) = read.chain(converted).next_back() {
             *replaces = self;
+        } else {
+            crate::dialogs::profile_mismatch::hold_replaced(app, reply, self);
+        }
+    }
+
+    /// After a step in the open of the file that replaces theirs, with the reply `r`: these reads go on when it failed,
+    /// wait with the rest of its read, which is entry `next` of [`Opening::pending`], or with its question, and stop when
+    /// the file has opened.
+    pub(crate) fn follow(self, app: &mut VectorcraftApp, r: &Result<Value, String>, next: usize) {
+        match r {
+            Err(_) => self.resume(app),
+            Ok(reply) if reply["background"] == true => {
+                if let Some(read) = app.opening.pending.get_mut(next) {
+                    read.replaces = self;
+                }
+            }
+            Ok(reply) => crate::dialogs::profile_mismatch::hold_replaced(app, reply, self),
         }
     }
 
@@ -640,7 +657,7 @@ fn track(app: &mut VectorcraftApp, path: &str, reading: Reading, scope: ScopeHan
     // Named `{name}`, as in `convert_drawing`.
     let label = format!("Opening {name}", name = fileio::file_name(path));
     let (started, automated) = (crate::export_progress::now(app), app.automation_is_acting());
-    let path = path.to_string();
+    let (path, apart) = (path.to_string(), crate::closed_docs::is_apart(app));
     app.opening.pending.push(Pending {
         path,
         label: label.clone(),
@@ -655,6 +672,7 @@ fn track(app: &mut VectorcraftApp, path: &str, reading: Reading, scope: ScopeHan
         pages,
         version,
         replaces: Outdated::default(),
+        apart,
     });
     let status = format!("{label}…");
     app.status(status.clone());
@@ -834,24 +852,16 @@ pub fn poll(app: &mut VectorcraftApp) {
 }
 
 /// [`finish`] of the read `p`, which gave `r`. The reads that it replaces go on when the file couldn't be opened, and wait
-/// for the rest of its read when that goes on in a job.
+/// for the rest of its read when that goes on in a job, and for the answer when it asks about its profile.
 fn finish_pending(app: &mut VectorcraftApp, p: Pending, r: Result<ReadFile, String>) {
     clear_status(app, std::iter::once(&p.label));
     let remaining = app.opening.pending.len();
-    let result = p.scope.run(|| finish(app, &p.path, r, p.hidden, p.then));
+    let result = p.scope.run(|| crate::closed_docs::opening_apart(app, p.apart, |app| finish(app, &p.path, r, p.hidden, p.then)));
     // A read sent back to a job keeps its origin.
     for next in app.opening.pending.iter_mut().skip(remaining) {
         next.automated = p.automated;
     }
-    match result {
-        Ok(reply) if reply["background"] == true => {
-            if let Some(next) = app.opening.pending.get_mut(remaining) {
-                next.replaces = p.replaces;
-            }
-        }
-        Err(_) => p.replaces.resume(app),
-        Ok(_) => {}
-    }
+    p.replaces.follow(app, &result, remaining);
 }
 
 /// The progress window's Cancel: the files being read, the files picked with them that wait their
