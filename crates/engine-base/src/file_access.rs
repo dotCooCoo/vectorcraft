@@ -876,7 +876,8 @@ pub fn check_write(path: &str) -> Result<(), String> {
 pub type WriteGuard = std::rc::Rc<dyn Fn(&Path) -> Result<(), String>>;
 
 thread_local! {
-    static WRITE_GUARD: RefCell<Option<WriteGuard>> = const { RefCell::new(None) };
+    // Not carried: an export returns its bytes, and the thread that asked for them writes the file.
+    static WRITE_GUARD:RefCell<Option<WriteGuard>> = const { RefCell::new(None) };
 }
 
 /// Puts the write guard it replaced back when dropped (also when `f` panics).
@@ -912,7 +913,8 @@ pub type WriteRecord = std::rc::Rc<dyn Fn(&Path)>;
 
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
-    static WRITE_RECORD: RefCell<Option<WriteRecord>> = const { RefCell::new(None) };
+    // Not carried: an export returns its bytes, and the thread that asked for them writes the file.
+    static WRITE_RECORD:RefCell<Option<WriteRecord>> = const { RefCell::new(None) };
 }
 
 /// Puts the write record it replaced back when dropped (also when `f` panics).
@@ -1014,7 +1016,8 @@ type WrittenContents = std::collections::HashMap<PathBuf, NotedWrite>;
 
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
-    static WRITTEN_CONTENTS: RefCell<Option<WrittenContents>> = const { RefCell::new(None) };
+    // Not carried: an export returns its bytes, and the thread that asked for them writes the file.
+    static WRITTEN_CONTENTS:RefCell<Option<WrittenContents>> = const { RefCell::new(None) };
 }
 
 /// Ends the noting of contents for [`with_written_contents`] on drop (also when `f` panics).
@@ -1082,7 +1085,8 @@ pub fn wrote_contents(path: &str, bytes: &[u8]) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
-    static WRITING_AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    // Not carried: an export returns its bytes, and the thread that asked for them writes the file.
+    static WRITING_AGAIN:std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Restores the previous flag on drop (also when `f` panics).
@@ -1165,7 +1169,8 @@ fn stamp(path: &str) -> Stamp {
 thread_local! {
     /// The paths [`check_write`] allowed on this thread while they are being recorded, each with
     /// its file's stamp at that moment.
-    static WRITES: std::cell::RefCell<Option<Vec<(String, Stamp)>>> = const { std::cell::RefCell::new(None) };
+    // Not carried: an export returns its bytes, and the thread that asked for them writes the file.
+    static WRITES:std::cell::RefCell<Option<Vec<(String, Stamp)>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Starts recording the paths [`check_write`] allows on this thread.
@@ -1775,7 +1780,8 @@ pub struct ScriptEntry {
 
 thread_local! {
     /// How many paths [`ScriptScope::locate`] has asked the file system about on this thread.
-    static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    // Not carried: only tests read it.
+    static PROBES:std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn probed() {
