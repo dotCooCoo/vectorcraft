@@ -127,13 +127,32 @@ impl Fixture {
 }
 
 /// The start of many calls: it builds a [`Fixture`]'s session once and gives each call a fork of it
-/// ([`Session::fork`]), so no call sees what another one changed in its session. When a call changed
-/// something that documents of the whole process depend on, such as the fonts
-/// ([`ProcessInputs`]), the next call gets a session built again.
+/// ([`Session::fork`]), so no call sees what another one changed in its session. The next call gets a
+/// session built again when a call changed something that documents of the whole process depend on,
+/// such as the fonts ([`ProcessInputs`]), or added an artboard after it undid a step of the fixture.
 pub struct FixtureStart {
     fixture: Fixture,
-    built: Option<(ProcessInputs, Session)>,
+    built: Option<Built>,
     builds: usize,
+}
+
+struct Built {
+    inputs: ProcessInputs,
+    artboard_ids: Vec<u32>,
+    session: Session,
+}
+
+/// The highest artboard id that each open document has given out.
+fn artboard_ids(s: &Session) -> Vec<u32> {
+    s.documents().iter().map(|d| d.doc.retired_artboard_id.get()).collect()
+}
+
+/// The document that a call starts with ([`FixtureStart::document`]).
+pub struct StartDocument {
+    /// The one of the call's session.
+    pub(crate) own: Arc<Document>,
+    /// The one of the fixture's session, which `own` is a copy of.
+    pub(crate) fixture: Arc<Document>,
 }
 
 impl FixtureStart {
@@ -148,24 +167,25 @@ impl FixtureStart {
     }
 
     #[track_caller]
-    fn session_at(&mut self, now: ProcessInputs) -> Session {
+    pub(crate) fn session_at(&mut self, now: ProcessInputs) -> Session {
         let fixture = self.fixture;
-        let built = match self.built.take() {
-            Some((inputs, s)) if inputs == now => s,
+        let session = match self.built.take() {
+            Some(built) if built.inputs == now && built.artboard_ids == artboard_ids(&built.session) => built.session,
             _ => {
                 self.builds += 1;
                 fixture.session()
             }
         };
-        let fork = built.fork().unwrap_or_else(|| panic!("the {fixture:?} session has no fork"));
-        self.built = Some((now, built));
+        let fork = session.fork().unwrap_or_else(|| panic!("the {fixture:?} session has no fork"));
+        self.built = Some(Built { inputs: now, artboard_ids: artboard_ids(&session), session });
         fork
     }
 
-    /// The document that the sessions given last started with, which a call that edits nothing leaves
-    /// in place.
-    pub fn document(&self) -> Option<&Arc<Document>> {
-        self.built.as_ref().and_then(|(_, s)| s.active()).map(|st| &st.doc)
+    /// The document that the call in `s`, the session given last, starts with. A call that edits
+    /// nothing leaves it in place.
+    pub fn document(&self, s: &Session) -> Option<StartDocument> {
+        let fixture = self.built.as_ref()?.session.active()?.doc.clone();
+        Some(StartDocument { own: s.active()?.doc.clone(), fixture })
     }
 
     /// How many times the fixture's session was built.
@@ -342,6 +362,72 @@ mod tests {
         assert_eq!(uids.len(), 4, "{uids:?}");
     }
 
+    /// A new artboard gets the id that it gets in a newly built session, whatever other sessions added.
+    /// The sessions share the documents of the fixture's undo steps, so the fixture is built again when
+    /// a call went back to one of these and added an artboard there.
+    #[test]
+    fn artboards_get_the_ids_of_a_newly_built_session() {
+        let id = add_artboard(&mut Fixture::Multi.session());
+        let inputs = ProcessInputs::now();
+        let mut start = FixtureStart::new(Fixture::Multi);
+        let mut given = [(); 2].map(|()| start.session_at(inputs.clone()));
+        assert_eq!(given.each_mut().map(add_artboard), [id, id]);
+        for (undo, builds) in [(false, 1), (true, 1), (false, 2)] {
+            let mut s = start.session_at(inputs.clone());
+            assert_eq!(start.builds(), builds, "undo {undo}");
+            if undo {
+                exec(&mut s, "edit.undo", json!({}));
+            }
+            assert_eq!(add_artboard(&mut s), id, "undo {undo}");
+        }
+    }
+
+    /// The artboard that a fork added and undid keeps its id to itself, also when the fork then undoes a
+    /// step from before it was made.
+    #[test]
+    fn a_fork_uses_no_artboard_id_twice() {
+        let mut s = session_with(100.0, 100.0);
+        rect(&mut s, 10.0, 10.0, 20.0, 20.0);
+        let mut fork = s.fork().unwrap();
+        let undone = add_artboard(&mut fork);
+        for _ in 0..2 {
+            exec(&mut fork, "edit.undo", json!({}));
+        }
+        assert!(add_artboard(&mut fork) > undone);
+    }
+
+    /// The bookmark on the state that a session is in is on the same state of its fork, also before the
+    /// fork has run a command.
+    #[test]
+    fn a_fork_keeps_the_bookmark_of_the_state_it_starts_in() {
+        let mut s = session_with(100.0, 100.0);
+        rect(&mut s, 10.0, 10.0, 20.0, 20.0);
+        exec(&mut s, "history.addBookmark", json!({"name": "Start"}));
+        let bookmarked = |s: &Session| {
+            let st = s.doc().unwrap();
+            st.history.bookmark_at(&st.doc, st.history.undo.len()).map(|b| b.name.clone())
+        };
+        assert_eq!([&s, &s.fork().unwrap()].map(bookmarked), [Some("Start".to_owned()), Some("Start".to_owned())]);
+    }
+
+    /// New art on a locked artboard can be edited while it stays selected. Deselecting it in one
+    /// session leaves it so in the others.
+    #[test]
+    fn new_art_on_a_locked_artboard_is_kept_by_each_session() {
+        let mut s = session_with(100.0, 100.0);
+        exec(&mut s, "artboard.setProps", json!({"index": 0, "locked": true}));
+        rect(&mut s, 10.0, 10.0, 20.0, 20.0);
+        let (mut deselected, other) = (s.fork().unwrap(), s.fork().unwrap());
+        exec(&mut deselected, "select.none", json!({}));
+        assert_eq!([&deselected, &other, &s].map(|s| s.doc().unwrap().doc.new_art.get().len()), [0, 1, 1]);
+    }
+
+    /// The id of an artboard added in `s`.
+    fn add_artboard(s: &mut Session) -> u32 {
+        exec(s, "artboard.new", json!({"x": 900, "y": 0, "width": 50, "height": 50}));
+        s.doc().unwrap().doc.artboards.last().unwrap().id
+    }
+
     /// Opens a second document in `s`.
     fn open_second(s: &mut Session) {
         exec(s, "file.new", json!({"width": 50, "height": 50, "created": CREATED}));
@@ -430,19 +516,18 @@ mod tests {
     #[test]
     fn the_start_session_is_built_again_only_when_the_process_changed() {
         let mut start = FixtureStart::new(Fixture::Single);
-        assert!(start.document().is_none());
+        assert!(start.document(&Session::new()).is_none());
         let first = ProcessInputs::now();
-        let given: Vec<Session> = (0..3).map(|_| start.session_at(first.clone())).collect();
-        assert_eq!((start.builds(), given.len()), (1, 3));
-        let document = start.document().unwrap().clone();
-        assert!(given.iter().all(|s| Arc::ptr_eq(&s.active().unwrap().doc, &document)));
-
         let second = with_trim_inner_lobes(!trims_inner_lobes(), ProcessInputs::now);
         assert_ne!(second, first);
-        for _ in 0..2 {
-            start.session_at(second.clone());
+        let mut documents = vec![];
+        for (inputs, builds) in [(&first, 1), (&first, 1), (&second, 2), (&second, 2)] {
+            let s = start.session_at(inputs.clone());
+            assert_eq!(start.builds(), builds);
+            documents.push(start.document(&s).unwrap());
         }
-        assert_eq!(start.builds(), 2);
-        assert!(!Arc::ptr_eq(start.document().unwrap(), &document));
+        let fixtures: Vec<bool> = documents.windows(2).map(|pair| Arc::ptr_eq(&pair[0].fixture, &pair[1].fixture)).collect();
+        assert_eq!(fixtures, [true, false, true]);
+        assert!(documents.windows(2).all(|pair| !Arc::ptr_eq(&pair[0].own, &pair[1].own)));
     }
 }

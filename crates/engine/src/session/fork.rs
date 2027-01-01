@@ -37,8 +37,10 @@ impl Session {
     /// preferences, the paints and drawing mode for new art, the menu state, the recent colors and
     /// the journal. Each copy has a [`DocState::uid`] of its own. Everything else, such as the
     /// clipboard and the active tool, is as in a new session. A change in one of the two sessions
-    /// is not seen in the other. As when a document opens, colors in the whole process are then drawn
-    /// through the profiles of the copy's document in front.
+    /// is not seen in the other, except that they share the documents of the undo and redo steps: after
+    /// an undo or redo to one of these, an artboard added in one session takes its number in both
+    /// ([`vectorcraft_doc::Document::retired_artboard_id`]). As when a document opens, colors in the
+    /// whole process are then drawn through the profiles of the copy's document in front.
     ///
     /// `None` while the session holds state that names one of its documents or that two sessions
     /// cannot both have: a running command or script, an open interaction or undo group, a document
