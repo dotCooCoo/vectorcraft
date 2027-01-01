@@ -343,6 +343,21 @@ fn an_adjusted_fill_stains_the_art_as_a_fill_of_its_new_color_does() {
 }
 
 #[test]
+fn zz_plain_stain() {
+    let files =
+        [json!({"format": "svg"}), json!({"format": "pdf", "preserveEditing": false}), json!({"format": "pdf", "compatibility": "1.3", "preserveEditing": false})];
+    let mut all = vec![];
+    for (what, color, effects) in [("red", RED, vec![]), ("green", GREEN, vec![]), ("adjusted", RED, vec![hue()])] {
+        let mut s = of_turned_image(filled(color, effects));
+        let canvas = render(&s);
+        for params in &files {
+            all.push(format!("{what} {params}: {}", differing(&canvas, &render(&reopened(&mut s, params)), 64)));
+        }
+    }
+    panic!("{all:#?}");
+}
+
+#[test]
 fn commands_that_make_art_keep_the_stain_of_an_adjusted_fill() {
     for (what, expands, place) in PLACES {
         let mut commands = vec![("symbol.delete", json!({"name": "Dot"})), ("object.flattenTransparency", json!({}))];
