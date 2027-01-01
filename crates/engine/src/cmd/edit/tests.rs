@@ -582,7 +582,7 @@ fn a_centered_paste_refused_for_another_reason_is_not_moved() {
 /// guide at an angle moves the objects along both axes, and they stay on the canvas then.
 #[test]
 fn pasted_objects_go_onto_the_canvas_with_their_guides() {
-    use craft_geom::{Rect, shapes};
+    use craft_geom::shapes;
     use vectorcraft_doc::Guide;
 
     let limit = Document::new(400.0, 300.0).coord_limit();
