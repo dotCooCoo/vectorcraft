@@ -230,6 +230,8 @@ struct State {
     /// The path `file` was read from.
     read_path: Option<String>,
     open_in_background: bool,
+    /// It opens as a document of its own ([`crate::closed_docs::opening_apart`]).
+    apart: bool,
     file: Arc<DialogFile>,
     page_count: usize,
     /// The page shown (1-based).
@@ -1032,6 +1034,7 @@ fn ask(
         path,
         path_scope: None,
         open_in_background: place.is_none() && app.opening.queued_in_background,
+        apart: crate::closed_docs::is_apart(app),
         linkable: can_link_pages(app, name, held.source()),
         file: DialogFile::new(held, origin),
         page_count: pages,
@@ -1240,7 +1243,7 @@ fn judge(app: &mut VectorcraftApp, s: &mut State) -> Result<Next, String> {
         }
     }
     s.settle_text_as()?;
-    confirm(app, s).map(|()| Next::Close)
+    crate::closed_docs::opening_apart(app, s.apart, |app| confirm(app, s)).map(|()| Next::Close)
 }
 
 /// Opens the file at `path` in place of the locked file and returns whether it has pages to pick
