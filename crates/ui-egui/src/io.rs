@@ -36,7 +36,7 @@ pub use open::{
 #[cfg(test)]
 pub(crate) use open::{RECENT_NOTES, open_file, opened_with_notes, read_for_open};
 pub(crate) use open::{
-    activate_saved_meanwhile, being_opened, being_read, document_index_for_path, import_bytes, import_presets, open_notes, open_with_on, opened,
+    activate_saved_meanwhile, being_opened, being_read, document_index_for_path, import_bytes, import_presets, open_notes, open_with_on, opened, read_goes_on,
     opened_after_notice, report_opened, show_opened, wait_for_save_of,
 };
 pub(crate) use open::{add_session_fonts, caller_notes_recent, read_other, show_open};
