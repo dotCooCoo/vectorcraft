@@ -1205,7 +1205,7 @@ impl Session {
             tool_paints: self.tool_paints(!self.fill_active) || armed_for_tool,
             appearance_item: self.appearance_item(),
             constrain_angle: self.prefs.constrain_angle,
-            keyboard_increment: self.prefs.keyboard_increment,
+            keyboard_increment: self.keyboard_increment(),
             freeform_point: if self.tool.id() == "eyedropper" { self.pick_freeform_point() } else { self.selected_freeform_point() },
             freeform_point_added: self.selected_freeform_point().is_some_and(|i| self.added_freeform_point_tag(i).is_some()),
             freeform_point_removed: self
@@ -2591,6 +2591,12 @@ impl Session {
         self.tool.busy()
     }
 
+    /// Whether the running Rotate drag turns only the selection's bounding box; `None` while none runs
+    /// ([`vectorcraft_tools::Tool::rotating_box_only`]).
+    pub fn tool_rotating_box_only(&self) -> Option<bool> {
+        self.tool.rotating_box_only()
+    }
+
     /// Whether the active tool's pointer is loaded with text from a port and no press is placing it
     /// ([`vectorcraft_tools::Tool::holds_loaded_text`]).
     pub fn tool_holds_loaded_text(&self) -> bool {
@@ -2759,6 +2765,11 @@ impl Session {
     /// arrives there in (see `Tool::drawing_end`).
     pub fn tool_drawing_end(&mut self, view: ViewInfo) -> Option<(Point, Option<craft_geom::Vec2>)> {
         self.with_tool_cx(view, |t, cx| t.drawing_end(cx))
+    }
+
+    /// The end of an open path that the active tool is drawing on from (see `Tool::continued_end`).
+    pub fn tool_continued_end(&mut self, view: ViewInfo) -> Option<vectorcraft_tools::ContinuedEnd> {
+        self.with_tool_cx(view, |t, cx| t.continued_end(cx))
     }
 
     /// The outline of the active tool's brush tip while its center is at the pointer (see
@@ -4086,6 +4097,7 @@ impl Session {
                 it.preview_run,
                 it.tool_preview,
                 it.preview_request.clone(),
+                it.artboards_again.clone(),
             );
             (st.doc.clone(), st.selection.clone(), st.isolation, st.revision, self.pending_paint.clone(), interaction_fields)
         };
@@ -4132,6 +4144,7 @@ impl Session {
                 it.preview_run = interaction_fields.11;
                 it.tool_preview = interaction_fields.12;
                 it.preview_request = interaction_fields.13;
+                it.artboards_again = interaction_fields.14;
             }
             let uid = st.uid;
             self.restore_interaction_mesh_picks(uid);

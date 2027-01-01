@@ -39,6 +39,7 @@ pub mod addons;
 mod adjust;
 mod bake;
 mod brush_box;
+mod choices;
 mod clip;
 pub mod contour;
 pub mod dataurl;
@@ -103,14 +104,14 @@ pub use bake::{
     bake_document_placing_symbols, bake_document_placing_symbols_by_layer, bake_document_without_masks, bake_isolated_document, bake_type_appearance,
     blend_steps_left_out, blends_left_out_since, builds_faces, copied_size, count_effects_left_incomplete, drawn_container_before_raster,
     drawn_definitions, drawn_files, drawn_patterns, draws_members, draws_without_knockout, evaluating_before_raster, expand_art,
-    expand_carrying_solids, expand_finding_undistorted, expand_leaf, expand_leaf_rows, expand_leaf_solids, expand_with_undistorted_copies, fresh_ids,
-    fresh_ids_with, group_effects_kept, group_effects_left_out, hoists_blend, holds_copying_effects, holds_distorted_repeater, in_faces,
-    incomplete_in_isolated_document, inline_placement_key, inline_symbols, is_undistorted_group, keep_knockout_element, keeping_failed_outlines,
-    keeping_spot_blends, keeps_spot_blends, layers_left_incomplete, leaves_effect_incomplete, list_face_readers, needs_bake, needs_reshaping,
-    paints_twice, paints_type_in_more_than_one_look, paints_with_a_brush, preserving_shared_mask_ids, raster_staging_losses, raster_staging_work,
-    replay_raster_staging_losses, reserved_symbol_names, resources_left_incomplete, separate_type_path, settle_document_pieces, settle_object_pieces,
-    settle_object_pieces_in, take_group_effects, take_live_effects, try_bake_appearance, with_copied_anchor_limit, with_own_inline_symbols,
-    without_slice_clips, written_anchors,
+    expand_carrying_solids, expand_finding_undistorted, expand_leaf, expand_leaf_rows, expand_leaf_solids, expand_with_undistorted_copies,
+    finding_gradient_meshes, fresh_ids, fresh_ids_with, group_effects_kept, group_effects_left_out, hoists_blend, holds_copying_effects,
+    holds_distorted_repeater, in_faces, incomplete_in_isolated_document, inline_placement_key, inline_symbols, is_undistorted_group,
+    keep_knockout_element, keeping_failed_outlines, keeping_spot_blends, keeps_spot_blends, layers_left_incomplete, leaves_effect_incomplete,
+    list_face_readers, needs_bake, needs_reshaping, paints_twice, paints_type_in_more_than_one_look, paints_with_a_brush, preserving_shared_mask_ids,
+    raster_staging_losses, raster_staging_work, replay_raster_staging_losses, reserved_symbol_names, resources_left_incomplete, separate_type_path,
+    settle_document_pieces, settle_object_pieces, settle_object_pieces_in, take_group_effects, take_live_effects, try_bake_appearance,
+    try_bake_appearance_noting_meshes, with_copied_anchor_limit, with_own_inline_symbols, without_slice_clips, written_anchors,
 };
 pub use bake::{
     ClipRoom, HiddenClips, MeasuredClips, OpenedClip, bake_art_for_export_within, clip_copies, clip_copies_pass_limit, clip_region,
@@ -118,6 +119,7 @@ pub use bake::{
     open_copied_clips, sized_clip_copies_pass_limit,
 };
 pub use brush_box::{BrushBox, brush_art_box};
+pub use choices::{ChoiceWords, choice_words};
 pub use clip::{
     ElementSeams, PieceAlpha, WarpSeams, blends_with_its_group, clip_has_effects, clip_members, clip_outline, clip_outline_for_output,
     clip_paint_effects, clip_paints, clip_paints_kept, clipped_warp_piece, clips_partly, expand_clipping, expanded_clip, geometric_clip_outline,
@@ -157,7 +159,14 @@ pub use marks::{
     without_carried_marks, without_outer_crop_marks,
 };
 pub use member_images::drawn_container;
+pub use offset::kept::OffsetRoom;
 pub use offset::offset_filled;
+/// Counts the Offset Path results this thread made because the store did not have them, including results it made
+/// again after the store removed them to make room.
+#[cfg(feature = "work-count")]
+pub fn offsets_made() -> usize {
+    offset::kept::OFFSETS_MADE.get()
+}
 pub use params::{blend_mode_id, parse_blend_mode, takes_blend_mode};
 pub use passes::{beside_pixels, draws_art_again, inner_glow_over_soft_paint, last_pass, paints_silhouette};
 pub use piece_boxes::PieceBoxes;
@@ -278,8 +287,9 @@ pub use geometry::{
 #[cfg(test)]
 pub(crate) use geometry::{MAX_EFFECT_LINES, apply_geometry_within};
 pub use params::{
-    any_plugin_paints_output, check_returned_effect, default_params, has_effect_shaped_by_paint, has_geometry, has_painted_plugin_effect,
-    has_plugin_effect, is_geometry, is_geometry_only, is_raster, merged_params, new_effect, plugin_revision, scale_effect, upgrade_params,
+    any_plugin_paints_output, check_returned_effect, default_params, drawn_params, has_effect_shaped_by_paint, has_geometry,
+    has_painted_plugin_effect, has_plugin_effect, is_geometry, is_geometry_only, is_optional_switch, is_raster, merged_params, new_effect,
+    plugin_revision, scale_effect, type_params, upgrade_params,
 };
 /// What a live-effect plug-in shows besides its geometry: lines the canvas draws above the artwork
 /// and nothing else does ([`apply_geometry_bez_showing`]).
