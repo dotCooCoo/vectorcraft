@@ -1079,7 +1079,7 @@ pub(crate) fn parse_gradient(g: &Value) -> Parsed<GradientPaint> {
     gp.swatch = swatch_name(g)?.map(str::to_string);
     let geom = GeomEdit::parse(g)?;
     // The aspect ratio of a whole gradient is the one it has, also past the limits of an edit.
-    let aspect = aspect_ratio(g)?.map(|a| aspect_for(kind, a)).transpose()?;
+    let aspect = geom.aspect.map(|a| aspect_for(kind, a)).transpose()?;
     if matches!(kind, GradientKind::Conic | GradientKind::Diamond) {
         no_focal(&geom)?;
     }
