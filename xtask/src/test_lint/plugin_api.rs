@@ -535,4 +535,47 @@ mod tests {
         let empty = tempfile::Builder::new().prefix("test-lint-plugin-api-").tempdir().unwrap();
         assert!(Levels::read(empty.path()).unwrap().keys.is_empty(), "a tree without plug-ins");
     }
+
+    #[test]
+    fn temp_tree() {
+        use super::super::{File, double_borrow, joined_values, listed_messages, module_cfgs, parallel, path_overrides, with_root_routes};
+        let root = crate::root();
+        let (mut sources, mut dirs) = (vec![], vec![root.join("crates"), root.join("apps"), root.join("xtask")]);
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let name = path.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+                    sources.push((name, std::fs::read_to_string(&path).unwrap_or_default()));
+                }
+            }
+        }
+        sources.sort();
+        let paths: Vec<String> = sources.iter().map(|(path, _)| path.clone()).collect();
+        println!("TREE {} files; messages: {:?}", paths.len(), listed_messages::check(&root, &paths));
+        let by_path: std::collections::HashMap<&str, &str> = sources.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+        let read = |path: &str| by_path.get(path).map(|s| (*s).to_owned());
+        let overrides = with_root_routes(path_overrides(by_path.iter().map(|(p, s)| (*p, *s))), &paths);
+        let cfgs = module_cfgs(&paths, &read, &overrides);
+        let (places, levels) = (joined_values::Places::read(&root).unwrap(), Levels::read(&root).unwrap());
+        let found = parallel::map(&sources, |(path, src)| {
+            let file = File::new(path, src);
+            let inherited = cfgs.get(path).map(Vec::as_slice).unwrap_or_default();
+            for ((at, end), text) in super::objects(&file, &|_| true) {
+                if let Some(note) = super::Manifest::of(text).and_then(|m| m.fault(&levels)) {
+                    println!("TREE fault {path}:{} {note} refused={}", file.lines.of(at), super::expects_error(&file, (at, end + 1)));
+                }
+            }
+            let mut hits = super::hits(&file, inherited, &levels);
+            hits.extend(joined_values::hits(&file, inherited, &places));
+            hits.extend(double_borrow::hits(&file));
+            hits
+        });
+        for hit in found.into_iter().flatten() {
+            println!("TREE {:?} {}:{} {} {}", hit.rule, hit.path, hit.line, hit.test, hit.note);
+        }
+        panic!("shown");
+    }
 }
