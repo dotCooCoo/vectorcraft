@@ -4728,9 +4728,14 @@ fn select_font(s: &mut Session, p: &Value) -> Result<Value> {
     if !found.is_empty() || !masked.is_empty() {
         let texts: HashSet<NodeId> = hits.iter().copied().collect();
         let members = super::docinfo::compound_members(d.layers.iter().map(|l| &**l));
+        let no_art = Resources::default();
         d.walk(&mut |n: &Node| {
-            let painted = !members.contains(&std::ptr::from_ref(n)) && found.shown_by(n, &brushes);
-            let in_mask = || n.extras().mask.as_deref().is_some_and(|m| reaches(&m.art, &uses, &found, &brushes));
+            let member = members.contains(&std::ptr::from_ref(n));
+            let painted = !member && found.shown_by(n, &brushes);
+            // The mask of a member counts only with the text objects in it, as in `text.fonts` and
+            // `text.replaceFont` for a selection ([`selected_art`]).
+            let in_art = if member { &no_art } else { &found };
+            let in_mask = || n.extras().mask.as_deref().is_some_and(|m| reaches(&m.art, &uses, in_art, &brushes));
             let shows = painted || (masked.contains(&n.id) && in_mask());
             if shows && !n.is_layer() && !texts.contains(&n.id) && editable(n.id) {
                 hits.push(n.id);

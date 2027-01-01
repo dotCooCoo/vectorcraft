@@ -1806,32 +1806,43 @@ fn refuse_other_font(doc: &Document, font: &ListedFont, name: &str) -> std::resu
     Err(HostError::Error(format!("{name}: {other}")))
 }
 
-/// The font of `list` whose family and style, joined by a space, are `name` in any case. Of several, the composite
-/// font of the active document comes first, and a composite font of another document last. For a composite font that
-/// its document has no more, it is the font that the name gives without it.
+/// The font of `list` whose family and style, joined by a space, are `name` in any case. It is the composite font
+/// of the active document when that has one of the family's name, also when `list` has only an installed font of
+/// the name. Without one, a composite font of another document counts only when no other font has the name. For a
+/// composite font that its document has no more, it is the font that the name gives without it.
 fn listed_by_name(h: &Host, list: &[ListedFont], name: &str) -> Option<ListedFont> {
     let s = h.session.borrow();
     let active = s.active().map(|st| st.uid);
+    let db = vectorcraft_text::FontDb::global();
+    let _fonts = lend_active(&s, db);
     list.iter()
         .filter(|f| format!("{} {}", f.family, f.style).eq_ignore_ascii_case(name))
         .map(|f| {
-            let composite = f.composite.filter(|uid| s.documents().iter().any(|st| st.uid == *uid && hides_family(&st.doc, &f.family)));
+            let composite = if s.active().is_some_and(|st| hides_family(&st.doc, &f.family)) {
+                active
+            } else {
+                let has = |uid: u64| s.documents().iter().any(|st| st.uid == uid && hides_family(&st.doc, &f.family));
+                f.composite.filter(|uid| has(*uid) && !db.has_family(&f.family))
+            };
             (f, composite)
         })
         .min_by_key(|&(_, composite)| (composite.is_none() || composite != active, composite.is_some()))
         .map(|(f, composite)| ListedFont { composite, ..f.clone() })
 }
 
-/// The run's font list, read once.
+/// The run's font list, read once. It has the composite fonts of the document that is active then, in place of the
+/// installed fonts that they hide.
 fn with_fonts<T>(h: &Host, f: impl FnOnce(&mut Vec<ListedFont>) -> T) -> T {
     let mut fonts = h.dom.text.fonts.borrow_mut();
     let list = fonts.get_or_insert_with(|| {
         let db = vectorcraft_text::FontDb::global();
-        let _fonts = lend_active(&h.session.borrow(), db);
+        let s = h.session.borrow();
+        let _fonts = lend_active(&s, db);
         let mut v = Vec::new();
         for family in db.menu_family_list().iter() {
+            let composite = s.active().filter(|st| hides_family(&st.doc, family)).map(|st| st.uid);
             for style in db.styles(family) {
-                v.push(ListedFont { family: family.clone(), style, composite: None });
+                v.push(ListedFont { family: family.clone(), style, composite });
             }
         }
         v
