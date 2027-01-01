@@ -608,7 +608,7 @@ mod tests {
 
         // The 3D effect of a member in a group with an effect is left out of both.
         let mut solid = bar(1, 0.0, 10.0);
-        let depth = json!({ "depth": 60, "position": "isometricTop" });
+        let depth = json!({ "depth": 60 });
         solid.appearance.effects.push(vectorcraft_doc::Effect { id: "threeD.extrude".into(), params: depth, visible: true });
         let mut held = Node::group(NodeId(5), vec![Arc::new(solid)]);
         held.appearance.effects.push(moved_by(10.0));
@@ -620,7 +620,7 @@ mod tests {
         // As on the canvas, an Intertwine group's effects run before the 3D effects of its own members, about
         // the center of the members' flat paths.
         let mut solid = bar(1, 0.0, 10.0);
-        let depth = json!({ "depth": 60, "position": "isometricTop" });
+        let depth = json!({ "depth": 60 });
         solid.appearance.effects.push(vectorcraft_doc::Effect { id: "threeD.extrude".into(), params: depth, visible: true });
         let mut woven = Node::new(NodeId(4), NodeKind::Intertwine { children: vec![Arc::new(solid), Arc::new(bar(2, 45.0, 60.0))] });
         woven.appearance.effects.push(vectorcraft_doc::Effect {

@@ -40,14 +40,14 @@ use super::{
 const RUNS: &[&str] = &["execute", "run", "preview"];
 
 /// A loop over rows that are written in the test.
-struct Table {
+pub(super) struct Table {
     /// The names that the pattern gives the parts of a row; empty for a part that is no plain name.
-    names: Vec<String>,
+    pub(super) names: Vec<String>,
     /// The parts of each row.
-    rows: Vec<Vec<Span>>,
+    pub(super) rows: Vec<Vec<Span>>,
     /// The list.
-    list: Span,
-    body: Span,
+    pub(super) list: Span,
+    pub(super) body: Span,
 }
 
 /// A refusal that the test asks for.
@@ -116,7 +116,7 @@ pub(super) fn hits(file: &File) -> Vec<Hit> {
 }
 
 /// The loop whose `for` is at `at`, when its pattern takes the rows of a written list apart.
-fn table(m: &[u8], all: &[Callable], at: usize) -> Option<Table> {
+pub(super) fn table(m: &[u8], all: &[Callable], at: usize) -> Option<Table> {
     let open = skip_ws(m, at + "for".len());
     let close = matching(m, open).filter(|_| m[open] == b'(')?;
     let names: Vec<String> = split_args(m, open + 1, close).into_iter().map(|part| plain_name(m, part)).collect();

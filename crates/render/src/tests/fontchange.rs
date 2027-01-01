@@ -836,11 +836,7 @@ fn three_d_type_measured_before_its_font_arrives_draws_in_it() {
     let style = CharStyle { size: 60.0, font_family: FAMILY.into(), ..Default::default() };
     let mut n = Node::new(NodeId(0), NodeKind::Text(Box::new(TextObject::point(Point::new(10.0, 100.0), "Hamburg", style))));
     n.id = old.alloc_id();
-    let extrude = |depth: f64| vectorcraft_doc::Effect {
-        id: "threeD.extrude".into(),
-        params: serde_json::json!({"depth": depth, "position": "isometricTop"}),
-        visible: true,
-    };
+    let extrude = |depth: f64| vectorcraft_doc::Effect { id: "threeD.extrude".into(), params: serde_json::json!({"depth": depth}), visible: true };
     n.appearance.effects.push(extrude(40.0));
     let l = old.layers[0].id;
     let id = old.insert(Some(l), 0, n).unwrap();

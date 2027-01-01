@@ -3125,11 +3125,9 @@ fn effects_that_draw_other_art_leave_the_exported_region_as_it_is() {
     let square = (Rect::new(50.0, 50.0, 150.0, 150.0), 10000.0);
     let (blue, green) = (Color::rgb(0.0, 0.0, 1.0), Color::rgb(0.0, 1.0, 0.0));
     let marks = || fx("cropMarks", json!({"style": "japanese"}));
-    for (what, effect) in [
-        ("Crop Marks", marks()),
-        ("Extrude & Bevel", fx("threeD.extrude", json!({"depth": 60, "position": "isometricTop"}))),
-        ("Revolve", fx("threeD.revolve", json!({}))),
-    ] {
+    for (what, effect) in
+        [("Crop Marks", marks()), ("Extrude & Bevel", fx("threeD.extrude", json!({"depth": 60}))), ("Revolve", fx("threeD.revolve", json!({})))]
+    {
         for painted in [false, true] {
             let mut clip = clipping_path(2, vec![effect.clone()]);
             if painted {
@@ -3204,7 +3202,7 @@ fn art_that_members_draw_beside_their_shapes_leaves_the_exported_region_as_it_is
     for key in &mut keys {
         let key = Arc::make_mut(key);
         key.appearance = Appearance::basic(blue(), Paint::None, 0.0).into();
-        key.appearance.effects.push(fx("threeD.extrude", json!({"depth": 60, "position": "isometricTop"})));
+        key.appearance.effects.push(fx("threeD.extrude", json!({"depth": 60})));
     }
     let blend = Node::new(NodeId(5), NodeKind::Blend { children: keys, spec: Default::default() });
     assert_extent(extent(&blend), (Rect::new(50.0, 50.0, 200.0, 150.0), 15000.0), "the blend's own shapes");
@@ -4288,7 +4286,7 @@ fn an_extruded_blend_leaves_crop_marks_out_of_its_scaled_members() {
     };
     let [with_marks, without_marks] = [true, false].map(|marked| {
         let inner = blend(8, area_type(marked), fx("distort.transform", json!({"scaleH": 200})));
-        let source = blend(9, inner, fx("threeD.extrude", json!({"depth": 60, "position": "isometricTop"})));
+        let source = blend(9, inner, fx("threeD.extrude", json!({"depth": 60})));
         let mut doc = Document::new(200.0, 200.0);
         doc.symbols.push(Symbol { name: "S".into(), art: Arc::new(source.clone()), dynamic: false });
 

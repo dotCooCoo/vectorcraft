@@ -185,7 +185,8 @@
 //! - `cache-key`: two tests of a file that put a placed file in the process's cache under one key
 //!   ([`cache_key`]).
 //! - `unlisted-param`: a parameter given to a command whose params text does not list it, which not
-//!   every command refuses, or to an effect that does not take it ([`command_params`]).
+//!   every command refuses, or to an effect that does not take it ([`command_params`]), also when the
+//!   test builds the effect without a command ([`built_effects`]).
 //!   `cargo xtask command-params` reports each hit of the workspace, and the parameters that the code
 //!   of a command reads and its text does not list ([`command_reads`]).
 //! - `unread-params`: a command of the engine whose params text cannot be read, so no parameter given to
@@ -507,6 +508,7 @@ mod bare_refusal;
 mod bent_closing_edge;
 mod brush_reach;
 mod build_folder;
+mod built_effects;
 mod builtin_workspace;
 mod cache_key;
 pub mod catalog_rows;
@@ -1257,7 +1259,7 @@ impl Rule {
                 "give each test a key of its own: the cache of placed files is the whole process's, and `cargo test` runs the tests of a crate in one"
             }
             Rule::UnlistedParam => {
-                "use the command that takes the parameter, or the name the params text gives it; when the command reads the parameter, add it to the text"
+                "use the command that takes the parameter, or the name the params text gives it; when the command reads the parameter, add it to the text; for an effect, use a name that its declaration lists"
             }
             Rule::UnreadParams => {
                 "start the text with the `{…}` of the parameters and each entry in it with a key, and put a note that has a comma between brackets: `{ids? (two or more objects, in any order)}`. The app does not check the parameters of a command whose text cannot be read"

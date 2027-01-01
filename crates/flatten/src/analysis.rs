@@ -5775,7 +5775,7 @@ mod tests {
         let rect = Rect::new(50.0, 50.0, 100.0, 100.0);
         let effect = |id: &str, params| Effect { id: id.into(), params, visible: true };
         let mut solid = black_square(&mut d, rect);
-        let rendered = json!({"depth": 60, "position": "isometricTop", "render": {"mode": "rendered", "quality": "low"}});
+        let rendered = json!({"depth": 60, "render": {"mode": "rendered", "quality": "low"}});
         solid.appearance.effects.push(effect("threeD.extrude", rendered));
         let mut group = Node::group(d.alloc_id(), vec![Arc::new(solid)]);
         group.appearance.effects.push(effect("distort.transform", json!({"scaleH": 50, "scaleV": 50})));
@@ -5887,7 +5887,7 @@ mod tests {
     fn group_with_solid(d: &mut Document, rect: Rect, rendered: bool) -> Node {
         use serde_json::json;
 
-        let mut params = json!({"depth": 60, "position": "isometricTop"});
+        let mut params = json!({"depth": 60});
         if rendered {
             params["render"] = json!({"mode": "rendered", "quality": "low"});
         }

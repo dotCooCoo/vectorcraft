@@ -229,6 +229,7 @@ fn color_mode_paint_snapshots_count_toward_the_history_budget() {
     appearance.effects.push(vectorcraft_doc::Effect {
         id: "stylize.dropShadow".into(),
         visible: true,
+        // test-lint: allow unlisted-param the long text makes the stored paint large, and no effect reads it
         params: json!({"color":"#ab6739", "retainedTemplateData":"x".repeat(128*1024)}),
     });
     s.paint.appearance = Some(appearance);

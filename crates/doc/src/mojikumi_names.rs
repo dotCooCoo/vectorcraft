@@ -224,7 +224,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Node>(&saved).unwrap(), custom_type);
 
         let mut effect_art = Node::group(crate::NodeId(50), vec![]);
-        effect_art.appearance.effects.push(Effect { id: "blur.gaussian".into(), params: json!({"mojikumi": "betaGumi"}), visible: true });
+        effect_art.appearance.effects.push(Effect { id: "plugin.lines".into(), params: json!({"mojikumi": "betaGumi"}), visible: true });
         let mut effect_brush = blank();
         effect_brush.unknown.insert(BRUSHES.into(), json!([{"name": "B", "art": effect_art}]));
         let before = effect_brush.clone();

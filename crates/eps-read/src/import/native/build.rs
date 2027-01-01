@@ -7726,7 +7726,7 @@ mod candidate_tests {
             let mut doc = Document::new(100.0, 100.0);
             let mut boxed = Node::path(doc.alloc_id(), craft_geom::shapes::rectangle(small), Default::default());
             if effect {
-                let params = serde_json::json!({"moveX": -50.0});
+                let params = serde_json::json!({"moveH": -50.0});
                 boxed.appearance.effects = vec![vectorcraft_doc::Effect { id: "distort.transform".into(), params, visible: true }];
             }
             doc.symbols.push(Symbol { name: "Box".into(), art: Arc::new(boxed), dynamic: false });

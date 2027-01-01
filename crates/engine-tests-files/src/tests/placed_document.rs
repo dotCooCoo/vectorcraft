@@ -5369,6 +5369,7 @@ fn edits_of_a_settled_transform(move_h: &Value, random: &Value) {
 fn an_edited_effect_of_another_kind_keeps_a_stored_random_settled() {
     let mut s = session();
     let mut art = rect(502, 0.0, 10.0, look(RED));
+    // test-lint: allow unlisted-param a Roughen does not read `randomSettled` and keeps one that is stored
     let params = json!({"size": 5, "randomSettled": true});
     art.appearance.effects.push(vectorcraft_doc::Effect { id: "distort.roughen".into(), params, visible: true });
     let host = Arc::make_mut(&mut s.doc_mut().unwrap().doc);

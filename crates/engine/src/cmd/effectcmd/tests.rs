@@ -1878,7 +1878,7 @@ fn type_with_a_framed_solid_expands_to_its_combined_faces() {
     let mut d = s.doc().unwrap().doc.as_ref().clone();
     let effect = |id: &str, params| Effect { id: id.into(), params, visible: true };
     let n = d.node_mut(id).unwrap();
-    n.appearance.effects = vec![effect("threeD.extrude", json!({"depth": 20, "position": "isometricTop"})), effect("pathfinder.add", json!({}))];
+    n.appearance.effects = vec![effect("threeD.extrude", json!({"depth": 20})), effect("pathfinder.add", json!({}))];
     let NodeKind::Text(t) = &mut n.kind else { panic!("text") };
     let mut frame = Appearance::basic(vectorcraft_color::Paint::solid(vectorcraft_color::Color::BLACK), vectorcraft_color::Paint::None, 0.0);
     frame.effects.push(effect("path.offsetPath", json!({"offset": 10})));

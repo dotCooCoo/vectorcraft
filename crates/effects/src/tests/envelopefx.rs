@@ -1352,7 +1352,7 @@ fn a_pathfinder_effect_on_one_object_with_a_geometry_effect_combines_nothing() {
 }
 
 fn extrude() -> Effect {
-    fx("threeD.extrude", json!({ "depth": 20, "position": "isometricTop" }))
+    fx("threeD.extrude", json!({ "depth": 20 }))
 }
 
 /// `n` with Extrude & Bevel on the object itself, or `on_fill` on a red fill of its own.

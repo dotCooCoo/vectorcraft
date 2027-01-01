@@ -793,16 +793,17 @@ fn effects_are_equal_by_the_values_of_their_settings() {
     assert_eq!(feather(json!(5)), feather(json!(5.0)));
     assert_eq!(feather(json!(-3.0)), feather(json!(-3)));
     assert_eq!(
-        fx("distort.freeDistort", json!({"corners": [[0, 0.5], [1.0, 0]], "light": {"x": 2}})),
-        fx("distort.freeDistort", json!({"corners": [[0.0, 0.5], [1, 0.0]], "light": {"x": 2.0}}))
+        fx("distort.freeDistort", json!({"corners": [[0, 0.5], [1.0, 0]]})),
+        fx("distort.freeDistort", json!({"corners": [[0.0, 0.5], [1, 0.0]]}))
     );
+    assert_eq!(fx("threeD.rotate", json!({"material": {"roughness": 1}})), fx("threeD.rotate", json!({"material": {"roughness": 1.0}})));
     for other in [json!(5.5), json!("5"), json!([5]), json!(null), json!(true)] {
         assert_ne!(feather(json!(5)), feather(other.clone()), "{other}");
         assert_ne!(feather(json!(5.0)), feather(other.clone()), "{other}");
     }
     assert_ne!(fx("distort.freeDistort", json!({"corners": [[0, 0], [1, 0]]})), fx("distort.freeDistort", json!({"corners": [[0, 0], [1.0, 0.5]]})));
-    assert_ne!(feather(json!(5)), fx("stylize.feather", json!({"radius": 5.0, "linear": false})), "a setting only one has");
-    assert_ne!(feather(json!(5)), fx("stylize.feather", json!({"blur": 5.0})), "another setting of the same value");
+    assert_ne!(feather(json!(5)), fx("stylize.feather", json!({"radius": 5.0, "wide": false})), "a setting only one has");
+    assert_ne!(feather(json!(5)), fx("stylize.feather", json!({"wide": 5.0})), "another setting of the same value");
     assert_ne!(feather(json!([1, 2])), feather(json!([1.0, 2.0, 3.0])), "a longer list");
     assert_ne!(feather(json!(5)), fx("blur.gaussian", json!({"radius": 5.0})), "another effect");
     // 2^53 + 1 is no float: it equals itself, not its neighbour and not the float nearest to it.
@@ -816,9 +817,9 @@ fn effects_are_equal_by_the_values_of_their_settings() {
     assert_ne!(feather(json!(u64::MAX)), feather(json!(u64::MAX as f64)));
     assert_eq!(feather(json!(0)), feather(json!(-0.0)));
     // A setting that is null is not a setting left out, whichever effect has it.
-    assert_ne!(fx("stylize.feather", json!({"radius": null})), fx("stylize.feather", json!({"blur": null})));
-    assert_ne!(fx("stylize.feather", json!({"radius": 5, "linear": null})), feather(json!(5)));
-    assert_ne!(feather(json!(5)), fx("stylize.feather", json!({"radius": 5, "linear": null})));
+    assert_ne!(fx("stylize.feather", json!({"radius": null})), fx("stylize.feather", json!({"wide": null})));
+    assert_ne!(fx("stylize.feather", json!({"radius": 5, "wide": null})), feather(json!(5)));
+    assert_ne!(feather(json!(5)), fx("stylize.feather", json!({"radius": 5, "wide": null})));
     // Either effect first: the same answer.
     for (a, b) in [(json!(5), json!(5.0)), (json!(next), json!(exact as f64)), (json!([1, 2.0]), json!([1.0, 2])), (json!("5"), json!(5.0))] {
         assert_eq!(feather(a.clone()) == feather(b.clone()), feather(b.clone()) == feather(a.clone()), "{a} and {b}");
@@ -833,7 +834,7 @@ fn effects_are_equal_by_the_values_of_their_settings() {
     assert_eq!(mapped(json!(1), json!(2)), mapped(json!(1), json!(2.0)));
     assert_eq!(mapped(json!(1.0), json!(2)), mapped(json!(1.0), json!(2.0)));
     // Only there: a `mapArt` or a `surface` anywhere else is a setting like any other.
-    let nested = |surface: serde_json::Value| fx("threeD.classicExtrude", json!({"extra": {"mapArt": [{"surface": surface}]}}));
+    let nested = |surface: serde_json::Value| fx("threeD.classicExtrude", json!({"lights": [{"mapArt": [{"surface": surface}]}]}));
     assert_eq!(nested(json!(1)), nested(json!(1.0)));
     let deeper = |surface: serde_json::Value| fx("threeD.classicExtrude", json!({"mapArt": [{"surface": 1, "extra": {"surface": surface}}]}));
     assert_eq!(deeper(json!(1)), deeper(json!(1.0)));

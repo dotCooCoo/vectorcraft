@@ -780,7 +780,7 @@ fn effects_around_an_instance_spread_from_the_effects_in_its_art() {
     // An instance that a 3D effect turns.
     let mut d = doc();
     let art = shadowed(&mut d);
-    let turned = effect("threeD.classicRotate", json!({"rotationX": 0, "rotationY": 0, "rotationZ": 45, "perspectiveAngle": 0, "shade": false}));
+    let turned = effect("threeD.classicRotate", json!({"rotationX": 0, "rotationY": 0, "rotationZ": 45, "perspectiveAngle": 0, "surface": "none"}));
     let n = with(instance(&mut d, art, at), &[turned]);
     assert_measured_as_painted(d, n, 1.0, "turned by a 3D effect");
     // A clipping path cuts the shadow in the art off.
@@ -2357,7 +2357,7 @@ fn rows_at_zero_opacity_cast_nothing() {
 #[test]
 fn a_rasterize_with_a_3d_effect_is_measured_as_one_image() {
     let turned = |x: f64, y: f64, z: f64| {
-        effect("threeD.classicRotate", json!({"rotationX": x, "rotationY": y, "rotationZ": z, "perspectiveAngle": 0, "shade": false}))
+        effect("threeD.classicRotate", json!({"rotationX": x, "rotationY": y, "rotationZ": z, "perspectiveAngle": 0, "surface": "none"}))
     };
     let scaled = || effect("distort.transform", json!({"scaleH": 200, "scaleV": 200}));
     // The image is made of the scaled and turned art, so the 20 pt around it are not scaled.
@@ -2374,7 +2374,7 @@ fn a_rasterize_with_a_3d_effect_is_measured_as_one_image() {
 /// painted, at half the size of the member's art outside it.
 #[test]
 fn a_transformed_groups_3d_member_is_measured_as_it_is_painted() {
-    let extrude = || effect("threeD.extrude", json!({"depth": 60, "position": "isometricTop"}));
+    let extrude = || effect("threeD.extrude", json!({"depth": 60}));
     let mut d = doc();
     let alone = with(square(&mut d, 150.0, 150.0, 60.0), &[extrude()]);
     insert(&mut d, alone);

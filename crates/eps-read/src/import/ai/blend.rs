@@ -5069,8 +5069,11 @@ mod tests {
     /// list of 200 numbers each make a square of 120 thousandths of an object one of 1,349.
     #[test]
     fn rows_and_effects_of_key_objects_count() {
-        let effect =
-            || vectorcraft_doc::Effect { id: "distort.roughen".into(), params: serde_json::json!({ "values": vec![0.5; 200] }), visible: true };
+        let effect = || {
+            // test-lint: allow unlisted-param the numbers of every stored parameter count, also of one that the effect does not read
+            let params = serde_json::json!({ "values": vec![0.5; 200] });
+            vectorcraft_doc::Effect { id: "distort.roughen".into(), params, visible: true }
+        };
         let look = |fills: usize, effects: usize| {
             let fill = |_| AppearanceItem::Fill(vectorcraft_doc::FillLayer::new(Paint::solid(Color::BLACK)));
             Appearance { items: (0..fills).map(fill).collect(), effects: (0..effects).map(|_| effect()).collect(), ..Default::default() }

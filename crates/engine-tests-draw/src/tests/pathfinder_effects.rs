@@ -591,7 +591,7 @@ fn expand_envelope_leaves_the_effect_of_type_off_a_clipping_path() {
         let mut s = session();
         let r = s.execute("text.create", &json!({"text": "Hi", "x": 20, "y": 60})).unwrap();
         let text = NodeId(r["id"].as_u64().unwrap());
-        let extrude = Effect { id: "threeD.extrude".into(), params: json!({"depth": 20, "position": "isometricTop"}), visible: true };
+        let extrude = Effect { id: "threeD.extrude".into(), params: json!({"depth": 20}), visible: true };
         edit(&mut s, text, |n| n.appearance.effects.push(extrude));
         add_effect(&mut s, text, "pathfinder.intersect", true);
         select(&mut s, &[text]);

@@ -1325,6 +1325,7 @@ fn a_covering_gradient_names_the_spot_inks_of_the_art_it_covers() {
         }
     }
     let mut moved = square(0.0, 10.0, full("Under"));
+    // test-lint: allow unlisted-param the name of an ink in a parameter that the effect does not read adds no ink
     let params = serde_json::json!({"moveH": 1.0, "label": "Other"});
     moved.appearance.effects.push(vectorcraft_doc::Effect { id: "distort.transform".into(), params, visible: true });
     let mut hidden = square(0.0, 10.0, full("Other"));

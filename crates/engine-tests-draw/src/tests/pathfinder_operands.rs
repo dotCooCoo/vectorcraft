@@ -600,6 +600,7 @@ fn a_hidden_fill_effect_of_a_symbol_stays_hidden_on_the_pieces() {
     let mut s = session();
     let square = rect(&mut s, Rect::new(0.0, 0.0, 40.0, 40.0), red());
     edit(&mut s, square, |n| {
+        // test-lint: allow unlisted-param the name begins as the operation's own mark does, and no effect reads it
         let params = json!({"offset": 5.0, "_aside": true});
         n.appearance.items[0].effects_mut().push(Effect { id: "path.offsetPath".into(), params, visible: false });
     });

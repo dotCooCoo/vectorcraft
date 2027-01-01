@@ -1126,7 +1126,7 @@ fn a_3d_effect_changed_on_type_or_a_group_changes_where_its_solid_was() {
         let (a, b) = (rect(d, Rect::new(40.0, 30.0, 50.0, 50.0), blue), rect(d, Rect::new(52.0, 30.0, 60.0, 50.0), blue));
         Node::group(d.alloc_id(), vec![Arc::new(a), Arc::new(b)])
     };
-    let at = |depth: f64| serde_json::json!({"depth": depth, "position": "isometricTop"});
+    let at = |depth: f64| serde_json::json!({"depth": depth});
     for make in [&type_k as &dyn Fn(&mut Document) -> Node, &group] {
         for (id, before, after) in [
             ("threeD.extrude", at(60.0), at(5.0)),
@@ -1178,11 +1178,7 @@ fn a_renderer_measures_an_edit_with_the_3d_art_it_draws() {
     let mut old = Document::new(110.0, 80.0);
     let style = CharStyle { size: 30.0, fill: Paint::solid(Color::rgb(0.1, 0.2, 0.6)), ..Default::default() };
     let mut n = Node::new(old.alloc_id(), NodeKind::Text(Box::new(TextObject::point(Point::new(40.0, 50.0), "K", style))));
-    let extrude = |depth: f64| vectorcraft_doc::Effect {
-        id: "threeD.extrude".into(),
-        params: serde_json::json!({"depth": depth, "position": "isometricTop"}),
-        visible: true,
-    };
+    let extrude = |depth: f64| vectorcraft_doc::Effect { id: "threeD.extrude".into(), params: serde_json::json!({"depth": depth}), visible: true };
     n.appearance.effects.push(extrude(60.0));
     let l = old.layers[0].id;
     let id = old.insert(Some(l), 0, n).unwrap();
@@ -1375,11 +1371,7 @@ fn an_edit_measured_under_overprint_holds_no_art() {
     let mut old = Document::new(110.0, 80.0);
     let style = CharStyle { size: 30.0, fill: Paint::solid(Color::rgb(0.1, 0.2, 0.6)), ..Default::default() };
     let mut n = Node::new(old.alloc_id(), NodeKind::Text(Box::new(TextObject::point(Point::new(40.0, 50.0), "K", style))));
-    let extrude = |depth: f64| vectorcraft_doc::Effect {
-        id: "threeD.extrude".into(),
-        params: serde_json::json!({"depth": depth, "position": "isometricTop"}),
-        visible: true,
-    };
+    let extrude = |depth: f64| vectorcraft_doc::Effect { id: "threeD.extrude".into(), params: serde_json::json!({"depth": depth}), visible: true };
     n.appearance.effects.push(extrude(60.0));
     let l = old.layers[0].id;
     let id = old.insert(Some(l), 0, n).unwrap();

@@ -4530,7 +4530,7 @@ fn retained_result_reuse_solids(evaluate: bool) {
                 Node::path(d.alloc_id(), rect(Rect::new(60.0, 40.0, 90.0, 70.0)), Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0));
             solid.appearance.effects.push(vectorcraft_doc::Effect {
                 id: "threeD.extrude".into(),
-                params: serde_json::json!({"depth": 10, "position": "isometricTop"}),
+                params: serde_json::json!({"depth": 10}),
                 visible: true,
             });
             let mut member = Arc::new(solid);

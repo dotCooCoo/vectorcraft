@@ -19,7 +19,7 @@ pub(crate) fn group_with_solid(d: &mut vectorcraft_doc::Document, rendered: bool
     use vectorcraft_color::{Color, Paint};
     use vectorcraft_doc::{Appearance, Effect, Node};
 
-    let mut params = json!({"depth": 60, "position": "isometricTop"});
+    let mut params = json!({"depth": 60});
     if rendered {
         params["render"] = json!({"mode": "rendered", "quality": "low"});
     }

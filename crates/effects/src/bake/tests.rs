@@ -2778,7 +2778,7 @@ fn a_compound_path_keeps_the_outlines_of_paths_that_have_effects() {
     for (id, params) in [
         (crate::CROP_MARKS, json!({})),
         ("distort.transform", json!({"moveH": 30, "copies": 2})),
-        ("threeD.rotate", json!({"rotateX": 30})),
+        ("threeD.rotate", json!({"rotationX": 30})),
         ("distort.zigZag", json!({"size": 5, "ridges": 4})),
     ] {
         for on_fill in [false, true] {

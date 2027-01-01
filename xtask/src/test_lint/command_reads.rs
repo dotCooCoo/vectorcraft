@@ -7,8 +7,8 @@
 //! not touch. It reports five things:
 //!
 //! - A key that the code of a command reads and its text does not list ([`unlisted_reads`]).
-//! - A key that a test gives a command and its text does not list: every hit of the `unlisted-param` rule
-//!   ([`command_params`]), not only those in changed lines.
+//! - A key that a test gives a command or an effect, which does not list it: every hit of the
+//!   `unlisted-param` rule ([`command_params`]), not only those in changed lines.
 //! - An id that a test runs and no command has: every hit of the `unknown-command` rule
 //!   ([`super::unknown_command`]). A renamed command breaks tests of other files too.
 //! - A params text that cannot be read: every hit of the `unread-params` rule ([`unread_params`]). The

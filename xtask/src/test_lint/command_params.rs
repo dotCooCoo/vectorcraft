@@ -19,7 +19,10 @@
 //!
 //! The `params` of `effect.apply` are the parameters of the effect that its `effect` names. When the
 //! test writes the id of a built-in effect, the rule checks their keys against the effect's declaration
-//! ([`super::effect_params`]).
+//! ([`super::effect_params`]). It does the same for an effect that the test builds without a command
+//! ([`super::built_effects`]), also when the id or the parameters are in the rows of a list that a loop
+//! goes over. It does not read an id in a constant, the rows that a `map` goes over, or parameters that
+//! another function gives.
 //!
 //! A function gives an error to its caller with a `?`, with a `return`, or as its value, which can come
 //! from a branch of an `if` or a `match`.
@@ -37,6 +40,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use super::built_effects::{self, as_text};
 use super::command_specs::{self, Spec};
 use super::flow::{
     Callable, Source, Span, arguments, binding, callables, calls_of, holder, is_method, path_start, receiver, source, unborrowed, unnamed,
@@ -101,7 +105,8 @@ enum Home {
 }
 
 /// A function that runs a command, or adds an effect, with one of its parameters, and that panics when
-/// it is refused, drops the refusal, or gives it to its caller.
+/// it is refused, drops the refusal, or gives it to its caller. Also one that builds an effect, which
+/// nothing refuses.
 #[derive(Clone, PartialEq, Eq)]
 struct Helper {
     name: String,
@@ -178,11 +183,12 @@ enum Fails {
     Neither,
 }
 
-/// A call that runs a command.
+/// A call that runs a command, or an effect that the test builds.
 #[derive(Clone)]
 struct Call {
     at: usize,
-    /// Whether what it calls panics when the command is refused, or drops the refusal.
+    /// Whether what it calls panics when the command is refused, or drops the refusal. Also set for an effect
+    /// that the test builds: no error of it has to be followed.
     panics: bool,
     /// Whether the refusal is dropped.
     drops: bool,
@@ -248,6 +254,11 @@ pub(super) fn runs_commands(code: &[u8]) -> bool {
     RUNS.iter().any(|name| contains(code, name.as_bytes()))
 }
 
+/// Whether the code of the file `path` can have a [`Run`].
+fn has_runs(path: &str, code: &[u8]) -> bool {
+    runs_commands(code) || unknown_command::concerns(path, code) || built_effects::concerns(code)
+}
+
 impl Known {
     /// What the rule needs for the files `users`. `declaring` holds the files that declare the commands
     /// and the effects, and `read` gives any other file of the tree.
@@ -274,9 +285,9 @@ impl Known {
         self.effects.len()
     }
 
-    /// Whether the file can run a command.
+    /// Whether the file can run a command or build an effect.
     pub(super) fn concerns(&self, path: &str, src: &str) -> bool {
-        self.brought.contains_key(path) || runs_commands(src.as_bytes()) || unknown_command::concerns(path, src.as_bytes())
+        self.brought.contains_key(path) || has_runs(path, src.as_bytes())
     }
 
     fn keys(&self, of: Of, id: &str) -> Option<&BTreeSet<String>> {
@@ -444,7 +455,7 @@ struct Walk<'a> {
     runs: Vec<Run>,
     ready: Vec<Ready>,
     /// What takes each written key: the call that it is given to, and what that call gives it to. The
-    /// id is `None` when the call does not show it.
+    /// id is `None` when the call does not show it. When no code shows it, its place stands for the call.
     taken: HashMap<usize, Vec<(usize, Of, Option<String>)>>,
 }
 
@@ -466,28 +477,19 @@ impl<'a> Walk<'a> {
             let args = arguments(m, at);
             if direct {
                 let [id, given] = args[..] else { continue };
-                let Some(id) = walk.id(id) else {
-                    if let Some(object) = walk.object(given) {
-                        walk.take(&object, at, of, None);
-                    }
-                    continue;
-                };
-                walk.give(Call { at, panics: false, drops: false, whole: true, way: vec![] }, Taker { of, command: None, id }, given);
+                walk.begin(Call { at, panics: false, drops: false, whole: true, way: vec![] }, of, id, given);
                 continue;
             }
             for helper in walk.called(brought, &mut scopes, &name, at) {
-                let other = |index: &usize| args.get(*index).and_then(|&arg| walk.text(arg)).is_none_or(|id| adds_effect(&id));
-                let keys = helper.keys.filter(|_| !helper.rivals.iter().any(other));
-                let Some(taker) = walk.taker(helper.of, helper.command, &helper.id, &args) else { continue };
-                let whole = helper.whole && keys.is_some();
-                let call = Call { at, panics: helper.fails != Fails::Caller, drops: helper.fails == Fails::Dropped, whole, way: vec![] };
-                match keys {
-                    None => walk.add(call, taker, (None, Given::Written(vec![]))),
-                    Some(keys) => {
-                        let Some(&given) = args.get(keys) else { continue };
-                        walk.give(call, taker, given);
-                    }
+                for args in walk.rows(helper.of, args.clone()) {
+                    walk.help(helper, at, &args);
                 }
+            }
+        }
+        for (at, parts) in built_effects::built(file) {
+            for parts in walk.rows(Of::Effect, parts) {
+                let [id, given] = parts[..] else { continue };
+                walk.begin(Call { at, panics: true, drops: false, whole: false, way: vec![] }, Of::Effect, id, given);
             }
         }
         let mut next = 0;
@@ -496,6 +498,39 @@ impl<'a> Walk<'a> {
             next += 1;
         }
         walk
+    }
+
+    /// Adds the runs of a call with the id `id` and the parameters `given`, which can be parameters of the
+    /// function around it.
+    fn begin(&mut self, call: Call, of: Of, id: Span, given: Span) {
+        if let Some(id) = self.id(id) {
+            self.give(call, Taker { of, command: None, id }, given);
+        } else if let Some(object) = self.object(given) {
+            self.take(&keys_in(object), id.0, of, None);
+        }
+    }
+
+    /// Adds the runs that `helper`, a function of another file, makes for the call at `at` with `args`.
+    fn help(&mut self, helper: &Helper, at: usize, args: &[Span]) {
+        let keys = helper.keys.filter(|_| !helper.rivals.iter().any(|&index| self.can_add(args, index)));
+        let given = keys.and_then(|keys| args.get(keys).copied());
+        let Some(taker) = self.taker(helper.of, helper.command, &helper.id, args) else {
+            let keys = given.and_then(|given| self.object(given)).map_or(vec![], keys_in);
+            self.take_unread(helper.of, helper.command, &helper.id, args, &keys);
+            return;
+        };
+        let whole = helper.whole && keys.is_some();
+        let call = Call { at, panics: helper.fails != Fails::Caller, drops: helper.fails == Fails::Dropped, whole, way: vec![] };
+        match (keys, given) {
+            (None, _) => self.add(call, taker, (None, Given::Written(vec![]))),
+            (_, Some(given)) => self.give(call, taker, given),
+            _ => {}
+        }
+    }
+
+    /// The arguments of a call, for an effect once for each row of a loop that gives them.
+    fn rows(&self, of: Of, args: Vec<Span>) -> Vec<Vec<Span>> {
+        if of == Of::Effect { built_effects::rows(&self.file.m, self.all, args) } else { vec![args] }
     }
 
     /// The functions of other files that the call of `name` at `at` runs. The modules and the imports of
@@ -562,9 +597,10 @@ impl<'a> Walk<'a> {
         let keys = match self.object(given) {
             Some(object) => {
                 let id = if let Given::Written(id) = &taker.id.1 { Some(id.as_str()) } else { None };
-                self.take(&object, call.at, taker.of, id);
                 call.whole &= object.unread.is_none();
-                (None, Given::Written(object.fields.into_iter().map(|field| (field.at, field.name)).collect()))
+                let keys = keys_in(object);
+                self.take(&keys, call.at, taker.of, id);
+                (None, Given::Written(keys))
             }
             None => match parameter(&self.file.m, self.all, given) {
                 Some((own, index)) => (Some(own), Given::Param(index)),
@@ -578,14 +614,30 @@ impl<'a> Walk<'a> {
         self.add(call, taker, keys);
     }
 
-    /// Records that the call at `at` gives the keys of `object` to the command or the effect `id`.
-    fn take(&mut self, object: &Object, at: usize, of: Of, id: Option<&str>) {
+    /// Records that the call at `at` gives `keys` to the command or the effect `id`.
+    fn take(&mut self, keys: &[(usize, String)], at: usize, of: Of, id: Option<&str>) {
         if of == Of::App {
             return;
         }
-        for field in &object.fields {
-            self.taken.entry(field.at).or_default().push((at, of, id.map(str::to_owned)));
+        for (key, _) in keys {
+            self.taken.entry(*key).or_default().push((at, of, id.map(str::to_owned)));
         }
+    }
+
+    /// Records that a call with `args` gives `keys` to an effect whose id, one of the arguments, the code does not
+    /// show: it can take any of them. A command that adds no effect takes none.
+    fn take_unread(&mut self, of: Of, command: Option<usize>, id: &Given<String>, args: &[Span], keys: &[(usize, String)]) {
+        if let (Of::Effect, Given::Param(index)) = (of, id)
+            && command.is_none_or(|command| self.can_add(args, command))
+            && let Some(&(from, _)) = args.get(*index)
+        {
+            self.take(keys, from, of, None);
+        }
+    }
+
+    /// Whether the command that the argument `index` names can add an effect. It can when the code does not show its id.
+    fn can_add(&self, args: &[Span], index: usize) -> bool {
+        args.get(index).and_then(|&arg| self.text(arg)).is_none_or(|id| adds_effect(&id))
     }
 
     fn add(&mut self, mut call: Call, taker: Taker, (of_keys, keys): Held<Keys>) {
@@ -630,17 +682,29 @@ impl<'a> Walk<'a> {
         let (panics, whole, way) = (drops || run.fails == Fails::Test, run.call.whole, run.call.way.clone());
         let (file, all, callee) = (self.file, self.all, run.callee);
         let callers = self.calls.entry(callee).or_insert_with(|| calls_of(file, all, callee)).clone();
+        let rows = |(at, args): (usize, Vec<Span>)| self.rows(of, args).into_iter().map(move |args| (at, args)).collect::<Vec<_>>();
+        let callers: Vec<(usize, Vec<Span>)> = callers.into_iter().flat_map(rows).collect();
         for (at, args) in callers {
-            let Some(taker) = self.taker(of, command, &id, &args) else { continue };
-            let given = match &keys {
-                Given::Param(index) => args.get(*index).copied(),
-                Given::Written(_) => None,
+            // The keys that the function writes, or the ones that this call gives it.
+            let (written, given) = match &keys {
+                Given::Written(keys) => (Some(keys), None),
+                Given::Param(index) => (None, args.get(*index).copied()),
+            };
+            let Some(taker) = self.taker(of, command, &id, &args) else {
+                let object = || given.and_then(|given| self.object(given)).map_or(vec![], keys_in);
+                let keys = written.cloned().unwrap_or_else(object);
+                self.take_unread(of, command, &id, &args, &keys);
+                continue;
             };
             let call = Call { at, panics, drops, whole, way: way.iter().cloned().chain([Step { run: index, at, args }]).collect() };
-            match (&keys, given) {
-                (Given::Written(keys), _) => self.add(call, taker, (None, Given::Written(keys.clone()))),
-                (Given::Param(_), Some(given)) => self.give(call, taker, given),
-                _ => {}
+            if let Some(keys) = written {
+                // Another call of the function can give it the id of an effect that takes them.
+                if let (Of::Effect, Given::Written(id)) = (of, &taker.id.1) {
+                    self.take(keys, at, of, Some(id.as_str()));
+                }
+                self.add(call, taker, (None, Given::Written(keys.clone())));
+            } else if let Some(given) = given {
+                self.give(call, taker, given);
             }
         }
     }
@@ -649,13 +713,14 @@ impl<'a> Walk<'a> {
     fn id(&self, arg: Span) -> Option<Held<String>> {
         let m = &self.file.m;
         let written = self.text(arg).map(|id| (None, Given::Written(id)));
-        written.or_else(|| parameter(m, self.all, arg).map(|(own, index)| (Some(own), Given::Param(index))))
+        written.or_else(|| parameter(m, self.all, as_text(m, arg)).map(|(own, index)| (Some(own), Given::Param(index))))
     }
 
-    /// The text of a literal, or of a local that holds one.
+    /// The text of a literal, or of a local that holds one. Each can be made a `String`.
     fn text(&self, arg: Span) -> Option<String> {
         let (src, m) = (self.file.src, &self.file.m);
-        literal(src, m, arg).or_else(|| literal(src, m, local(m, self.all, arg)?))
+        let arg = as_text(m, arg);
+        literal(src, m, arg).or_else(|| literal(src, m, as_text(m, local(m, self.all, arg)?)))
     }
 
     /// The object of a `json!`, or of a local that holds one.
@@ -686,15 +751,17 @@ impl<'a> Walk<'a> {
         })
     }
 
-    /// The values of the locals that give the calls at `calls` a command, an effect or parameters.
+    /// The values of the locals, and the rows of the loops, that give the calls at `calls` a command, an
+    /// effect or parameters.
     fn locals(&self, calls: impl Iterator<Item = usize>) -> Vec<Span> {
         let m = &self.file.m;
-        let mut args: Vec<Span> = calls.flat_map(|at| arguments(m, at)).collect();
+        let mut args: Vec<Span> = calls.flat_map(|at| built_effects::parts(m, at)).collect();
         let mut found = vec![];
         let mut next = 0;
         while let Some(&arg) = args.get(next) {
             next += 1;
-            found.extend(local(m, self.all, arg));
+            let rows = || built_effects::looped(m, self.all, arg).map(|(rows, _)| rows.list);
+            found.extend(local(m, self.all, as_text(m, arg)).or_else(rows));
             for field in self.object(arg).into_iter().flat_map(|object| object.fields) {
                 if ["effect", "id", "params"].contains(&field.name.as_str()) && !args.contains(&field.value) {
                     args.push(field.value);
@@ -729,8 +796,10 @@ impl<'a> Walk<'a> {
         // The call that the keys are written for.
         let first = ready.call.way.iter().map(|step| &self.runs[step.run]).find(|run| matches!(run.keys, Given::Written(_)));
         let given = first.map_or(ready.call.at, |run| run.call.at);
+        // The rows of a loop give one local to several effects in the same call.
+        let is_other = |(at, of, id): &&(usize, Of, Option<String>)| *at != given || *of == Of::Effect && id.is_some();
         keys.retain(|(at, key)| {
-            let mut others = self.taken.get(at).into_iter().flatten().filter(|(other, ..)| *other != given);
+            let mut others = self.taken.get(at).into_iter().flatten().filter(is_other);
             others.all(|(_, of, id)| id.as_ref().and_then(|id| known.keys(*of, id)).is_some_and(|listed| !listed.contains(key)))
         });
         keys
@@ -752,8 +821,7 @@ impl<'a> Walk<'a> {
 pub(super) fn hits(file: &File, known: &Known) -> Vec<Hit> {
     let nothing = Brought::default();
     let brought = known.brought.get(file.path).unwrap_or(&nothing);
-    let runs = runs_commands(&file.m) || unknown_command::concerns(file.path, &file.m);
-    if known.commands.is_empty() || !runs && brought.helpers.is_empty() {
+    if known.commands.is_empty() || !has_runs(file.path, &file.m) && brought.helpers.is_empty() {
         return vec![];
     }
     let all = callables(&file.m);
@@ -812,7 +880,7 @@ pub(super) fn hits(file: &File, known: &Known) -> Vec<Hit> {
 /// The lines of the call at `at`, up to the `.` or the `?` after it.
 fn lines_of(file: &File, at: usize) -> std::ops::RangeInclusive<usize> {
     let end = after(&file.m, at).filter(|&next| matches!(file.m.get(next), Some(b'.' | b'?')));
-    let end = end.or_else(|| arguments(&file.m, at).last().map(|&(_, to)| to)).unwrap_or(at);
+    let end = end.or_else(|| built_effects::parts(&file.m, at).iter().map(|&(_, to)| to).max()).unwrap_or(at);
     file.lines.of(at)..=file.lines.of(end)
 }
 
@@ -1043,7 +1111,7 @@ pub(super) fn parameter(m: &[u8], all: &[Callable], arg: Span) -> Option<(usize,
 }
 
 /// The name that `arg` is, or that it clones, with where it is.
-fn named(m: &[u8], arg: Span) -> Option<(&str, usize)> {
+pub(super) fn named(m: &[u8], arg: Span) -> Option<(&str, usize)> {
     let (from, to) = unborrowed(m, arg);
     let name = m[from..to].strip_suffix(b".clone()").unwrap_or(&m[from..to]);
     let name = std::str::from_utf8(name).ok().filter(|name| !name.is_empty() && name.bytes().all(is_ident))?;
@@ -1060,8 +1128,11 @@ fn local(m: &[u8], all: &[Callable], arg: Span) -> Option<Span> {
 
 /// The keys written in the object of a `json!`, with where each is. `None` for another expression.
 pub(super) fn keys(file: &File, arg: Span) -> Option<Keys> {
-    let object = object(file.src, &file.m, arg, false)?;
-    Some(object.fields.into_iter().map(|field| (field.at, field.name)).collect())
+    object(file.src, &file.m, arg, false).map(keys_in)
+}
+
+fn keys_in(object: Object) -> Keys {
+    object.fields.into_iter().map(|field| (field.at, field.name)).collect()
 }
 
 /// Whether a value in a `json!` is written out as something other than a text: `null`, a number, a truth
@@ -1142,7 +1213,7 @@ fn accepted(texts: &HashMap<&str, &str>, text: &str, depth: usize) -> Option<BTr
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::command_reads::source_of;
     use super::super::effect_params::tests::CATALOG;
     use super::super::{Ctx, finish, lint_file, touches};
@@ -1170,13 +1241,17 @@ pub fn specs() -> Vec<CommandSpec> {
         listed(&[("crates/engine/src/cmd/text.rs".to_owned(), COMMANDS.to_owned())])
     }
 
-    fn hits(src: &str) -> Vec<super::Hit> {
+    pub(crate) fn hits(src: &str) -> Vec<super::Hit> {
         hits_beside(src, &[])
     }
 
     /// The hits of `src` in `crates/x/src/tests.rs`, with the files `others` in the tree.
-    fn hits_beside(src: &str, others: &[(&str, &str)]) -> Vec<super::Hit> {
-        let path = "crates/x/src/tests.rs";
+    pub(crate) fn hits_beside(src: &str, others: &[(&str, &str)]) -> Vec<super::Hit> {
+        hits_in("crates/x/src/tests.rs", src, others)
+    }
+
+    /// The hits of `src` in the file `path`, with the files `others` in the tree.
+    pub(crate) fn hits_in(path: &str, src: &str, others: &[(&str, &str)]) -> Vec<super::Hit> {
         let own = |(path, src): &(&str, &str)| ((*path).to_owned(), (*src).to_owned());
         let declaring = [
             ("crates/engine/src/cmd/text.rs", COMMANDS),
@@ -1189,7 +1264,8 @@ pub fn specs() -> Vec<CommandSpec> {
         lint_file(path, src, &ctx).into_iter().filter(|h| h.rule.id() == "unlisted-param").collect()
     }
 
-    fn notes(body: &str) -> Vec<String> {
+    /// The notes of the hits of a test with this body.
+    pub(crate) fn notes(body: &str) -> Vec<String> {
         hits(&format!("#[test]\nfn t() {{\n{body}\n}}\n")).into_iter().map(|h| h.note).collect()
     }
 
@@ -1512,6 +1588,23 @@ pub fn specs() -> Vec<CommandSpec> {
             let src =
                 format!("use vectorcraft_testkit::fixtures::add;\n#[test]\nfn t() {{\n    add(&mut s, \"{id}\", json!({{\"position\": 1}}));\n}}\n");
             assert_eq!(hits_beside(&src, &[("crates/testkit/src/fixtures.rs", shared)]).len(), count, "{src}");
+        }
+    }
+
+    #[test]
+    fn an_effect_that_one_of_the_calls_does_not_show_can_take_the_keys() {
+        let add = "let add = |s: &mut Session, id: &str, effect: &str| s.execute(id, &json!({\"effect\": effect, \"params\": {\"position\": 1}})).unwrap();\n\
+                   add(&mut s, \"effect.apply\", \"threeD.extrude\");\n";
+        for (call, count, what) in [
+            ("", 1, "no other call"),
+            ("add(&mut s, \"effect.apply\", &name());", 0, "the effect is not known"),
+            ("add(&mut s, &command(), &name());", 0, "the command is not known either"),
+            ("add(&mut s, \"text.made\", &name());", 1, "the command adds no effect"),
+            ("add(&mut s, \"effect.apply\", \"made.up\");", 0, "the keys of the effect are not known"),
+            ("add(&mut s, \"effect.apply\", \"warp.arc\");", 1, "neither effect takes it"),
+        ] {
+            let body = format!("{add}{call}");
+            assert_eq!(notes(&body).len(), count, "{what}: {body}");
         }
     }
 

@@ -681,6 +681,7 @@ fn art_that_joins_a_document_has_plain_transform_effects() {
     let random = placed(json!({"moveH": 40, "moveV": 6, "scaleH": 150, "random": true}), quarter);
     assert!(random.get("moveMap").is_some() && random["scaleSharesSwapped"] == json!(true), "{random}");
     let limited = json!({"moveH": 3.0, "moveV": 4.0, "moveMap": [2.0, 0.0, 0.0, 1.0e8]});
+    // test-lint: allow unlisted-param a Drop Shadow does not read `moveMap` and keeps one that is stored
     let other = json!({"x": 5, "moveMap": [1.0, 0.0, 0.0, 1.0]});
     let square = |id: u64, effect: Effect| {
         let mut look = Appearance::basic(Paint::None, Paint::None, 1.0);

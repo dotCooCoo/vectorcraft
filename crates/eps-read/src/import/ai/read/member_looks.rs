@@ -392,7 +392,7 @@ mod tests {
     #[test]
     fn a_member_that_moves_with_the_group_stays_live() {
         let mut glowing = stroked(1);
-        let params = serde_json::json!({"radius": 2.0});
+        let params = serde_json::json!({"blur": 2.0});
         glowing.appearance.effects.push(vectorcraft_doc::Effect { id: "stylize.outerGlow".into(), params, visible: true });
         let mut looks = MemberLooks::new(MAX_WORK);
         looks.keep(&glowing, look(10));

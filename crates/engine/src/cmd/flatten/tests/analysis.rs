@@ -1320,7 +1320,7 @@ fn opacity_masks_past_the_object_limit_stop_only_the_pages_that_show_them() {
 fn group_with_solid(d: &mut Document, rect: Rect, rendered: bool) -> Node {
     use serde_json::json;
 
-    let mut params = json!({"depth": 60, "position": "isometricTop"});
+    let mut params = json!({"depth": 60});
     if rendered {
         params["render"] = json!({"mode": "rendered", "quality": "low"});
     }

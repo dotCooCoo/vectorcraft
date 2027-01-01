@@ -439,11 +439,7 @@ fn a_reshaped_placed_document_keeps_its_strokes_as_objects() {
         source(&src, &format!("reshaped-placed-stroke-{own_3d}"), |d| {
             let mut n = frame(d);
             if own_3d {
-                n.appearance.effects.push(Effect {
-                    id: "threeD.extrude".into(),
-                    params: json!({"depth": 20, "position": "isometricTop"}),
-                    visible: true,
-                });
+                n.appearance.effects.push(Effect { id: "threeD.extrude".into(), params: json!({"depth": 20}), visible: true });
             }
             vec![n]
         });

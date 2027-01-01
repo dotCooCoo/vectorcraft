@@ -1196,6 +1196,7 @@ fn returned_effects_are_built_in_effects_with_their_own_parameters() {
         (e("pathfinder.add", serde_json::Value::Null), false),
         (e("pathfinder.divide", json!({"precision": 1.0})), false),
         (e("stylize.nope", json!({})), false),
+        // test-lint: allow unlisted-param the check refuses a parameter that the effect does not have
         (e("path.offsetPath", json!({"inset": 4.0})), false),
         (e("path.offsetPath", json!({"offset": "4"})), false),
         (e("brushStrokes.accentedEdges", json!({"edgeWidth": 15.0})), false),

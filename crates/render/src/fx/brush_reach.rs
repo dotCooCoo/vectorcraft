@@ -2215,7 +2215,7 @@ mod tests {
         let symbols = doc.symbol_boxes();
         let mut solid = (*doc.symbols[0].art).clone();
         let mut fill = vectorcraft_doc::FillLayer::new(Paint::solid(Color::BLACK));
-        fill.effects.push(effect("threeD.extrude", serde_json::json!({"depth": 20.0, "position": "isometricTop"})));
+        fill.effects.push(effect("threeD.extrude", serde_json::json!({"depth": 20.0})));
         solid.appearance.items.insert(0, AppearanceItem::Fill(fill));
         solid.kind = Node::path(NodeId(1), shapes::rectangle(Rect::new(40.0, 40.0, 60.0, 60.0)), Default::default()).kind;
         let plain = brush_art_bounds(&symbols, &solid).unwrap();
@@ -2461,7 +2461,7 @@ mod tests {
         solid.appearance.items.insert(0, AppearanceItem::Fill(vectorcraft_doc::FillLayer::new(Paint::solid(Color::BLACK))));
         solid.kind = Node::path(NodeId(1), shapes::rectangle(Rect::new(40.0, 40.0, 60.0, 60.0)), Default::default()).kind;
         solid.appearance.effects = vec![
-            effect("threeD.extrude", serde_json::json!({"depth": 20.0, "position": "isometricTop"})),
+            effect("threeD.extrude", serde_json::json!({"depth": 20.0})),
             effect("stylize.dropShadow", serde_json::json!({"x": 0, "y": 0, "blur": 2})),
             effect("distort.transform", serde_json::json!({"moveH": 30, "copies": 9})),
         ];

@@ -2611,7 +2611,7 @@ fn visual_bounds_include_shadow() {
 #[test]
 fn a_shadow_after_a_3d_effect_reaches_past_the_solid_once() {
     let r = Rect::new(40.0, 40.0, 60.0, 60.0);
-    let extrude = ("threeD.extrude", json!({"depth": 20.0, "position": "isometricTop"}));
+    let extrude = ("threeD.extrude", json!({"depth": 20.0}));
     let shadow = ("stylize.dropShadow", json!({"x": 20, "y": 0, "blur": 0}));
     let measure = |d: &Document| super::cull_bounds(&d.symbol_boxes(), &d.layers[0].children().unwrap()[0]).unwrap();
     let solid = measure(&doc_with(r, Color::BLACK, vec![extrude.clone()]));
@@ -2650,7 +2650,7 @@ fn an_export_and_rasterize_hold_the_solid_of_3d_type() {
     let style = CharStyle { size: 30.0, fill: Paint::solid(Color::BLACK), ..Default::default() };
     let mut n = Node::new(d.alloc_id(), NodeKind::Text(Box::new(TextObject::point(craft_geom::Point::new(20.0, 60.0), "K", style))));
     let letters = with_fonts_unchanged(|| crate::encode::art_bounds(&doc_of(&mut d.clone(), n.clone())).unwrap());
-    n.appearance.effects = vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 60.0, "position": "isometricTop"}), visible: true }];
+    n.appearance.effects = vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 60.0}), visible: true }];
     let solid_doc = doc_of(&mut d, n.clone());
     let (solid, rasterized) = with_fonts_unchanged(|| {
         let n = &solid_doc.layers[0].children().unwrap()[0];
@@ -2692,8 +2692,7 @@ fn a_symbol_instance_a_blend_and_a_clipping_group_draw_their_solids() {
     for (what, kind) in kinds {
         let mut n = Node::new(d.alloc_id(), kind);
         let flat = crate::encode::art_bounds(&doc_of(&mut d.clone(), n.clone())).unwrap();
-        n.appearance.effects =
-            vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 60.0, "position": "isometricTop"}), visible: true }];
+        n.appearance.effects = vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 60.0}), visible: true }];
         let solid_doc = doc_of(&mut d.clone(), n);
         let n = &solid_doc.layers[0].children().unwrap()[0];
         let (solid, rasterized) = (crate::encode::art_bounds(&solid_doc).unwrap(), crate::drawn_bounds(&solid_doc, n).unwrap());
@@ -2740,8 +2739,7 @@ fn art_past_the_three_d_limits_draws_as_without_the_effect() {
     for (what, kind) in kinds {
         let mut n = Node::new(NodeId(500), kind);
         let flat = crate::encode::art_bounds(&doc_of(&mut d.clone(), n.clone())).unwrap();
-        n.appearance.effects =
-            vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 60.0, "position": "isometricTop"}), visible: true }];
+        n.appearance.effects = vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 60.0}), visible: true }];
         let loaded = doc_of(&mut d.clone(), n);
         let n = &loaded.layers[0].children().unwrap()[0];
         assert!(vectorcraft_effects::validate_three_d_in(Some(&loaded), n, "threeD.extrude", &json!({})).is_err(), "{what}");
@@ -2763,7 +2761,7 @@ fn a_fills_shadow_after_its_3d_effect_reaches_past_its_solid_once() {
     let mut d = doc_with(Rect::new(40.0, 40.0, 60.0, 60.0), Color::BLACK, vec![]);
     let id = d.layers[0].children().unwrap()[0].id;
     let fill = |shadow: bool| {
-        let mut fx = vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 20.0, "position": "isometricTop"}), visible: true }];
+        let mut fx = vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 20.0}), visible: true }];
         if shadow {
             fx.push(Effect { id: "stylize.dropShadow".into(), params: json!({"x": 20, "y": 0, "blur": 0}), visible: true });
         }
@@ -2790,8 +2788,7 @@ fn a_brushed_stroke_beside_a_fills_3d_effect_is_measured_with_its_brush() {
         if let Some(vectorcraft_doc::AppearanceItem::Stroke(s)) = n.appearance.items.last_mut() {
             s.brush = Some("10 pt. Oval".into());
         }
-        n.appearance.fill_mut().unwrap().effects =
-            vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 20.0, "position": "isometricTop"}), visible: true }];
+        n.appearance.fill_mut().unwrap().effects = vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 20.0}), visible: true }];
     }
     let n = d.node(id).unwrap();
     let brush = vectorcraft_brush::expand(&d, n).and_then(|art| art.visual_bounds()).unwrap();
@@ -2819,7 +2816,7 @@ fn a_stroke_with_a_shadow_beside_a_fills_3d_effect_is_measured_as_drawn() {
     let mut d = doc_with(square, Color::BLACK, vec![]);
     let id = d.layers[0].children().unwrap()[0].id;
     d.node_mut(id).unwrap().appearance.fill_mut().unwrap().effects =
-        vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 20.0, "position": "isometricTop"}), visible: true }];
+        vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 20.0}), visible: true }];
     let solid = crate::drawn_bounds(&d, d.node(id).unwrap()).unwrap();
     let mut stroke = vectorcraft_doc::StrokeLayer::new(Paint::solid(Color::BLACK), 8.0);
     stroke.effects.push(Effect { id: "stylize.dropShadow".into(), params: json!({"x": 20, "y": 0, "blur": 0}), visible: true });
@@ -2836,7 +2833,7 @@ fn a_stroke_with_a_shadow_beside_a_fills_3d_effect_is_measured_as_drawn() {
 #[test]
 fn the_renderer_measures_3d_art_with_crop_marks_as_drawn() {
     let fx = vec![
-        ("threeD.extrude", json!({"depth": 30.0, "position": "isometricTop"})),
+        ("threeD.extrude", json!({"depth": 30.0})),
         ("stylize.dropShadow", json!({"x": 20, "y": 0, "blur": 0})),
         (crate::effects::CROP_MARKS, json!({})),
     ];
@@ -2851,7 +2848,7 @@ fn the_renderer_measures_3d_art_with_crop_marks_as_drawn() {
 /// object by art it holds to draw it with, and measures it as the free measure does.
 #[test]
 fn the_renderer_measures_3d_art_with_vector_halftone_as_drawn() {
-    let fx = vec![("threeD.extrude", json!({"depth": 30.0, "position": "isometricTop"})), (crate::effects::addons::halftone::HALFTONE, json!({}))];
+    let fx = vec![("threeD.extrude", json!({"depth": 30.0})), (crate::effects::addons::halftone::HALFTONE, json!({}))];
     let d = doc_with(Rect::new(40.0, 40.0, 60.0, 60.0), Color::BLACK, fx);
     let n = d.layers[0].children().unwrap()[0].clone();
     let symbols = d.symbol_boxes();
@@ -2876,8 +2873,7 @@ fn a_renderer_measures_the_art_on_each_artboard_building_each_solid_once() {
             shapes::rectangle(Rect::new(x + 30.0, 30.0, x + 60.0, 60.0)),
             Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0),
         );
-        n.appearance.effects =
-            vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 40.0, "position": "isometricTop"}), visible: true }];
+        n.appearance.effects = vec![Effect { id: "threeD.extrude".into(), params: json!({"depth": 40.0}), visible: true }];
         d.insert(Some(l), 0, n).unwrap();
     }
     let mut r = Renderer::new();
@@ -7770,10 +7766,7 @@ fn a_pan_by_part_of_a_pixel_draws_screen_rasters_and_filters_export_rasters_agai
     let rendered = doc_with(
         Rect::new(100.0, 100.0, 300.0, 250.0),
         Color::rgb(0.9, 0.4, 0.1),
-        vec![
-            ("threeD.extrude", json!({"depth": 20.0, "position": "front", "render": {"mode": "rendered", "quality": "low", "resolution": 36.0}})),
-            torn(),
-        ],
+        vec![("threeD.extrude", json!({"depth": 20.0, "render": {"mode": "rendered", "quality": "low", "resolution": 36.0}})), torn()],
     );
     let mut nested = Document::new(100.0, 100.0);
     let mut child = Node::path(
@@ -7881,10 +7874,12 @@ fn a_pan_by_part_of_a_pixel_draws_screen_rasters_and_filters_export_rasters_agai
     );
     mapped.symbols.push(vectorcraft_doc::Symbol { dynamic: false, name: "Mapped".into(), art: Arc::new(art) });
     let root = mapped.layers[0].children().unwrap()[0].id;
-    mapped.node_mut(root).unwrap().appearance.effects.insert(
-        0,
-        crate::effects::new_effect("threeD.extrude", &json!({"position": "front", "depth": 20, "graphics": [{"symbol": "Mapped"}]})).unwrap(),
-    );
+    mapped
+        .node_mut(root)
+        .unwrap()
+        .appearance
+        .effects
+        .insert(0, crate::effects::new_effect("threeD.extrude", &json!({"depth": 20, "graphics": [{"symbol": "Mapped"}]})).unwrap());
     let mut outside = Vec::new();
     for (what, d, opts, reuse) in [
         ("hard edges", &plain, &hard, true),

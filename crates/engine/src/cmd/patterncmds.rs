@@ -1915,8 +1915,7 @@ mod expansion_tests {
             let mut doc = (*s.doc().unwrap().doc).clone();
             let mut text = doc.node(NodeId(r["id"].as_u64().unwrap())).unwrap().clone();
             let effect = |id: &str, params: Value| vectorcraft_doc::Effect { id: id.into(), params, visible: true };
-            text.appearance.effects =
-                vec![effect("threeD.extrude", json!({"depth": 20, "position": "isometricTop"})), effect("pathfinder.intersect", json!({}))];
+            text.appearance.effects = vec![effect("threeD.extrude", json!({"depth": 20})), effect("pathfinder.intersect", json!({}))];
             let square = |doc: &mut Document| {
                 let look = Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0);
                 Arc::new(Node::path(doc.alloc_id(), shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)), look))

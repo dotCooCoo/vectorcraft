@@ -11184,7 +11184,7 @@ mod tests {
             let mut d = Document::new(200.0, 200.0);
             let look = Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0);
             let mut solid = Node::path(d.alloc_id(), shapes::rectangle(Rect::new(50.0, 50.0, 100.0, 100.0)), look);
-            let params = json!({"depth": 60, "position": "isometricTop", "render": {"mode": "rendered", "quality": "low"}});
+            let params = json!({"depth": 60, "render": {"mode": "rendered", "quality": "low"}});
             solid.appearance.effects.push(Effect { id: "threeD.extrude".into(), params, visible: true });
             let mut group = Node::group(d.alloc_id(), vec![Arc::new(solid)]);
             group.appearance.effects.push(Effect { id: "distort.transform".into(), params: json!({"moveV": 5}), visible: true });
@@ -11234,7 +11234,7 @@ mod tests {
             let below = filled(&mut d, Rect::new(0.0, 0.0, 200.0, 200.0), Color::rgb(0.9, 0.2, 0.1));
             let mut solid = filled(&mut d, Rect::new(50.0, 50.0, 100.0, 100.0), Color::rgb(0.0, 0.3, 0.9));
             let render = json!({"mode": "rendered", "quality": "low", "background": background});
-            let params = json!({"depth": 60, "position": "isometricTop", "render": render});
+            let params = json!({"depth": 60, "render": render});
             solid.appearance.effects.push(vectorcraft_doc::Effect { id: "threeD.extrude".into(), params, visible: true });
             if grouped {
                 solid = Node::group(d.alloc_id(), vec![Arc::new(solid)]);
@@ -11268,7 +11268,7 @@ mod tests {
             };
             let mut solid = filled(&mut d, Rect::new(50.0, 50.0, 100.0, 100.0), Color::rgb(0.0, 0.3, 0.9));
             let render = json!({"mode": "rendered", "quality": "low", "background": background});
-            let params = json!({"depth": 60, "position": "isometricTop", "render": render});
+            let params = json!({"depth": 60, "render": render});
             solid.appearance.effects.push(vectorcraft_doc::Effect { id: "threeD.extrude".into(), params, visible: true });
             let mut art = vec![solid];
             if covers {
@@ -11347,7 +11347,7 @@ mod tests {
                 let mut clip = filled(&mut d, Rect::new(50.0, 50.0, 100.0, 100.0));
                 clip.set_clipping_path(marked);
                 let render = json!({"mode": "rendered", "quality": "low", "background": background});
-                let params = json!({"depth": 60, "position": "isometricTop", "render": render});
+                let params = json!({"depth": 60, "render": render});
                 clip.appearance.effects.push(vectorcraft_doc::Effect { id: "threeD.extrude".into(), params, visible: true });
                 let art = filled(&mut d, Rect::new(60.0, 60.0, 80.0, 80.0));
                 let layer = Arc::make_mut(&mut d.layers[0]);
@@ -11388,7 +11388,7 @@ mod tests {
                 layer.appearance = look.clone().into();
             }
             layer.appearance.effects.push(offset());
-            let mut params = json!({"depth": 60, "position": "isometricTop"});
+            let mut params = json!({"depth": 60});
             if rendered {
                 params["render"] = json!({"mode": "rendered", "quality": "low"});
             }

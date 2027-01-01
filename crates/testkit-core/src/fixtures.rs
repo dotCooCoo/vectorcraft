@@ -97,7 +97,7 @@ pub fn live_art() -> Vec<(&'static str, Node)> {
         ("Zig Zag", with("distort.zigZag", json!({"size": 4, "ridges": 3}))),
         ("Transform copy", with("distort.transform", json!({"moveH": 35, "copies": 1}))),
         ("Exclude", excluded),
-        ("3D Extrude", with("threeD.extrude", json!({"depth": 20, "position": "isometricTop"}))),
+        ("3D Extrude", with("threeD.extrude", json!({"depth": 20}))),
     ]
 }
 

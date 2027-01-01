@@ -1660,7 +1660,7 @@ mod tests {
         let (mut layers, boards, ids) = squares(2, 20.3, None);
         layers.node_mut(ids[0]).unwrap().appearance.effects.push(vectorcraft_doc::Effect {
             id: "threeD.extrude".into(),
-            params: serde_json::json!({"depth": 20.0, "position": "isometricTop"}),
+            params: serde_json::json!({"depth": 20.0}),
             visible: true,
         });
         let mut comparison = PageComparison::new(&visible, (0, page[0]), &[], &layers);

@@ -133,7 +133,7 @@ mod tests {
     fn documents_before_version_4_are_halved_and_doubled_back() {
         let mut d = Document::new(100.0, 100.0);
         let mut look = Appearance::default_art();
-        look.effects = vec![effect(json!({"amount": 50.0})), Effect { id: "blur.gaussian".into(), params: json!({"amount": 8.0}), visible: true }];
+        look.effects = vec![effect(json!({"amount": 50.0})), Effect { id: "blur.radial".into(), params: json!({"amount": 8.0}), visible: true }];
         let id = d.alloc_id();
         let l = d.layers[0].id;
         let square = craft_geom::shapes::rectangle(craft_geom::Rect::new(0.0, 0.0, 10.0, 10.0));

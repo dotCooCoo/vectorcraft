@@ -7424,7 +7424,7 @@ mod tests {
         w.eps_page = Some(Affine::scale(w.canvas_scale).transform_rect_bbox(near));
         assert_eq!(w.compared_pages().len(), 2);
         // The Transforms would store 20,100 glows: there is no comparison, and no check is taken.
-        let glow = vectorcraft_effects::new_effect("stylize.outerGlow", &serde_json::json!({"radius": 3.0})).unwrap();
+        let glow = vectorcraft_effects::new_effect("stylize.outerGlow", &serde_json::json!({"blur": 3.0})).unwrap();
         let moved = vectorcraft_effects::new_effect("distort.transform", &serde_json::json!({"moveH": 1.0})).unwrap();
         let effects = std::iter::once(glow).chain(std::iter::repeat_n(moved, 200)).collect();
         orig.appearance = Appearance { effects, ..Appearance::default() }.into();

@@ -4759,7 +4759,7 @@ mod tests {
         slot.name = Some("\u{0}text0:0".into());
         let mut moved = (*square(500.0, 20.0, 20.0, true)).clone();
         let mut appearance = (*moved.appearance).clone();
-        appearance.effects = vec![Effect { id: "distort.transform".into(), params: serde_json::json!({"moveX": -200.0}), visible: true }];
+        appearance.effects = vec![Effect { id: "distort.transform".into(), params: serde_json::json!({"moveH": -200.0}), visible: true }];
         moved.appearance = appearance.into();
         let beside = [square(-50.0, 20.0, 20.0, true), square(500.0, 20.0, 20.0, true)];
         // A group clips too, and shows all of its box where a path in it paints or it has a clipping path.
