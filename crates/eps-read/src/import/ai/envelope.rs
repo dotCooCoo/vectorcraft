@@ -52,7 +52,9 @@ use super::image_look::without_raster_effects;
 use super::masked_type::{Around, InMask, compared_in_masks, fits, objects_in_masks, replace_in_masks, with_looks_in};
 use super::obj::{Obj, V};
 use super::read::{mask_for_look, put_mask};
-use crate::import::native::compare::{MAX_DIFFERENCE, MAX_SOLID_DIFFERENCE, compare_scale, differ, differ_in_colour, differ_on_black};
+use crate::import::native::compare::{
+    MAX_DIFFERENCE, MAX_SOLID_DIFFERENCE, compare_scale, comparison_render, comparison_samples, differ, differ_in_colour, differ_on_black,
+};
 
 /// The plugin that writes envelopes.
 pub const PLUGIN: &str = "Adobe Deform Plugin"; // brand-ok: the plugin name the files use
@@ -101,10 +103,15 @@ pub const MAX_DASH_CHECKS: usize = 256;
 /// look. Data read again, for its color mode say, starts with all of it, as with [`MAX_CHECKED`]: what
 /// an earlier reading spent doesn't keep an object from opening live. Each drawing of an object counts,
 /// and so does measuring what an envelope of type paints ([`painted_of`]). Measuring an object's bounds
-/// before its first drawing doesn't, nor where a moved grid belongs ([`moved_onto`]). Outlines compared
-/// without drawing them have a limit of their own (`read::ops`' `OutlineWork`), and so have the effects
-/// under a brush ([`super::brush::ChecksLeft`]).
+/// before its first drawing doesn't, nor where a moved grid belongs ([`moved_onto`]), nor a closer look
+/// ([`CLOSER_SAMPLES`]), of which each drawing that counts has at most one. Outlines compared without
+/// drawing them have a limit of their own (`read::ops`' `OutlineWork`), and so have the effects under a
+/// brush ([`super::brush::ChecksLeft`]).
 const OPEN_WORK: EffectWork = EffectWork::new(32_000_000, 128_000_000);
+/// The most samples that one reading of a file's editing data draws for closer looks at images and their
+/// drawn looks, both of them counted ([`Spent::closer`]). One that fills the 400 by 400 pixels of a
+/// comparison takes 5 million, and one 8 points wide 74,000. Past the limit, the first comparison counts.
+const CLOSER_SAMPLES: u64 = 1 << 26;
 /// The most they make for the same comparisons in one save: a quarter of [`OPEN_WORK`], as opening
 /// can compare an object more than once (with the look of an envelope it is in, too).
 const SAVE_WORK: EffectWork = EffectWork::new(8_000_000, 32_000_000);
@@ -1266,7 +1273,17 @@ fn look_renderer() -> vectorcraft_render::Renderer {
 /// an edge drawn a little apart), and the pixels either inks. `None` when they can't be drawn.
 /// With `levels`, a pixel among such neighbors differs when one of its channels does by more.
 fn differing(live: &Document, drawn: &Document, region: Rect, scale: f64, levels: Option<u8>) -> Option<(usize, usize, usize)> {
-    let (x, y) = (rendered(live, region, scale)?, rendered(drawn, region, scale)?);
+    differing_at(live, drawn, (region, scale, 1), levels)
+}
+
+/// [`differing`] with each pixel averaged from `samples` × `samples` ([`comparison_render`]).
+fn differing_at(
+    live: &Document,
+    drawn: &Document,
+    (region, scale, samples): (Rect, f64, u32),
+    levels: Option<u8>,
+) -> Option<(usize, usize, usize)> {
+    let (x, y) = (rendered(live, region, scale, samples)?, rendered(drawn, region, scale, samples)?);
     if x.width != y.width || x.height != y.height {
         return None;
     }
@@ -1287,13 +1304,18 @@ fn differing(live: &Document, drawn: &Document, region: Rect, scale: f64, levels
     Some((any, solid, inked))
 }
 
-/// `doc` drawn over `region` at `scale` to compare it, `None` when it can't be drawn.
-fn rendered(doc: &Document, region: Rect, scale: f64) -> Option<Rendered> {
-    // Keep the same sampling as the page check: the drawn envelope may represent an
-    // editable mask as an ordinary image with alpha.
-    let opts = vectorcraft_render::RenderOptions { skip_templates: true, hard_image_masks: false, ..Default::default() };
-    let drawn = look_renderer().render_region_with(doc, region, scale, &opts);
+/// `doc` drawn over `region` at `scale` to compare it, with the same sampling as the page check and
+/// `samples` × `samples` samples a pixel. `None` when it can't be drawn.
+fn rendered(doc: &Document, region: Rect, scale: f64, samples: u32) -> Option<Rendered> {
+    let drawn = comparison_render(&mut look_renderer(), doc, region, scale, samples);
     (drawn.width > 0 && drawn.height > 0).then_some(drawn)
+}
+
+/// How many samples a pixel, along each side, a closer look at `live` takes ([`Spent::closer`]): 4 for an
+/// image whose drawn look, the only art of `drawn`, holds only images, as the pieces of one with a Warp
+/// are. Any other object is held to one sample a pixel.
+fn closer_samples(live: &Node, drawn: &Document) -> u32 {
+    if matches!(live.kind, NodeKind::Image(_)) { comparison_samples(drawn) } else { 1 }
 }
 
 /// Do two pixels differ in lightness or colour, seen on white or on black?
@@ -1332,6 +1354,8 @@ pub(crate) struct Spent {
     pub(super) compared: usize,
     /// What geometry effects may still make for the comparisons ([`OPEN_WORK`]).
     pub(super) work: EffectWork,
+    /// How many samples may still be drawn for closer looks ([`CLOSER_SAMPLES`]).
+    pub(super) samples: u64,
     /// Was the last comparison not made, or not finished, as the effects of what was compared need
     /// more than was left?
     pub(super) refused: bool,
@@ -1339,14 +1363,14 @@ pub(crate) struct Spent {
 
 impl Default for Spent {
     fn default() -> Self {
-        Self { pages: vec![], paths: vec![], compared: 0, work: open_work(), refused: false }
+        Self { pages: vec![], paths: vec![], compared: 0, work: open_work(), samples: CLOSER_SAMPLES, refused: false }
     }
 }
 
 impl Spent {
-    /// Nothing spent of the pages, with `work` left for geometry effects.
+    /// Nothing spent of the pages, with `work` left for geometry effects and nothing for closer looks.
     pub(super) fn with_work(work: EffectWork) -> Self {
-        Self { work, ..Self::default() }
+        Self { work, samples: 0, ..Self::default() }
     }
 
     /// What the geometry effects of `live` and `drawn`, and of the tiles of `patterns` that they paint
@@ -1411,6 +1435,25 @@ impl Spent {
         !self.refused
     }
 
+    /// How many pixels differ between `live` and `drawn` over `region` at `scale`, at all and with all
+    /// their neighbors, in a closer look at those that [`differing`] `found`: with `samples` × `samples`
+    /// samples a pixel ([`closer_samples`]), each number no more than it was. In a drawn look, the pieces
+    /// that a Warp cuts an image into are clipped with smooth edges, which leaves light lines between the
+    /// pieces of a partly transparent image. Such a line is one sample wide at any scale: averaged with
+    /// the samples beside it, it is too faint to differ, while art that is missing or out of place still
+    /// differs. `found` counts where nothing differs, where `samples` is 1, and where the look takes more
+    /// than is left for closer looks.
+    fn closer(&mut self, live: &Document, drawn: &Document, (region, scale, samples): (Rect, f64, u32), found: (usize, usize)) -> (usize, usize) {
+        if samples <= 1 || found.0 == 0 {
+            return found;
+        }
+        let size = vectorcraft_render::raster_size(region, scale * f64::from(samples));
+        let taken = size.map_or(u64::MAX, |(w, h)| (u64::from(w) * u64::from(h)).saturating_mul(2));
+        let Some(left) = self.samples.checked_sub(taken) else { return found };
+        self.samples = left;
+        differing_at(live, drawn, (region, scale, samples), None).map_or(found, |(any, solid, _)| (found.0.min(any), found.1.min(solid)))
+    }
+
     /// The shares of `page` spent so far.
     pub(super) fn on(&self, page: Rect) -> (f64, f64) {
         self.pages.iter().find(|(p, ..)| *p == page).map_or((0.0, 0.0), |&(_, any, solid)| (any, solid))
@@ -1438,7 +1481,7 @@ impl Spent {
         // `compare` changes the shares of the pages it compares, or adds pages after the others.
         let before = beside.pages.clone();
         let alike = compare(&mut beside);
-        (self.compared, self.work, self.refused) = (beside.compared, beside.work, beside.refused);
+        (self.compared, self.work, self.samples, self.refused) = (beside.compared, beside.work, beside.samples, beside.refused);
         if alike {
             for (i, &(page, any, solid)) in beside.pages.iter().enumerate() {
                 let was = before.get(i).map_or((0.0, 0.0), |&(_, any, solid)| (any, solid));
@@ -3103,7 +3146,8 @@ impl Nearest {
 /// [`drawn_alike`] for type under a Warp, compared over all that its effects draw, which can reach
 /// past its own box. The differences of an object with a stroke to weigh them by (`weighed`) are
 /// weighed against the pixels where that stroke shows, and it draws alike only where its widths or
-/// dashes show.
+/// dashes show. Where too many pixels of an image differ, or any on one of `pages`, a closer look
+/// counts them ([`Spent::closer`]).
 pub(super) fn warped_alike(
     live: &Node,
     drawn: &Node,
@@ -3137,7 +3181,8 @@ pub(super) fn alike_over(
 
 /// Do `live` and `drawn` draw alike over a light and over a dark filled area, where blend modes that draw
 /// alike on nothing differ? The area is `area` in the group `group`, ids no other node has.
-/// The pixels that differ are counted against those that either inks on its own.
+/// The pixels that differ are counted against those that either inks on its own. Where too many of an
+/// image's differ, a closer look counts them ([`Spent::closer`]).
 pub(super) fn alike_over_backdrop(
     live: &Node,
     drawn: &Node,
@@ -3151,8 +3196,11 @@ pub(super) fn alike_over_backdrop(
     };
     let Some(region) = compared_region(effects_reach(live, layer, shared), drawn) else { return false };
     let scale = compare_scale(region);
-    let Some((_, _, inked)) = differing(&alone(live, layer, shared), &alone(drawn, layer, shared), region, scale, None) else { return false };
+    let look = alone(drawn, layer, shared);
+    let Some((_, _, inked)) = differing(&alone(live, layer, shared), &look, region, scale, None) else { return false };
+    let samples = closer_samples(live, &look);
     let share = |n: usize| n as f64 / inked as f64;
+    let within = |(any, solid): (usize, usize)| share(solid) <= MAX_SOLID && share(any) <= MAX_ANY;
     // Darken leaves a dark area as it is and Lighten a light one.
     let areas = [vectorcraft_color::Color::rgb(0.8, 0.95, 0.7), vectorcraft_color::Color::rgb(0.1, 0.2, 0.3)];
     inked > 0
@@ -3160,9 +3208,11 @@ pub(super) fn alike_over_backdrop(
             let filled = Appearance::basic(Paint::solid(color), Paint::None, 0.0);
             let backdrop = Arc::new(Node::path(area, craft_geom::shapes::rectangle(region), filled));
             let over = |n: &Node| alone(&Node::group(group, vec![Arc::clone(&backdrop), Arc::new(n.clone())]), layer, shared);
+            let (live, drawn) = (over(live), over(drawn));
             spent.again(cost)
-                && differing(&over(live), &over(drawn), region, scale, None)
-                    .is_some_and(|(any, solid, _)| share(solid) <= MAX_SOLID && share(any) <= MAX_ANY)
+                && differing(&live, &drawn, region, scale, None).is_some_and(|(any, solid, _)| {
+                    within((any, solid)) || within(spent.closer(&live, &drawn, (region, scale, samples), (any, solid)))
+                })
         })
 }
 
@@ -3179,8 +3229,8 @@ fn effects_reach(live: &Node, layer: NodeId, shared: &Shared<'_>) -> Option<Rect
 /// or under the others), a look without it can't be told apart, so they don't draw alike. Each
 /// arrowhead is compared too ([`heads_alike`]), so that a copy without one of them is seen. An object
 /// that paints nothing draws as a look that paints nothing. What geometry effects make for every
-/// drawing of them is taken from what `spent` has left, and with less left than that they don't draw
-/// alike.
+/// drawing of them, but for closer looks at an image, is taken from what `spent` has left, and with
+/// less left than that they don't draw alike.
 pub(super) fn copied_alike(
     live: &Node,
     drawn: &Node,
@@ -3217,7 +3267,8 @@ pub(super) struct CopiesDrawn {
 /// pixels than [`copied_alike`] allows an object that makes the copies of `parts`, whose last one
 /// shows. With `weighed`, the strokes that brushes draw beside other paint, they also differ by at most
 /// half of one object's even share of the pixels where those strokes show, so that a copy with its
-/// other paint alone is seen.
+/// other paint alone is seen. Where too many pixels of an image differ, closer looks count them and
+/// those that the last copy adds ([`Spent::closer`]).
 pub(super) fn copies_shown(
     live: &Node,
     drawn: &Node,
@@ -3235,15 +3286,23 @@ pub(super) fn copies_shown(
         return None;
     }
     let region = compared_region(effects_reach(live, layer, shared), drawn)?;
+    let scale = compare_scale(region);
     let [whole, look, fewer, original] = [live, drawn, fewer, original].map(|n| alone(n, layer, shared));
-    let differing = |a: &Document, b: &Document| differing(a, b, region, compare_scale(region), None);
+    let differing = |a: &Document, b: &Document| differing(a, b, region, scale, None);
     let (any, _, inked) = differing(&whole, &look)?;
     let (added, ..) = differing(&whole, &fewer)?;
     let (_, _, first) = differing(&original, &original)?;
-    let shared_out = weighed.map_or(inked, |w| w.shown(layer, shared, region, compare_scale(region)).min(inked));
-    let alike =
-        added > 0 && any.saturating_mul(2) <= first.min(added) && any.saturating_mul(2).saturating_mul(parts.copies.saturating_add(1)) <= shared_out;
-    alike.then_some(region)
+    let shared_out = weighed.map_or(inked, |w| w.shown(layer, shared, region, scale).min(inked));
+    let alike = |any: usize, added: usize| {
+        added > 0 && any.saturating_mul(2) <= first.min(added) && any.saturating_mul(2).saturating_mul(parts.copies.saturating_add(1)) <= shared_out
+    };
+    if alike(any, added) {
+        return Some(region);
+    }
+    let closer = (region, scale, closer_samples(live, &look));
+    let (added, _) = spent.closer(&whole, &fewer, closer, (added, 0));
+    let (any, _) = spent.closer(&whole, &look, closer, (any, 0));
+    alike(any, added).then_some(region)
 }
 
 /// The least area, in pixels, of an arrowhead that [`head_alike`] takes as covered by other art where
@@ -3270,7 +3329,7 @@ fn heads_alike(live: &Node, drawn: &Node, region: Rect, layer: NodeId, shared: &
     original.appearance.effects.clear();
     let scale = compare_scale(region);
     let view = Affine::scale(scale) * Affine::translate(-region.origin().to_vec2());
-    let draw = |n: &Node| rendered(&alone(n, layer, shared), region, scale);
+    let draw = |n: &Node| rendered(&alone(n, layer, shared), region, scale, 1);
     let mut both = None;
     for at in 0..heads {
         let bare = [true, false].map(|short| {
@@ -3656,7 +3715,8 @@ struct Measure<'a> {
     most: f64,
 }
 
-/// [`alike_within`] as `measure` says, with the error of [`drawn_alike`].
+/// [`alike_within`] as `measure` says, with the error of [`drawn_alike`]. Where too many pixels of an
+/// image differ, a closer look counts them ([`Spent::closer`]).
 fn compared_within(
     live: &Node,
     drawn: &Node,
@@ -3696,13 +3756,19 @@ fn compared_within(
         && live.appearance.has_drawn_stroke()
         && live.appearance.effects.iter().any(|e| e.visible && e.id == "distort.twist");
     let most = if twisted { most.max(MAX_TWISTED) } else { most };
+    let samples = closer_samples(live, &y);
+    let (any, solid) = if share(solid) > MAX_SOLID || share(any) > most {
+        spent.closer(&x, &y, (region, scale, samples), (any, solid))
+    } else {
+        (any, solid)
+    };
     if share(solid) > MAX_SOLID {
         return Err(None);
     }
     if share(any) > most {
         return Err(Some(share(any)).filter(|any| *any <= fitted_any(region)));
     }
-    if within_share(&x, &y, (region, cost), pages, spent, false) { Ok(()) } else { Err(None) }
+    if within_share(&x, &y, (region, cost, samples), pages, spent, false) { Ok(()) } else { Err(None) }
 }
 
 /// Do `live`, an object of a mask that shows, and `drawn`, its drawn look, differ within what `spent`
@@ -3719,14 +3785,22 @@ fn alike_on_pages(live: &Node, drawn: &Node, layer: NodeId, shared: &Shared<'_>,
     let (x, y) = (alone(live, layer, shared), alone(drawn, layer, shared));
     #[cfg(test)]
     LAST_COMPARISON_PPI.set(Some(x.raster_effects_ppi));
-    within_share(&x, &y, (region, cost), pages, spent, stays)
+    within_share(&x, &y, (region, cost, 1), pages, spent, stays)
 }
 
 /// Do `x` and `y`, which draw in `region`, differ on each of `pages` they are on within what `spent`
 /// leaves of its share? Each page takes `cost`, what the geometry effects of both make for one drawing.
-/// What they differ by is added to `spent` when they do on every one. An object that `stays` counts as
+/// What they differ by, in a closer look with `samples` × `samples` samples a pixel where that is less
+/// ([`Spent::closer`]), is added to `spent` when they do on every one. An object that `stays` counts as
 /// within the share, which can then be overspent, and so does one that doesn't differ on the page.
-fn within_share(x: &Document, y: &Document, (region, cost): (Rect, EffectWork), pages: &[Rect], spent: &mut Spent, stays: bool) -> bool {
+fn within_share(
+    x: &Document,
+    y: &Document,
+    (region, cost, samples): (Rect, EffectWork, u32),
+    pages: &[Rect],
+    spent: &mut Spent,
+    stays: bool,
+) -> bool {
     let mut added = vec![];
     for &page in pages {
         // Only what is on the page counts.
@@ -3736,6 +3810,7 @@ fn within_share(x: &Document, y: &Document, (region, cost): (Rect, EffectWork), 
         }
         spent.compared += 1;
         let Some((any, solid, _)) = differing(x, y, there, scale, None) else { return false };
+        let (any, solid) = spent.closer(x, y, (there, scale, samples), (any, solid));
         if any == 0 {
             continue;
         }

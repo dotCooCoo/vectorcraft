@@ -235,9 +235,10 @@ pub enum ImageLook {
 /// its art as baking left it? `look` is taken as a file's drawn look holds it: without its opacity
 /// mask and its shadows, glows, feathers and blurs, shown, opaque and in the Normal mode. The
 /// comparison is the reader's (`read::ops`' `look_alike`): with Transform's copies, the last one must
-/// show ([`copied_alike`]). Two things are apart from it: how an image without copies differs from its
-/// look on the pages the reader compares it with, and the order the image's blurs draw in
-/// ([`blurs_follow`]), which the caller checks first. What geometry effects make for the comparison is
+/// show ([`copied_alike`]). Three things are apart from it: how an image without copies differs from
+/// its look on the pages the reader compares it with, the reader's closer looks, which allow for light
+/// lines between the pieces of a look read from a file ([`Spent::closer`]), and the order the image's
+/// blurs draw in ([`blurs_follow`]), which the caller checks first. What geometry effects make for the comparison is
 /// taken from `work`, what a save has for all of them. The reader has four times as much and draws the
 /// image `more` times after this comparison, once for each page it is on among them, so `work` gives as
 /// much again for each four drawings after the first four.

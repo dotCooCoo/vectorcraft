@@ -258,10 +258,11 @@ pub(in crate::import) fn compare_scale(r: Rect) -> f64 {
     (400.0 / r.width().max(r.height()).max(1.0)).min(4.0)
 }
 
-/// A flattened print page made only of images. Sampling it directly at 400 pixels aliases
-/// its fine edges while vector art receives coverage antialiasing. Compare both at a higher
-/// resolution and apply the same reconstruction filter; keep the existing difference limits.
-pub(super) fn comparison_samples(doc: &Document) -> u32 {
+/// A flattened print page made only of images, or the drawn look of an image cut into pieces.
+/// Sampling it directly at 400 pixels aliases its fine edges while vector art receives coverage
+/// antialiasing. Compare both at a higher resolution and apply the same reconstruction filter;
+/// keep the existing difference limits.
+pub(in crate::import) fn comparison_samples(doc: &Document) -> u32 {
     let (mut images, mut vector) = (false, false);
     doc.walk(|n| match n.kind {
         NodeKind::Image(_) => images = true,
@@ -271,9 +272,10 @@ pub(super) fn comparison_samples(doc: &Document) -> u32 {
     if images && !vector { 4 } else { 1 }
 }
 
-/// Render for the page check. The comparison scale bounds the long side to 400 px, so the
-/// extra samples stay bounded to 1600 px. Filter premultiplied channels, including alpha.
-pub(super) fn comparison_render(
+/// Render for the page check, or to compare an object with its drawn look. The comparison scale
+/// bounds the long side to 400 px, so the extra samples stay bounded to 1600 px. Filter
+/// premultiplied channels, including alpha.
+pub(in crate::import) fn comparison_render(
     renderer: &mut vectorcraft_render::Renderer,
     doc: &Document,
     rect: Rect,
