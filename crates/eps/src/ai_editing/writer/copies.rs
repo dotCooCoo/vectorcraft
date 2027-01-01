@@ -147,7 +147,7 @@ fn swatch_name(paint: &Paint) -> Option<&str> {
 pub(super) struct Shortfall {
     objects: Option<usize>,
     anchors: Option<usize>,
-    /// The objects of the definitions written by then ([`Writer::definition_objects`]). A definition
+    /// The objects of the definitions written by then ([`super::KeptCharges::objects`]). A definition
     /// takes less room once one it uses is written.
     defined: usize,
     /// How many definitions were being written around it when a symbol in its art was too deep to be
@@ -1272,7 +1272,7 @@ impl Writer<'_> {
     pub(super) fn take_out(&mut self, c: CopyStart) {
         let lines = self.body.split_off(c.start);
         let made = self.symbol_nodes;
-        if self.definition_objects == c.charged.kept_objects {
+        if self.kept.objects == c.charged.kept.objects {
             self.blend_budget = c.blend_budget;
         }
         self.give_back(c.charged, &lines);
@@ -1307,7 +1307,7 @@ impl Writer<'_> {
     pub(super) fn stays_short(&self, short: Shortfall) -> bool {
         let objects = short.objects.is_some_and(|room| self.object_room() <= room);
         let anchors = short.anchors.is_some_and(|room| self.copied_anchor_room() <= room);
-        let changed = self.definition_objects != short.defined || short.deep.is_some_and(|deep| self.defining_symbols.len() < deep);
+        let changed = self.kept.objects != short.defined || short.deep.is_some_and(|deep| self.defining_symbols.len() < deep);
         (objects || anchors) && (!changed || short.tries >= MAX_TRIES)
     }
 
@@ -1334,7 +1334,7 @@ impl Writer<'_> {
         Shortfall {
             objects: if objects > 0 { Some(self.object_room()) } else { earlier.objects },
             anchors: if anchors > 0 { Some(self.copied_anchor_room()) } else { earlier.anchors },
-            defined: self.definition_objects,
+            defined: self.kept.objects,
             deep: (self.depth_refusals != c.depth_refusals).then_some(self.defining_symbols.len()),
             tries: earlier.tries + 1,
             lacked_objects: objects > 0,

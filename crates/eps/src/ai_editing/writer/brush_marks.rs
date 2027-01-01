@@ -137,12 +137,12 @@ impl Writer<'_> {
             return;
         }
         // The warnings of a definition written since stay with it.
-        let defined = self.definition_objects != charges.kept_objects;
+        let defined = self.kept.objects != charges.kept.objects;
         let made = self.symbol_nodes;
         self.take_out(copy);
         // An instance whose definition doesn't fit is written as its art again, with the same room. The
         // first try counts afterwards, so strokes that fail one after another stay bounded.
-        self.symbol_nodes = charges.symbol_nodes + (self.definition_symbol_nodes - charges.kept_symbol_nodes);
+        self.symbol_nodes = charges.symbol_nodes + (self.kept.symbol_nodes - charges.kept.symbol_nodes);
         self.forget_left_out(charges);
         self.symbols_left_out = charges.symbols_left_out;
         if !defined {

@@ -236,18 +236,60 @@ struct LiveGraph {
     outlined: Option<usize>,
 }
 
+/// What the definitions of patterns, symbols and brushes written so far take of each limit. They stay
+/// written when the art that first used them is not, so this stays charged then ([`Writer::give_back`]).
+/// [`Writer::keep_since`] and [`Writer::give_back`] name every field: a field that one of them leaves
+/// out does not compile.
+#[derive(Clone, Copy, Default)]
+struct KeptCharges {
+    objects: usize,
+    /// The objects of symbol art in them ([`Writer::symbol_nodes`]).
+    symbol_nodes: u64,
+    /// What their tiles took of [`Writer::tile_work`].
+    tile_work: usize,
+    copied_anchors: usize,
+    /// The objects in them written with the graphic style they are linked to.
+    links: usize,
+    /// What the reader spends on the brushed paths in them ([`brushes::Brushes::compared`]).
+    compared: crate::import::BrushWork,
+    /// The reader's checks that their art takes ([`Writer::checks_left`]).
+    checks: usize,
+    /// [`Writer::drawn_warps`] and [`Writer::image_shapes`].
+    drawn_warps: usize,
+    image_shapes: ImageRoom,
+    /// [`Writer::image_effects_short`] and [`Writer::image_effects_crowded`].
+    image_effects_short: usize,
+    image_effects_crowded: usize,
+    /// [`Writer::shaped_effects_written`] and [`Writer::effects_left_out`].
+    shaped_effects_written: usize,
+    effects_left_out: usize,
+    /// The Repeaters in them written without their distortion ([`Writer::undistorted`]).
+    undistorted: usize,
+    /// How many of [`Writer::dash_checks_left`] they took.
+    dash_checks: usize,
+    /// The mesh patches and piece stops of the gradients in them ([`Writer::freeform_patches`],
+    /// [`Writer::piece_stops`]).
+    freeform_patches: usize,
+    piece_stops: usize,
+    /// The bytes of swatch names of the meshes in them ([`Writer::mesh_link_bytes`]).
+    mesh_link_bytes: usize,
+    /// The largest [`Writer::mesh_link_spare`] when one of them was written. It stays reserved when art
+    /// that uses the definition is given back.
+    mesh_link_spare: usize,
+    /// The reader's checks of Transform's copies that they take ([`Writer::copies_left`]).
+    copies: crate::import::CopyChecks,
+}
+
 /// What the writer had charged when a part of the art started ([`Writer::charges`]).
 #[derive(Clone, Copy)]
 struct Charges {
+    /// What the definitions written by then take ([`Writer::kept`]).
+    kept: KeptCharges,
     objects: usize,
     symbol_nodes: u64,
-    kept_objects: usize,
-    kept_symbol_nodes: u64,
-    /// What [`Writer::tile_work`] had left, and what the definitions written had taken of it.
+    /// What [`Writer::tile_work`] had left.
     tile_work: usize,
-    kept_tile_work: usize,
     copied_anchors: usize,
-    kept_copied_anchors: usize,
     left_out: usize,
     /// [`on_path::OnPath::cut`].
     on_path_cut: usize,
@@ -257,72 +299,51 @@ struct Charges {
     /// [`Writer::depth_refusals`].
     depth_refusals: usize,
     symbols_left_out: usize,
-    /// The objects written with the graphic style they are linked to, and those of them in the
-    /// definitions written.
+    /// The objects written with the graphic style they are linked to.
     links: usize,
-    kept_links: usize,
     /// The objects written with a style ([`styles::Styles::used`]).
     styled: usize,
-    /// What the reader spends on brushed paths ([`brushes::Brushes::compared`]), and what it spends on
-    /// those in the definitions written.
+    /// What the reader spends on brushed paths ([`brushes::Brushes::compared`]).
     compared: crate::import::BrushWork,
-    kept_compared: crate::import::BrushWork,
-    /// The reader's checks left ([`Writer::checks_left`]), and those the definitions written took.
+    /// The reader's checks left ([`Writer::checks_left`]).
     checks_left: usize,
-    kept_checks: usize,
     /// [`Writer::page_comparisons`] and [`Writer::mask_comparisons_left`], which the art in definitions
     /// takes none of.
     page_comparisons: usize,
     mask_comparisons_left: usize,
-    /// The images written without their Warp for lack of a check, and those in the definitions written.
+    /// The images written without their Warp for lack of a check.
     drawn_warps: usize,
-    kept_drawn_warps: usize,
-    /// [`Writer::image_shapes`], and those in the definitions written.
+    /// [`Writer::image_shapes`].
     image_shapes: ImageRoom,
-    kept_image_shapes: ImageRoom,
     /// [`Writer::objects_left_out`] and [`Writer::image_bytes_left_out`].
     objects_left_out: usize,
     image_bytes_left_out: usize,
-    /// [`Writer::image_effects_short`] and [`Writer::image_effects_crowded`], and those of them in the
-    /// definitions written.
+    /// [`Writer::image_effects_short`] and [`Writer::image_effects_crowded`].
     image_effects_short: usize,
-    kept_image_effects_short: usize,
     image_effects_crowded: usize,
-    kept_image_effects_crowded: usize,
-    /// [`Writer::shaped_effects_written`], and how many of them are in the definitions written.
+    /// [`Writer::shaped_effects_written`].
     shaped_effects_written: usize,
-    kept_shaped_effects_written: usize,
-    /// [`Writer::effects_left_out`], and those of them in the definitions written.
+    /// [`Writer::effects_left_out`].
     effects_left_out: usize,
-    kept_effects_left_out: usize,
-    /// [`Writer::painted`], and the Repeaters written without their distortion with those of them in
-    /// the definitions written.
+    /// [`Writer::painted`], and the Repeaters written without their distortion.
     painted: usize,
     undistorted: usize,
-    kept_undistorted: usize,
-    /// [`Writer::dash_checks_left`], and the checks taken in the definitions written.
+    /// [`Writer::dash_checks_left`].
     dash_checks_left: usize,
-    kept_dash_checks: usize,
-    /// [`Writer::freeform_patches`] and [`Writer::piece_stops`], and those the definitions written
-    /// used.
+    /// [`Writer::freeform_patches`] and [`Writer::piece_stops`].
     freeform_patches: usize,
-    kept_freeform_patches: usize,
     piece_stops: usize,
-    kept_piece_stops: usize,
     /// The lengths of [`Writer::mesh_order`] and [`Writer::name_order`].
     meshes: usize,
     names: usize,
     /// The length of [`Writer::named`], 0 without it.
     named: usize,
-    /// [`Writer::mesh_link_bytes`], and those of the meshes in the definitions written.
+    /// [`Writer::mesh_link_bytes`].
     mesh_link_bytes: usize,
-    kept_mesh_link_bytes: usize,
     /// [`Writer::mesh_link_spare`].
     mesh_link_spare: usize,
-    /// The reader's checks of Transform's copies left ([`Writer::copies_left`]), and those that the
-    /// definitions written took.
+    /// The reader's checks of Transform's copies left ([`Writer::copies_left`]).
     copies_left: crate::import::CopyChecks,
-    kept_copies: crate::import::CopyChecks,
 }
 
 #[derive(Clone, Copy)]
@@ -487,10 +508,8 @@ pub(super) struct Writer<'a> {
     /// of the type in it ([`vectorcraft_brush::type_size`]) and the lines of its gradients
     /// ([`vectorcraft_doc::live::gradient_lines`]) are charged ([`Self::take_art`]).
     copied: u32,
-    /// The anchors and bytes of text of such copies written so far, and of those in the definitions
-    /// written.
+    /// The anchors and bytes of text of such copies written so far.
     copied_anchors: usize,
-    definition_copied_anchors: usize,
     /// The anchors and bytes of text of the paths and type made for copies and left out for
     /// [`Self::max_copied_anchors`].
     refused_anchors: usize,
@@ -543,33 +562,25 @@ pub(super) struct Writer<'a> {
     image_shapes_written: bool,
     /// What those images take beside their drawn looks: the image itself and the group of the look.
     image_shapes: ImageRoom,
-    /// That room in the pattern and symbol definitions written.
-    definition_image_shapes: ImageRoom,
     /// Room returned when opacity mask art is cut for a limit, including the share of its shaped images.
     mask_taken_out: MaskRoom,
     /// How many images with shadows, glows, feathers and blurs alone were written without them for the
     /// limit on image data, where there is room for them without [`Self::image_shapes`]
-    /// ([`Self::room_without_shapes`]), and how many of them are in the pattern and symbol definitions
-    /// written.
+    /// ([`Self::room_without_shapes`]).
     image_effects_short: usize,
-    definition_image_effects_short: usize,
     /// The same for the object limit alone.
     pub(super) image_effects_crowded: usize,
-    definition_image_effects_crowded: usize,
     /// How many images with Transforms or a Warp also have shadows, glows, feathers or blurs that
-    /// their drawn looks leave out, and how many of them are in the definitions written.
+    /// their drawn looks leave out.
     shaped_effects_written: usize,
-    definition_shaped_effects_written: usize,
     /// The objects needed by art left out for a limit. A refusal without an object count needs at
     /// least one. Art written again another way no longer counts ([`Self::replaced_since`]).
     objects_left_out: usize,
     /// The image data of images left out for the limit on it. Images written again another way no
     /// longer count ([`Self::replaced_since`]).
     image_bytes_left_out: usize,
-    /// How many objects were written without their effects ([`Self::effects`], [`EFFECTS`]), and how
-    /// many of them are in the pattern and symbol definitions written.
+    /// How many objects were written without their effects ([`Self::effects`], [`EFFECTS`]).
     effects_left_out: usize,
-    definition_effects_left_out: usize,
     /// An image was left out for the limit on image data.
     image_left_out: bool,
     /// How many times a definition fell short of a limit ([`Self::shortfall`]).
@@ -579,41 +590,13 @@ pub(super) struct Writer<'a> {
     /// How many times a symbol's art, an instance's or an inline graphic's, was left out for
     /// [`vectorcraft_doc::MAX_SYMBOL_NODES`].
     symbols_left_out: usize,
-    /// The objects of the pattern and symbol definitions written so far, which stay written when
-    /// the art that first used them is not ([`Self::give_back`]).
-    definition_objects: usize,
-    /// The objects of symbol art in those definitions ([`Self::symbol_nodes`]).
-    definition_symbol_nodes: u64,
+    /// What the definitions written so far take of each limit ([`Self::keep_since`]).
+    kept: KeptCharges,
     /// What the pattern tiles written one by one may still hold.
     pub(super) tile_work: TileWork,
-    /// What the tiles in those definitions took of it.
-    definition_tile_work: usize,
-    /// The objects in those definitions written with the graphic style they are linked to.
-    definition_links: usize,
-    /// What the reader spends on the brushed paths in those definitions.
-    definition_compared: crate::import::BrushWork,
-    /// The reader's checks the art in those definitions takes ([`Self::checks_left`]).
-    definition_checks: usize,
     /// How many images with a Warp or Transforms were written as their drawn look with too few checks
-    /// left ([`Self::check_left`]) or too little left for their effects ([`Self::object_style`]), and how
-    /// many of them are in those definitions.
+    /// left ([`Self::check_left`]) or too little left for their effects ([`Self::object_style`]).
     drawn_warps: usize,
-    definition_drawn_warps: usize,
-    /// The Repeaters in those definitions written without their distortion ([`Self::undistorted`]).
-    definition_undistorted: usize,
-    /// How many of [`Self::dash_checks_left`] the definitions written took.
-    definition_dash_checks: usize,
-    /// The mesh patches and piece stops of the gradients in those definitions
-    /// ([`Self::freeform_patches`], [`Self::piece_stops`]).
-    definition_freeform_patches: usize,
-    definition_piece_stops: usize,
-    /// The bytes of swatch names of the meshes in those definitions ([`Self::mesh_link_bytes`]).
-    definition_mesh_link_bytes: usize,
-    /// The largest [`Self::mesh_link_spare`] when a definition was written. It stays reserved
-    /// when art that uses the definition is given back.
-    definition_mesh_link_spare: usize,
-    /// The reader's checks of Transform's copies that those definitions take ([`Self::copies_left`]).
-    definition_copies: crate::import::CopyChecks,
     /// The most objects written ([`Self::take_objects`]): the most the reader reads,
     /// [`crate::import::MAX_EDITING_OBJECTS`].
     pub(super) max_objects: usize,
@@ -1283,7 +1266,6 @@ impl<'a> Writer<'a> {
             undistorted_groups: false,
             copied: 0,
             copied_anchors: 0,
-            definition_copied_anchors: 0,
             refused_anchors: 0,
             refused_texts: 0,
             made_anchors: 0,
@@ -1304,38 +1286,20 @@ impl<'a> Writer<'a> {
             image_effects_written: false,
             image_shapes_written: false,
             image_shapes: ImageRoom::default(),
-            definition_image_shapes: ImageRoom::default(),
             mask_taken_out: MaskRoom::default(),
             image_effects_short: 0,
-            definition_image_effects_short: 0,
             image_effects_crowded: 0,
-            definition_image_effects_crowded: 0,
             shaped_effects_written: 0,
-            definition_shaped_effects_written: 0,
             objects_left_out: 0,
             image_bytes_left_out: 0,
             effects_left_out: 0,
-            definition_effects_left_out: 0,
             image_left_out: false,
             shortfalls: 0,
             limits_told: 0,
             symbols_left_out: 0,
-            definition_objects: 0,
-            definition_links: 0,
-            definition_compared: crate::import::BrushWork::default(),
-            definition_checks: 0,
-            drawn_warps: 0,
-            definition_drawn_warps: 0,
-            definition_undistorted: 0,
-            definition_dash_checks: 0,
-            definition_copies: crate::import::CopyChecks::default(),
-            definition_symbol_nodes: 0,
-            definition_freeform_patches: 0,
-            definition_piece_stops: 0,
-            definition_mesh_link_bytes: 0,
-            definition_mesh_link_spare: 0,
+            kept: KeptCharges::default(),
             tile_work: TileWork::default(),
-            definition_tile_work: 0,
+            drawn_warps: 0,
             max_objects: crate::import::MAX_EDITING_OBJECTS,
             read_samples: images::SampleCache::default(),
             last_colorized: None,
@@ -1462,14 +1426,11 @@ impl<'a> Writer<'a> {
     /// What has been charged so far, for [`Self::keep_since`] and [`Self::give_back`].
     fn charges(&self) -> Charges {
         Charges {
+            kept: self.kept,
             objects: self.objects,
             symbol_nodes: self.symbol_nodes,
-            kept_objects: self.definition_objects,
-            kept_symbol_nodes: self.definition_symbol_nodes,
             tile_work: self.tile_work.left(),
-            kept_tile_work: self.definition_tile_work,
             copied_anchors: self.copied_anchors,
-            kept_copied_anchors: self.definition_copied_anchors,
             left_out: self.left_out,
             on_path_cut: self.on_path.cut,
             replaced: self.replaced,
@@ -1478,45 +1439,30 @@ impl<'a> Writer<'a> {
             depth_refusals: self.depth_refusals,
             symbols_left_out: self.symbols_left_out,
             links: self.styles.links_written,
-            kept_links: self.definition_links,
             styled: self.styles.used(),
             compared: self.brush_set.compared(),
-            kept_compared: self.definition_compared,
             checks_left: self.checks_left,
-            kept_checks: self.definition_checks,
             page_comparisons: self.page_comparisons,
             mask_comparisons_left: self.mask_comparisons_left,
             drawn_warps: self.drawn_warps,
-            kept_drawn_warps: self.definition_drawn_warps,
             image_shapes: self.image_shapes,
-            kept_image_shapes: self.definition_image_shapes,
             objects_left_out: self.objects_left_out,
             image_bytes_left_out: self.image_bytes_left_out,
             image_effects_short: self.image_effects_short,
-            kept_image_effects_short: self.definition_image_effects_short,
             image_effects_crowded: self.image_effects_crowded,
-            kept_image_effects_crowded: self.definition_image_effects_crowded,
             shaped_effects_written: self.shaped_effects_written,
-            kept_shaped_effects_written: self.definition_shaped_effects_written,
             effects_left_out: self.effects_left_out,
-            kept_effects_left_out: self.definition_effects_left_out,
             painted: self.painted,
             undistorted: self.undistorted,
-            kept_undistorted: self.definition_undistorted,
             dash_checks_left: self.dash_checks_left,
-            kept_dash_checks: self.definition_dash_checks,
             freeform_patches: self.freeform_patches,
-            kept_freeform_patches: self.definition_freeform_patches,
             piece_stops: self.piece_stops,
-            kept_piece_stops: self.definition_piece_stops,
             meshes: self.mesh_order.len(),
             names: self.name_order.len(),
             named: self.named.as_ref().map_or(0, Vec::len),
             mesh_link_bytes: self.mesh_link_bytes,
-            kept_mesh_link_bytes: self.definition_mesh_link_bytes,
             mesh_link_spare: self.mesh_link_spare,
             copies_left: self.copies_left,
-            kept_copies: self.definition_copies,
         }
     }
 
@@ -1622,27 +1568,30 @@ impl<'a> Writer<'a> {
     /// A definition that started at `c` is written: what was charged since stays charged when the
     /// art that first used it is given back ([`Self::give_back`]).
     fn keep_since(&mut self, c: Charges) {
-        self.definition_objects = c.kept_objects + (self.objects - c.objects);
-        self.definition_symbol_nodes = c.kept_symbol_nodes + (self.symbol_nodes - c.symbol_nodes);
-        self.definition_tile_work = c.kept_tile_work + (c.tile_work - self.tile_work.left());
-        self.definition_copied_anchors = c.kept_copied_anchors + (self.copied_anchors - c.copied_anchors);
-        self.definition_links = c.kept_links + (self.styles.links_written - c.links);
+        let kept = c.kept;
+        self.kept = KeptCharges {
+            objects: kept.objects + (self.objects - c.objects),
+            symbol_nodes: kept.symbol_nodes + (self.symbol_nodes - c.symbol_nodes),
+            tile_work: kept.tile_work + (c.tile_work - self.tile_work.left()),
+            copied_anchors: kept.copied_anchors + (self.copied_anchors - c.copied_anchors),
+            links: kept.links + (self.styles.links_written - c.links),
+            compared: kept.compared.plus(self.brush_set.compared().less(c.compared)),
+            checks: kept.checks + (c.checks_left - self.checks_left),
+            drawn_warps: kept.drawn_warps + (self.drawn_warps - c.drawn_warps),
+            image_shapes: kept.image_shapes.plus(self.image_shapes.less(c.image_shapes)),
+            image_effects_short: kept.image_effects_short + (self.image_effects_short - c.image_effects_short),
+            image_effects_crowded: kept.image_effects_crowded + (self.image_effects_crowded - c.image_effects_crowded),
+            shaped_effects_written: kept.shaped_effects_written + (self.shaped_effects_written - c.shaped_effects_written),
+            effects_left_out: kept.effects_left_out + (self.effects_left_out - c.effects_left_out),
+            undistorted: kept.undistorted + (self.undistorted - c.undistorted),
+            dash_checks: kept.dash_checks + (c.dash_checks_left - self.dash_checks_left),
+            freeform_patches: kept.freeform_patches + (c.freeform_patches - self.freeform_patches),
+            piece_stops: kept.piece_stops + (c.piece_stops - self.piece_stops),
+            mesh_link_bytes: kept.mesh_link_bytes + (self.mesh_link_bytes - c.mesh_link_bytes),
+            mesh_link_spare: self.kept.mesh_link_spare.max(self.mesh_link_spare),
+            copies: kept.copies.plus(c.copies_left.less(self.copies_left)),
+        };
         self.styles.keep_uses(c.styled);
-        self.definition_compared = c.kept_compared.plus(self.brush_set.compared().less(c.compared));
-        self.definition_checks = c.kept_checks + (c.checks_left - self.checks_left);
-        self.definition_drawn_warps = c.kept_drawn_warps + (self.drawn_warps - c.drawn_warps);
-        self.definition_image_shapes = c.kept_image_shapes.plus(self.image_shapes.less(c.image_shapes));
-        self.definition_image_effects_short = c.kept_image_effects_short + (self.image_effects_short - c.image_effects_short);
-        self.definition_image_effects_crowded = c.kept_image_effects_crowded + (self.image_effects_crowded - c.image_effects_crowded);
-        self.definition_shaped_effects_written = c.kept_shaped_effects_written + (self.shaped_effects_written - c.shaped_effects_written);
-        self.definition_effects_left_out = c.kept_effects_left_out + (self.effects_left_out - c.effects_left_out);
-        self.definition_undistorted = c.kept_undistorted + (self.undistorted - c.undistorted);
-        self.definition_dash_checks = c.kept_dash_checks + (c.dash_checks_left - self.dash_checks_left);
-        self.definition_freeform_patches = c.kept_freeform_patches + (c.freeform_patches - self.freeform_patches);
-        self.definition_piece_stops = c.kept_piece_stops + (c.piece_stops - self.piece_stops);
-        self.definition_mesh_link_bytes = c.kept_mesh_link_bytes + (self.mesh_link_bytes - c.mesh_link_bytes);
-        self.definition_mesh_link_spare = self.definition_mesh_link_spare.max(self.mesh_link_spare);
-        self.definition_copies = c.kept_copies.plus(c.copies_left.less(self.copies_left));
         self.painted = c.painted;
         self.mesh_order.truncate(c.meshes);
         self.name_order.truncate(c.names);
@@ -1651,25 +1600,8 @@ impl<'a> Writer<'a> {
     /// No definition written since `c` is used: nothing charged for one ([`Self::keep_since`]) stays
     /// charged when the art since `c` is given back ([`Self::give_back`]).
     fn forget_definitions(&mut self, c: &Charges) {
-        self.definition_objects = c.kept_objects;
-        self.definition_symbol_nodes = c.kept_symbol_nodes;
-        self.definition_tile_work = c.kept_tile_work;
-        self.definition_copied_anchors = c.kept_copied_anchors;
-        self.definition_links = c.kept_links;
+        self.kept = c.kept;
         self.styles.forget_uses(c.styled);
-        self.definition_compared = c.kept_compared;
-        self.definition_checks = c.kept_checks;
-        self.definition_dash_checks = c.kept_dash_checks;
-        self.definition_drawn_warps = c.kept_drawn_warps;
-        self.definition_image_shapes = c.kept_image_shapes;
-        self.definition_image_effects_short = c.kept_image_effects_short;
-        self.definition_image_effects_crowded = c.kept_image_effects_crowded;
-        self.definition_shaped_effects_written = c.kept_shaped_effects_written;
-        self.definition_effects_left_out = c.kept_effects_left_out;
-        self.definition_undistorted = c.kept_undistorted;
-        self.definition_freeform_patches = c.kept_freeform_patches;
-        self.definition_piece_stops = c.kept_piece_stops;
-        self.definition_copies = c.kept_copies;
     }
 
     /// Art written since `c` as `lines` is not used: the objects, symbol art, pattern tiles and anchors
@@ -1691,31 +1623,54 @@ impl<'a> Writer<'a> {
     /// [`Self::note_undistorted`] and
     /// [`Self::check_left`] go when no Repeater or image they are about is left.
     fn give_back(&mut self, c: Charges, lines: &str) {
-        self.objects = c.objects + (self.definition_objects - c.kept_objects);
-        self.symbol_nodes = c.symbol_nodes + (self.definition_symbol_nodes - c.kept_symbol_nodes);
-        self.tile_work.give_back(c.tile_work - (self.definition_tile_work - c.kept_tile_work));
-        self.copied_anchors = c.copied_anchors + (self.definition_copied_anchors - c.kept_copied_anchors);
-        self.styles.links_written = c.links + (self.definition_links - c.kept_links);
+        let KeptCharges {
+            objects,
+            symbol_nodes,
+            tile_work,
+            copied_anchors,
+            links,
+            // Read by [`Self::compare_back`].
+            compared: _,
+            checks,
+            drawn_warps,
+            image_shapes,
+            image_effects_short,
+            image_effects_crowded,
+            shaped_effects_written,
+            effects_left_out,
+            undistorted,
+            dash_checks,
+            freeform_patches,
+            piece_stops,
+            mesh_link_bytes,
+            mesh_link_spare,
+            copies,
+        } = self.kept;
+        self.objects = c.objects + (objects - c.kept.objects);
+        self.symbol_nodes = c.symbol_nodes + (symbol_nodes - c.kept.symbol_nodes);
+        self.tile_work.give_back(c.tile_work - (tile_work - c.kept.tile_work));
+        self.copied_anchors = c.copied_anchors + (copied_anchors - c.kept.copied_anchors);
+        self.styles.links_written = c.links + (links - c.kept.links);
         self.styles.take_back_uses(c.styled);
         self.compare_back(c);
-        self.checks_left = c.checks_left - (self.definition_checks - c.kept_checks);
+        self.checks_left = c.checks_left - (checks - c.kept.checks);
         (self.page_comparisons, self.mask_comparisons_left) = (c.page_comparisons, c.mask_comparisons_left);
-        self.drawn_warps = c.drawn_warps + (self.definition_drawn_warps - c.kept_drawn_warps);
-        self.image_shapes = c.image_shapes.plus(self.definition_image_shapes.less(c.kept_image_shapes));
+        self.drawn_warps = c.drawn_warps + (drawn_warps - c.kept.drawn_warps);
+        self.image_shapes = c.image_shapes.plus(image_shapes.less(c.kept.image_shapes));
         if self.drawn_warps == 0 {
             self.warnings.retain(|w| w != styles::WARPED_IMAGES);
         }
-        self.undistorted = c.undistorted + (self.definition_undistorted - c.kept_undistorted);
-        self.dash_checks_left = c.dash_checks_left - (self.definition_dash_checks - c.kept_dash_checks);
-        self.freeform_patches = c.freeform_patches - (self.definition_freeform_patches - c.kept_freeform_patches);
-        self.piece_stops = c.piece_stops - (self.definition_piece_stops - c.kept_piece_stops);
-        self.mesh_link_bytes = c.mesh_link_bytes + (self.definition_mesh_link_bytes - c.kept_mesh_link_bytes);
-        self.mesh_link_spare = c.mesh_link_spare.max(self.definition_mesh_link_spare);
-        self.image_effects_short = c.image_effects_short + (self.definition_image_effects_short - c.kept_image_effects_short);
-        self.image_effects_crowded = c.image_effects_crowded + (self.definition_image_effects_crowded - c.kept_image_effects_crowded);
-        self.shaped_effects_written = c.shaped_effects_written + (self.definition_shaped_effects_written - c.kept_shaped_effects_written);
-        self.effects_left_out = c.effects_left_out + (self.definition_effects_left_out - c.kept_effects_left_out);
-        self.copies_left = c.copies_left.less(self.definition_copies.less(c.kept_copies));
+        self.undistorted = c.undistorted + (undistorted - c.kept.undistorted);
+        self.dash_checks_left = c.dash_checks_left - (dash_checks - c.kept.dash_checks);
+        self.freeform_patches = c.freeform_patches - (freeform_patches - c.kept.freeform_patches);
+        self.piece_stops = c.piece_stops - (piece_stops - c.kept.piece_stops);
+        self.mesh_link_bytes = c.mesh_link_bytes + (mesh_link_bytes - c.kept.mesh_link_bytes);
+        self.mesh_link_spare = c.mesh_link_spare.max(mesh_link_spare);
+        self.image_effects_short = c.image_effects_short + (image_effects_short - c.kept.image_effects_short);
+        self.image_effects_crowded = c.image_effects_crowded + (image_effects_crowded - c.kept.image_effects_crowded);
+        self.shaped_effects_written = c.shaped_effects_written + (shaped_effects_written - c.kept.shaped_effects_written);
+        self.effects_left_out = c.effects_left_out + (effects_left_out - c.kept.effects_left_out);
+        self.copies_left = c.copies_left.less(copies.less(c.kept.copies));
         self.painted = c.painted;
         for (id, place) in self.mesh_order.drain(c.meshes.min(self.mesh_order.len())..) {
             if let Some(left) = self.own_meshes.get_mut(&id).and_then(|l| l.get_mut(place)) {
@@ -1784,7 +1739,7 @@ impl<'a> Writer<'a> {
     /// Give back what the reader spends on the brushed paths checked since `c`, except those of the
     /// definitions written since.
     fn compare_back(&mut self, c: Charges) {
-        self.brush_set.compare_back(c.compared.plus(self.definition_compared.less(c.kept_compared)));
+        self.brush_set.compare_back(c.compared.plus(self.kept.compared.less(c.kept.compared)));
     }
 
     /// Take back the warnings after the first `before`, whose art is written again another way. Those
@@ -4775,27 +4730,52 @@ mod tests {
     use vectorcraft_doc::Symbol;
     use vectorcraft_doc::live::{GradientMesh, MeshPoint, grid_points, smooth_handles};
 
+    /// A mesh of two patches whose points are linked to a new global swatch of `doc`, `name`.
+    fn swatch_mesh(doc: &mut Document, name: &str) -> Node {
+        let color = Color::rgb(0.8, 0.3, 0.2);
+        doc.swatches.push(Swatch { name: name.into(), paint: Paint::solid(color), global: true, spot: false });
+        let paint = Paint::Solid { color, swatch: Some(name.into()), tint: 1.0 };
+        let grid = grid_points(Rect::new(20.0, 20.0, 80.0, 60.0), 1, 2);
+        let points = grid
+            .iter()
+            .zip(smooth_handles(1, 2, &grid))
+            .map(|(&p, handles)| {
+                let mut point = MeshPoint::new(p, color, 1.0, handles);
+                point.set_paint(&paint);
+                point
+            })
+            .collect();
+        Node::new(doc.alloc_id(), NodeKind::Mesh(GradientMesh { rows: 1, cols: 2, points }))
+    }
+
+    /// A definition taken back out gives back the bytes of swatch names of the meshes in it and the
+    /// spare they reserved. Those of a definition written before it stay charged.
+    #[test]
+    fn a_definition_taken_back_out_gives_back_the_swatch_names_of_its_meshes() {
+        let mut doc = Document::new(200.0, 100.0);
+        let (kept, taken) = (swatch_mesh(&mut doc, "Ink"), swatch_mesh(&mut doc, "Longer swatch name"));
+        let mut writer = Writer::new(&doc, Affine::IDENTITY, (0.0, 0.0));
+        let define = |writer: &mut Writer<'_>, mesh: &Node| {
+            let start = writer.charges();
+            writer.node(mesh);
+            writer.keep_since(start);
+            (writer.mesh_link_bytes, writer.mesh_link_spare)
+        };
+        let empty = (writer.mesh_link_bytes, writer.mesh_link_spare);
+        let first = define(&mut writer, &kept);
+        assert!(first.0 > empty.0 && first.1 > empty.1, "{first:?} after {empty:?}");
+        let mark = writer.definitions_mark();
+        let both = define(&mut writer, &taken);
+        assert!(both.0 > first.0 && both.1 > first.1, "{both:?} after {first:?}");
+        writer.definitions_rollback(mark);
+        assert_eq!((writer.mesh_link_bytes, writer.mesh_link_spare), first);
+    }
+
     #[test]
     fn giving_back_mesh_art_preserves_the_spare_for_definitions() {
         let mut doc = Document::new(200.0, 100.0);
-        let color = Color::rgb(0.8, 0.3, 0.2);
-        let mut mesh = |name: &str| {
-            doc.swatches.push(Swatch { name: name.into(), paint: Paint::solid(color), global: true, spot: false });
-            let paint = Paint::Solid { color, swatch: Some(name.into()), tint: 1.0 };
-            let grid = grid_points(Rect::new(20.0, 20.0, 80.0, 60.0), 1, 2);
-            let points = grid
-                .iter()
-                .zip(smooth_handles(1, 2, &grid))
-                .map(|(&p, handles)| {
-                    let mut point = MeshPoint::new(p, color, 1.0, handles);
-                    point.set_paint(&paint);
-                    point
-                })
-                .collect();
-            Node::new(doc.alloc_id(), NodeKind::Mesh(GradientMesh { rows: 1, cols: 2, points }))
-        };
-        let page_mesh = mesh("Longer swatch name");
-        let symbol_mesh = mesh("Ink");
+        let page_mesh = swatch_mesh(&mut doc, "Longer swatch name");
+        let symbol_mesh = swatch_mesh(&mut doc, "Ink");
         doc.symbols.push(Symbol { dynamic: false, name: "Patch".into(), art: Arc::new(symbol_mesh) });
 
         let mut writer = Writer::new(&doc, Affine::IDENTITY, (0.0, 0.0));

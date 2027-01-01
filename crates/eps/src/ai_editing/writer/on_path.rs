@@ -190,14 +190,14 @@ impl Writer<'_> {
                 }
             };
             self.on_path.role = Some((c.id, entries));
-            let (objects, definitions) = (self.objects, self.definition_objects);
+            let (objects, definitions) = (self.objects, self.kept.objects);
             self.on_path.rebound = false;
             self.node(c);
             whole &= self.on_path.role.take().is_none();
             // The written object has to have the object's bounds, which place it on the path. An art
             // style keeps the object itself, but what a group or symbol with one holds is written as
             // other art too. The path is one path, not a group of its fills and strokes.
-            let own = self.objects.saturating_sub(objects).saturating_sub(self.definition_objects.saturating_sub(definitions));
+            let own = self.objects.saturating_sub(objects).saturating_sub(self.kept.objects.saturating_sub(definitions));
             let changed = std::mem::take(&mut self.on_path.rebound);
             let holder = |orig: &Node| matches!(orig.kind, NodeKind::Group { .. } | NodeKind::SymbolInstance { .. });
             let kept = self.on_path.styled && !self.styled.get(&c.id).is_some_and(|orig| holder(orig));

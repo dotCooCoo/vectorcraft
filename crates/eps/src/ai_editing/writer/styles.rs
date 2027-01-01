@@ -4445,7 +4445,7 @@ impl Writer<'_> {
             let reads = typed.is_some() && self.warp_reads(n, orig) && self.art_reads(n, orig) && self.brush_art_beside(orig, own);
             let (patterns, mark, warned) = (self.definitions_mark(), self.style_mark(), self.warnings.len());
             name = if reads { self.style_beside(n, orig, own) } else { None };
-            let defined = self.definition_objects;
+            let defined = self.kept.objects;
             let told = self.warnings.get(warned..).unwrap_or_default().to_vec();
             // Its check is taken before images with a Warp in its opacity mask take theirs.
             let check = usize::from(name.is_some() && crate::import::warps(&orig.appearance));
@@ -4561,10 +4561,10 @@ impl Writer<'_> {
         let check = usize::from(compared_path(orig)).min(self.checks_left);
         self.checks_left -= check;
         let shares = self.warped_type.as_mut().filter(|_| check > 0).map(crate::import::WarpedTypeSave::path_written);
-        let defined = self.definition_objects;
+        let defined = self.kept.objects;
         self.define_masks_of(orig);
         // Without its style, a group whose symbols took room may still fit, as an instance may.
-        let alone = instance || (matches!(orig.kind, NodeKind::Group { .. }) && self.definition_objects != defined);
+        let alone = instance || (matches!(orig.kind, NodeKind::Group { .. }) && self.kept.objects != defined);
         // An image with Transforms, checked before them, needs what they left.
         let unchecked = (shaped_image(orig) && self.checks_left < checks_of(orig)) || (compared_path(orig) && check == 0);
         // So does an object with dashes aligned to corners.
@@ -4661,7 +4661,7 @@ impl Writer<'_> {
     /// The texts that an instance was to be written with since `c` ([`Self::instance_changes`]) take no
     /// room, but for those of the definitions written since.
     fn instance_texts_unused(&mut self, c: super::Charges) {
-        self.copied_anchors = c.copied_anchors + (self.definition_copied_anchors - c.kept_copied_anchors);
+        self.copied_anchors = c.copied_anchors + (self.kept.copied_anchors - c.kept.copied_anchors);
     }
 
     /// Does group `n` hold some of the frames of a thread and not all of them? The reader leaves out a
@@ -5164,7 +5164,7 @@ impl Writer<'_> {
 
     /// What an object's style takes beside its text, for [`Self::style_taken_back`].
     fn style_mark(&self) -> StyleMark {
-        StyleMark { charges: self.charges(), gradients: self.gradient_mark(), definitions: self.definition_objects }
+        StyleMark { charges: self.charges(), gradients: self.gradient_mark(), definitions: self.kept.objects }
     }
 
     /// A path isn't written with its style: the `check` it took and its `shares` of the comparisons with
@@ -5182,18 +5182,18 @@ impl Writer<'_> {
     /// about, as in [`Self::hold_gradients`].
     fn style_taken_back(&mut self, mark: StyleMark, told: &[String]) {
         self.compare_back(mark.charges);
-        if self.definition_objects == mark.definitions {
+        if self.kept.objects == mark.definitions {
             self.gradient_rollback(mark.gradients);
             self.warnings.retain(|w| !told.contains(w));
         }
     }
 
     /// [`Self::style_taken_back`] for type, whose style may have defined patterns since `patterns`,
-    /// with [`Self::definition_objects`] at `defined` once it was found. Those go too, and what is
+    /// with [`super::KeptCharges::objects`] at `defined` once it was found. Those go too, and what is
     /// written in the type's place defines those it paints with, unless a definition has been written
     /// since, which may use them.
     fn type_style_taken_back(&mut self, patterns: DefinitionsMark, defined: usize, mark: StyleMark, told: &[String]) {
-        if self.definition_objects != defined || !self.patterns_since(&patterns) {
+        if self.kept.objects != defined || !self.patterns_since(&patterns) {
             self.style_taken_back(mark, told);
             return;
         }
@@ -5284,7 +5284,7 @@ impl Writer<'_> {
             }
         };
         let told = self.warnings.get(warned..).unwrap_or_default().to_vec();
-        let defined = self.definition_objects;
+        let defined = self.kept.objects;
         let typed = StyledType { text: Cow::Borrowed(t), fitted: t.dynamic_text, story, frame };
         let tiled = self.patterns_since(&patterns);
         let styling = self.styled_object(n, orig, &name, Some(&typed), self.copies_left, None);
@@ -5713,7 +5713,7 @@ impl Writer<'_> {
         let short_data = past || self.payload_bytes.saturating_add(missing.bytes) > super::images::max_image_data();
         let crowded = cut && raster_effects_image(orig) && self.room_without_shapes(missing, taken_out.shapes);
         let lines = self.body.split_off(start);
-        let defines = self.definition_objects != charges.kept_objects;
+        let defines = self.kept.objects != charges.kept.objects;
         // The other warnings stay: definitions its mask's art wrote first are kept.
         self.fits_once_back(warned, defines);
         self.give_back(charges, &lines);
@@ -5759,8 +5759,8 @@ impl Writer<'_> {
     /// Did what was written since `c`, apart from definitions, which stay ([`Self::give_back`]), take
     /// mesh patches or gradient stops of the file's ([`Self::freeform_patches`], [`Self::piece_stops`])?
     fn took_gradient_room(&self, c: super::Charges) -> bool {
-        let patches = c.freeform_patches - (self.definition_freeform_patches - c.kept_freeform_patches);
-        let stops = c.piece_stops - (self.definition_piece_stops - c.kept_piece_stops);
+        let patches = c.freeform_patches - (self.kept.freeform_patches - c.kept.freeform_patches);
+        let stops = c.piece_stops - (self.kept.piece_stops - c.kept.piece_stops);
         (patches, stops) != (self.freeform_patches, self.piece_stops)
     }
 
@@ -5939,8 +5939,8 @@ impl Writer<'_> {
     /// without their effects ([`Self::effects_left_out`]) since `c` no longer count, but for those in
     /// the definitions written since, and the warning about effects goes with the last of them.
     fn effects_back(&mut self, c: super::Charges) {
-        self.image_effects_short = c.image_effects_short + (self.definition_image_effects_short - c.kept_image_effects_short);
-        self.effects_left_out = c.effects_left_out + (self.definition_effects_left_out - c.kept_effects_left_out);
+        self.image_effects_short = c.image_effects_short + (self.kept.image_effects_short - c.kept.image_effects_short);
+        self.effects_left_out = c.effects_left_out + (self.kept.effects_left_out - c.kept.effects_left_out);
         if self.effects_left_out == 0 {
             self.warnings.retain(|w| w != super::EFFECTS);
         }
@@ -6040,7 +6040,7 @@ pub(super) const MAX_RETRY_NEST: u32 = 2;
 struct StyleMark {
     charges: super::Charges,
     gradients: super::paints::GradientMark,
-    /// [`Writer::definition_objects`].
+    /// [`super::KeptCharges::objects`].
     definitions: usize,
 }
 
