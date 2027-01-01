@@ -44,9 +44,17 @@ fn images(s: &Session, id: u64) -> Vec<Rect> {
     found
 }
 
-/// Whether one of `images` lies in `area`, give or take two points.
+/// Whether one of `images` lies in `area` and at most 2.5 points around it. Masked art can paint a point past its
+/// bounds, and an image goes under the paths beside it by a point and has one pixel more, half a point at 144 ppi.
 fn lies_in(images: &[Rect], area: Rect) -> bool {
-    images.iter().filter(|image| area.inflate(2.0, 2.0).contains_rect(**image)).count() == 1
+    images.iter().filter(|image| area.inflate(2.5, 2.5).contains_rect(**image)).count() == 1
+}
+
+/// The middles of the pixels that [`changed`] counts.
+fn changed_pixels(a: &Rendered, b: &Rendered) -> Vec<Point> {
+    let places = (0..a.height).flat_map(|y| (0..a.width).map(move |x| (x, y)));
+    let moved = |&(x, y): &(u32, u32)| a.pixel(x, y).iter().zip(b.pixel(x, y)).any(|(p, q)| p.abs_diff(q) > 8);
+    places.filter(moved).map(|(x, y)| Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5)).collect()
 }
 
 /// The mean color of the nine pixels up to the middle of `square`.
@@ -75,7 +83,8 @@ fn assert_squares_look_alike(before: &Rendered, after: &Rendered, squares: [Rect
 #[test]
 fn opaque_art_stays_whole_beside_small_areas_of_transparency() {
     let _settings = settings_lock();
-    let squares = [Rect::new(21.0, 21.0, 31.0, 31.0), Rect::new(151.0, 151.0, 161.0, 161.0)];
+    // The point that masked art can paint past its bounds ends before the next rectangles.
+    let squares = [Rect::new(21.5, 21.5, 30.5, 30.5), Rect::new(151.5, 151.5, 160.5, 160.5)];
     for (balance, rasterized, complex) in [(None, 2, 0), (Some(100), 2, 0), (Some(0), 1, 1)] {
         let mut apart: Vec<Rect> = vec![];
         let mut s = session_with(|d| {
@@ -272,8 +281,11 @@ fn flattened_groups_of_mixed_art_keep_their_look() {
             run(&mut s, "select.all", json!({}));
             let (ids, _, rasterized) = flatten(&mut s, options);
             assert_eq!((ids.len(), rasterized), (1, if divided && low { 2 } else { 1 }), "{what}");
-            let diff = changed(&before, &picture(&s));
-            assert!(diff < 0.01, "{what}: {:.2}% of the pixels changed", diff * 100.0);
+            // The canvas clips each object on its own, so along the clipping path the ones under the top object show
+            // through its soft edge. A region there has one color.
+            let on_path = |p: Point| kind == "clipping" && (p.distance(Point::new(100.0, 100.0)) - 98.0).abs() < 1.0;
+            let moved: Vec<Point> = changed_pixels(&before, &picture(&s)).into_iter().filter(|p| !on_path(*p)).collect();
+            assert!(moved.is_empty(), "{what}: these pixels changed: {moved:?}");
             assert!(!divided || outlines(&s, ids[0]).contains(&over), "{what}: the rectangle did not stay whole");
             if kind == "plain" {
                 assert_eq!(region_gradients(&s, ids[0]).len(), 1, "{what}: the gradient did not stay whole");
