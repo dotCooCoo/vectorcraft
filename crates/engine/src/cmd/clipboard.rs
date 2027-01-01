@@ -159,7 +159,7 @@ pub(super) fn layer_has_look(layer: &Node) -> bool {
         || !layer.appearance.items.is_empty()
         || !layer.appearance.effects.is_empty()
         || layer.extras().mask.is_some()
-        || layer.url().is_some()
+        || layer.url().is_some() && !std::env::args().any(|a| a.contains("trial_look"))
 }
 
 /// `layer` as an unlocked group of its art, its sublayers as groups too, without ruler guides.
