@@ -5583,6 +5583,10 @@ Scribble's `angle` is in degrees counterclockwise from level: at 30, the default
 changes; the angles of other effects do not turn. Actions recorded when the angle turned clockwise play with it. Any
 word but `clockwise` and `counterclockwise`, the default, is refused for every effect. A batch, also one of saved steps,
 is refused for it before its first step runs, also when the word is in a step of an `action.batch` inside it.
+`effect.setParams` with `puckerBloatAmount: "half"` halves the `amount` in `params` for each Pucker & Bloat it changes;
+the amounts of other effects stay. Actions recorded when an anchor moved half the amount play with it. Any word but
+`half` and `full`, the default, is refused in the same way. A step that applies a Pucker & Bloat takes only `full`
+beside its amount.
 `effect.apply` and `effect.setParams` accept `onArt: true` on a whole path or compound path (`item: null`) that is not a
 guide or clipping path. A new effect there has `onArt: true` unless `params` gives `onArt: false`. On a fill or stroke, on
 other objects and in an effect saved without the option, it is off. When `params` leave `onArt` out, `effect.apply` takes
@@ -10015,7 +10019,9 @@ opacity masks. Changed line endings and changes in `<metadata>` do not count, un
 
 Groups are not isolated unless Isolate Blending is on: a blend mode inside a group with opacity, a blend mode, an
 opacity mask, knockout or a clip reaches the art below the group, on screen and in PDF (a knockout group's elements
-then composite against the art below it). SVG isolates a group with any of these. SVG export writes a knockout group as
+then composite against the art below it). This holds for the fills and strokes of the group itself too, and for their
+brush art when a translucent brushed stroke paints several shapes; one that paints a single shape keeps its art isolated.
+SVG isolates a group with any of these. SVG export writes a knockout group as
 a plain group with masks, so that its elements blend with the art below it, when all of these are true:
 
 - the group is at full opacity in the Normal blend mode, and Isolate Blending is off;
@@ -12144,7 +12150,7 @@ already walks Image Trace. Short agent entry points:
   `key` or `color`, and `value` is what the file holds as text, a value that is not text as its JSON, with control
   characters replaced and cut at 80 characters), and `unknownOptionCount`, how many there are; the status bar
   names the first such action and the count. These are VectorCraft's own rules. An action set file (`.vcactions`) is JSON:
-  `{"format": "vcactions", "version": 1 to 14, "name", "actions": [{"name", "steps": [{"command", "params", "excluded"?, "dialog"?}], "key"?, "color"?, "automaticAlignTo"?}]}`,
+  `{"format": "vcactions", "version": 1 to 15, "name", "actions": [{"name", "steps": [{"command", "params", "excluded"?, "dialog"?}], "key"?, "color"?, "automaticAlignTo"?}]}`,
   `key` the action's function key as `{"key": 1 to 15, "cmd"?, "shift"?}` and `color` its Button Mode color (`red`, `orange`,
   `yellow`, `green`, `blue`, `violet` or `gray`; an empty name or `null` is none), each step
   a command id and its params as `command.batch` takes them, or a stop: the command `action.stop` with
@@ -12156,7 +12162,13 @@ already walks Image Trace. Short agent entry points:
   `window.panel`, `window.workspace` and the others `ui.action.insertMenuItem` takes) with the item's params.
   `excluded: true` preserves a step but omits it from playback;
   an absent or false flag includes the step. `dialog: true` shows the step's dialog when the action plays
-  (`ui.action.stepDialogs`). Files with a `paint.setFill`, `paint.lastColor`, `paint.sampleColor`,
+  (`ui.action.stepDialogs`). Files use version 15 when a step applies a Pucker & Bloat with an `amount` past 100 either
+  way or with a `puckerBloatAmount` other than `"full"`, `"half"`, or `null`. They also use version 15 when an
+  `effect.setParams` step gives an `angle` without `scribbleAngle: "clockwise"` or an `amount` without
+  `puckerBloatAmount: "half"`, or has either word with an unknown value, also without an `angle` or `amount`. These
+  are the values of the steps in the app, before saving converts them as described below: an applied `amount` of -100
+  is -200 in a file of a lower version. Older builds refuse version 15 files. Other files with a `paint.setFill`,
+  `paint.lastColor`, `paint.sampleColor`,
   `transparency.set`, `library.use` or `swatch.library.add` step that has `meshPoints` use version 14, so older builds, which don't read that list, refuse
   the file. Other files with an
   `object.repeater.make` step whose `createMode` is non-null use version 13,
@@ -12165,7 +12177,7 @@ already walks Image Trace. Short agent entry points:
   use version 12, so older builds refuse the file instead of ignoring the choice. Files with a Window menu step use
   version 12 too, and other files with a step whose `dialog` is true use version 11, so older builds refuse the file.
   Other files with an `object.repeater.make` step whose `data` is non-null use version 10. Other files with an `edit.clear` step that has `meshPoints`
-  use version 9. Versions 9, 10, 12, 13 and 14 count excluded steps and steps inside `command.batch` or `action.batch`.
+  use version 9. Versions 9, 10, 12, 13, 14 and 15 count excluded steps and steps inside `command.batch` or `action.batch`.
   Other files with an `edit.clear` step whose `points` is a nonempty array use version 8. That parameter removes outline anchors from
   top object envelopes. Other files with an action whose `automaticAlignTo` is true, or with an
   `object.align` step (excluded, or inside a `command.batch` or `action.batch` step, too) whose `to` is `"auto"`, use
@@ -12179,8 +12191,16 @@ already walks Image Trace. Short agent entry points:
   Saving a step loaded as clockwise omits `scribbleAngle` again and keeps its angle number unchanged. Other
   `effect.setParams` steps with an `angle` are saved with `scribbleAngle: "counterclockwise"`. An explicit
   `scribbleAngle: null` loads and saves as null and plays counterclockwise, so taking the null out of a file turns the
-  angle the other way. A file with another `format` or a `version` other than
-  1 to 14, a stop whose message is not text or whose `allowContinue` is not true or false, a Select Object step whose params `ui.action.insertSelectObject` would refuse, a View menu step whose params are not an object, a Window menu step whose params are neither an object, null nor left out (null and left out play as `{}`), a file larger than 8 MiB, one with more than 1,000 actions and one with an action of more than 10,000 steps are
+  angle the other way. A step that applies a Pucker & Bloat holds its `amount` doubled in the file, because earlier
+  versions move an anchor half as far, and loading halves it: a step recorded with `amount` 40 is saved with 80. An
+  `amount` past 100 either way is saved as it is, with `puckerBloatAmount: "full"` beside the step's `params`. Loading
+  treats `"half"` like an omitted word, halving the amount, and treats `null` like `"full"`. With any other word, the
+  amount is loaded as it is and the step is refused when it plays. An
+  `effect.setParams` step with an `amount` and no `puckerBloatAmount` loads with `puckerBloatAmount: "half"`, and saving
+  it omits the word again and keeps the number unchanged. Other `effect.setParams` steps with an `amount` are saved with
+  `puckerBloatAmount: "full"`. An explicit `puckerBloatAmount: null` in one loads and saves as null and plays as `full`.
+  The preferences hold these steps as the file does. A file with another `format` or a `version` other than
+  1 to 15, a stop whose message is not text or whose `allowContinue` is not true or false, a Select Object step whose params `ui.action.insertSelectObject` would refuse, a View menu step whose params are not an object, a Window menu step whose params are neither an object, null nor left out (null and left out play as `{}`), a file larger than 8 MiB, one with more than 1,000 actions and one with an action of more than 10,000 steps are
   refused, and no set is added. So is a file whose set `ui.actionSet.save` would write larger than 8 MiB (a file with
   less white space, a set name that gets a number, or an `.aia` set), with the error `the action set would be larger
   than 8 MiB`. The Actions panel menu's Save Actions… and Load Actions… run these; Load Actions… is
@@ -24646,7 +24666,9 @@ software that the call does not give: version `2000` (the oldest version that ha
 stroke a center line), `outlineText: true` (type as paths), `includeImages: false` and `includeHatches: false` (the
 cutting paths alone: fills as their outlines, no image files), and `rasterFormat: "png"`. DXF Options has the same choice as its Preset menu,
 which shows Custom again once a field it sets is changed. What DXF can't hold (gradients and patterns as one colour,
-blending, opacity masks, raster effects, clipping) comes back in `warnings`. From 2004 on,
+blending, opacity masks, raster effects, clipping) comes back in `warnings`. Another warning says when symbols nested
+more than 8 deep in symbols and brush art are left out, or may have been left out when the brush art is too large to
+check in full. From 2004 on,
 entities, images included, hold their opacity. Before 2004, entities have no opacity: art below 99.8% opacity is written
 opaque with a warning, and objects, fills and strokes at 0% opacity are left out without that warning. Transparent pixels
 inside an image written in R13 or later are kept with `rasterFormat: "png"` and written over white with `"jpeg"`, and give
@@ -27006,7 +27028,8 @@ A layer also stays one pixel layer when PSD layers can't hold the blending in it
 the art of a symbol, of a placed document or of a brush, in the tiles that an opaque stroke in Normal mode draws; one
 inside a clipping mask, opacity mask, knockout group, Shaper group or object with effects; one inside an object with a
 blend mode of its own; or more blending objects, counting the groups that hold them, than are left of the 2000 that one
-file splits out of its layers. A brush tile that the path is too short for counts too, and every tile of the brush counts
+file splits out of its layers. A translucent brushed stroke of a group or layer itself counts too when it paints several
+shapes. A brush tile that the path is too short for counts too, and every tile of the brush counts
 for a stroke with dashes or effects, and where an effect, a symbol, a placed document or a live object can change the
 path. An inline graphic that its type doesn't draw, such as one past the end of an area type frame, doesn't count (in a
 symbol or a brush, one in type with Shrink Text or Dynamic Text does, because a larger instance or stroke may draw it).
