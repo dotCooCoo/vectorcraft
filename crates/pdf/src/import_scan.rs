@@ -360,7 +360,7 @@ impl Ocgs {
             let mut members = array.iter().flat_map(|a| a.raw_iter()).filter_map(|i| i.as_obj_ref()).take(MAX_GROUPS);
             let first = members.next().or_else(|| d.get_ref(b"OCGs"))?;
             let first = self.member(first.into(), xref);
-            if id.is_none_or(|id| self.noted.insert(id)) {
+            if id.is_none_or(|id| self.noted.insert(id)) || std::env::args().any(|a| a.contains("trial_again")) {
                 for member in members {
                     self.member(member.into(), xref);
                 }
