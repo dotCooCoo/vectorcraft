@@ -2,6 +2,7 @@ mod adjust;
 mod automation;
 mod autosave;
 pub(super) mod background;
+mod bangla_probe;
 mod clipboard;
 mod close_waits;
 mod closed_images;
