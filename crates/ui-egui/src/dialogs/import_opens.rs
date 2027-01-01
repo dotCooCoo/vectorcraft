@@ -75,6 +75,8 @@ struct Waiting {
     automated: bool,
     /// Its read stays in the background ([`crate::opening::hide_all`]).
     background: bool,
+    /// It opens as a document of its own ([`crate::closed_docs::opening_apart`]).
+    apart: bool,
 }
 
 /// What is kept of a file that waits for its dialog, or that an open dialog asks about.
@@ -197,6 +199,7 @@ fn wait(app: &mut VectorcraftApp, name: &str, file: Held, path: Option<&str>, p:
         scope: ScopeHandle::capture(),
         automated: app.automation_asked(),
         background: app.opening.queued_in_background,
+        apart: crate::closed_docs::is_apart(app),
     };
     app.import_opens.waiting.push(waiting);
 }
@@ -206,9 +209,9 @@ fn wait(app: &mut VectorcraftApp, name: &str, file: Held, path: Option<&str>, p:
 /// reported, and the next one comes.
 pub(crate) fn open_next(app: &mut VectorcraftApp) {
     while !app.import_opens.is_empty() && !app.dialog_has_keys() {
-        let Waiting { name, file, path, params, scope, automated, background } = app.import_opens.waiting.remove(0);
+        let Waiting { name, file, path, params, scope, automated, background, apart } = app.import_opens.waiting.remove(0);
         let previous = std::mem::replace(&mut app.opening.queued_in_background, background);
-        scope.run(|| {
+        let open = |app: &mut VectorcraftApp| {
             file_asks::as_automated(app, automated, |app| {
                 let asks = match &file {
                     Held::Bytes(bytes) => ask(app, &name, bytes.into(), path.as_deref(), &params),
@@ -225,7 +228,8 @@ pub(crate) fn open_next(app: &mut VectorcraftApp) {
                     io::report_open_error(app, &fileio::file_name(&name), &e);
                 }
             });
-        });
+        };
+        scope.run(|| crate::closed_docs::opening_apart(app, apart, open));
         app.opening.queued_in_background = previous;
     }
 }

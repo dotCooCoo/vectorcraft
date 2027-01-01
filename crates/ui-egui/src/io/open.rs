@@ -862,8 +862,13 @@ pub(crate) fn import_bytes(app: &mut VectorcraftApp, p: &Value, name: &str, byte
     opened
 }
 
-/// [`open_with_on`] for the file at `path`.
+/// [`open_with_on`] for the file at `path`. It opens as a document of its own ([`crate::closed_docs::opening_apart`]).
 fn import_from(app: &mut VectorcraftApp, p: &Value, path: &str, background: bool) -> Result<Value, String> {
+    crate::closed_docs::opening_apart(app, true, |app| import_apart(app, p, path, background))
+}
+
+/// [`import_from`], run as a request for a document of its own.
+fn import_apart(app: &mut VectorcraftApp, p: &Value, path: &str, background: bool) -> Result<Value, String> {
     let importer = p.get("importer").and_then(Value::as_str).ok_or("missing `importer` (see document.formats)")?;
     let plugin = vectorcraft_plugins::import::named(importer).map_err(|e| e.to_string())?;
     let importer = vectorcraft_plugins::export::format_id(plugin.id());
@@ -1284,7 +1289,7 @@ fn open_file_with(app: &mut VectorcraftApp, path: &str, background: bool, p: &Va
     }
     // A request with import options can open another document than the one being read.
     if fileio::gives_import_options(p) {
-        return crate::closed_docs::without_reading(app, path, |app| read_to_open(app, path, background, p));
+        return crate::closed_docs::opening_apart(app, true, |app| read_to_open(app, path, background, p));
     }
     if !being_read(app, path, canonical.as_deref()) {
         return read_to_open(app, path, background, p);
@@ -1292,7 +1297,7 @@ fn open_file_with(app: &mut VectorcraftApp, path: &str, background: bool, p: &Va
     // A file that was replaced since it was read is read again.
     let Some(outdated) = crate::opening::take_outdated(app, path, canonical.as_deref()) else { return Ok(Value::Null) };
     let r = read_to_open(app, path, background, p);
-    outdated.end(app, path, r.is_ok());
+    outdated.end(app, path, &r);
     r
 }
 
