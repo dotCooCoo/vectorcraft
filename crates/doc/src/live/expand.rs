@@ -721,8 +721,9 @@ impl<'a> Warper<'a> {
 }
 
 /// `to` (art standing in for `from`: its outlines, its art) with `from`'s name, visibility,
-/// transparency, opacity mask, marks of a graph's copy of a design and of a clipping path, and the
-/// effects that go on its pieces ([`dress_pieces`]).
+/// transparency, opacity mask, marks of a graph's copy of a design, of the type it shows
+/// ([`crate::NodeExtras::type_source`]) and of a clipping path, and the effects that go on its pieces
+/// ([`dress_pieces`]).
 fn carry_look(from: &Node, mut to: Node) -> Node {
     to.name = from.name.clone();
     to.visible = from.visible;
@@ -738,6 +739,9 @@ fn carry_look(from: &Node, mut to: Node) -> Node {
     }
     if from.extras().graph_design_art {
         to.extras_mut().graph_design_art = true;
+    }
+    if from.extras().type_source.is_some() {
+        to.extras_mut().type_source = from.extras().type_source;
     }
     if from.is_clipping_path() {
         to.set_clipping_path(true);

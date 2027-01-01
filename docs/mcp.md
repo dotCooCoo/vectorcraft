@@ -28797,8 +28797,12 @@ With the File Handling preference `warnTypeOverArtboardEdge` on (`prefs.set`; of
 pages or artboards (PDF, HP-GL, EMF, the raster formats, and EPS and SVG of chosen artboards) also give the ids of
 the type whose glyphs run over the edge of an artboard they are drawn on, where the part past the edge isn't drawn. The
 type is measured as drawn: its own effects applied (a 3D effect as its solid), where the group, envelope, blend or
-Repeat around it draws it, each run with its own stroke, and without its painted frame (of each copy) or the runs that
-paint nothing. A PDF with printer's marks measures against the bleed box, where it clips the art. WMF and CMX write the
+Repeat around it draws it with its own effects, each run with its own stroke, and without its painted frame (of each
+copy) or the runs that paint nothing. The steps of a blend and the copies of a Repeat or of a group's Transform effect
+count as the type they are drawn from, also when a hidden key of the blend holds that type. Each step and copy is
+measured on its own: type with one copy on the artboard and another past it is left out when the edge cuts neither. In a
+group with a 3D effect, type drawn at more than 64 places is measured as a whole. Hidden type counts where the export
+writes it. A PDF with printer's marks measures against the bleed box, where it clips the art. WMF and CMX write the
 art past the edge too and give no such warning. Type wholly off every artboard, cut only by its own clipping path or an
 opacity mask that clips (each glyph against it), or cut away by a compound shape or Pathfinder effect, is left out of
 it. With the preference off, no type is

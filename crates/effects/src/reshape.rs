@@ -4302,7 +4302,7 @@ fn outline_text_pieces<E>(
     let mut g = Node::group(n.id, children);
     {
         let mut extras = g.extras_mut();
-        extras.type_outlines = true;
+        (extras.type_outlines, extras.type_source) = (true, n.extras().type_source);
         if rows_as.is_some() {
             extras.type_rows_below = frame_count..frame_count + below_count;
         }
@@ -4419,7 +4419,10 @@ fn letters_to_fill<E>(
     let doc = symbols.map(SymbolBoxes::document);
     children.extend(frame_piece(n, doc, rows, reserve)?.map(|frame| hidden_frame(doc, frame)));
     let mut art = Node::group(n.id, children);
-    art.extras_mut().type_outlines = true;
+    {
+        let mut extras = art.extras_mut();
+        (extras.type_outlines, extras.type_source) = (true, n.extras().type_source);
+    }
     Ok(Some(art))
 }
 
@@ -8821,7 +8824,8 @@ pub(crate) fn keep_stroke_link(stroke: &mut Option<Node>, fills: bool) {
 }
 
 /// `art`, the art made of `n`, which is no group or layer, with `n`'s name, visibility, lock,
-/// transparency, opacity mask, mark of a graph's copy of a design and remaining (raster) effects
+/// transparency, opacity mask, marks of a graph's copy of a design and of the type it shows
+/// ([`vectorcraft_doc::NodeExtras::type_source`]) and remaining (raster) effects
 /// ([`crate::raster::on_art`]).
 pub(crate) fn dressed(mut art: Node, n: &Node) -> Node {
     art.name = n.name.clone();
@@ -8836,6 +8840,9 @@ pub(crate) fn dressed(mut art: Node, n: &Node) -> Node {
     art.extras_mut().design_mask_link = n.extras().design_mask_link;
     if n.extras().graph_design_art {
         art.extras_mut().graph_design_art = true;
+    }
+    if n.extras().type_source.is_some() {
+        art.extras_mut().type_source = n.extras().type_source;
     }
     art.appearance.effects = crate::raster::on_art(&n.appearance.effects, n.id.0);
     drop_idle_bevel(&mut art, n);

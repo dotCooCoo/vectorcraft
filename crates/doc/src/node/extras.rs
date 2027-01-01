@@ -311,6 +311,10 @@ pub struct NodeExtras {
     /// The group or layer that this object paints one fill or stroke of, in art evaluated for a writer
     /// that draws the outlines several of them share once. Copies keep it. Documents do not save it.
     pub paint_row_of: Option<NodeId>,
+    /// The type of the document that this type is a copy of, or that this art shows, while an export looks
+    /// for type that runs over the edge of an artboard: the steps of a blend and the copies of a Repeat have
+    /// no ids. Copies keep it. Documents do not save it.
+    pub type_source: Option<NodeId>,
     /// An open outline that an Effect › Pathfinder › Outline left, while an operation around its group
     /// takes shapes: a fill of the group fills it. Copies keep it. Documents do not save it.
     pub open_outline: bool,
@@ -598,6 +602,7 @@ pub(super) static NO_EXTRAS: NodeExtras = NodeExtras {
     clip_type_paint: false,
     shape_source: None,
     paint_row_of: None,
+    type_source: None,
     open_outline: false,
     woven: Vec::new(),
     hidden_text_strokes: false,

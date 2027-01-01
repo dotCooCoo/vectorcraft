@@ -863,9 +863,11 @@ fn type_images_art(doc: Option<&Document>, n: &Node) -> Option<Node> {
     Some(art)
 }
 
-/// Mark `art` as the outlines of type `n`.
+/// Mark `art` as the outlines of type `n`, which shows the type that `n` does
+/// ([`vectorcraft_doc::NodeExtras::type_source`]).
 fn mark_type_art(art: &mut Node, n: &Node) {
     art.extras_mut().type_outlines = true;
+    art.extras_mut().type_source = n.extras().type_source;
     raise_with(art, n);
 }
 
