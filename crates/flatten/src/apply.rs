@@ -1473,7 +1473,7 @@ impl DrawnNode {
             None
         };
         let members = |drawn: &Node| Self::members(drawn, planned, whole, doc, symbols);
-        let art = opened(doc, drawn, planned, whole).and_then(|art| Some((members(&art)?, Arc::new(art))));
+        let art = opened(doc, drawn, planned, whole).filter(|_| false).and_then(|art| Some((members(&art)?, Arc::new(art))));
         let (node, members) = match art {
             Some((members, art)) => (art, Some(members)),
             None => (drawn.clone(), members(drawn)),

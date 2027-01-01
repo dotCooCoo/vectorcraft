@@ -50,11 +50,12 @@ fn lies_in(images: &[Rect], area: Rect) -> bool {
     images.iter().filter(|image| area.inflate(2.5, 2.5).contains_rect(**image)).count() == 1
 }
 
-/// The middles of the pixels that [`changed`] counts.
-fn changed_pixels(a: &Rendered, b: &Rendered) -> Vec<Point> {
+/// The middles of the pixels that [`changed`] counts, each with the most that one of its channels changed.
+fn changed_pixels(a: &Rendered, b: &Rendered) -> Vec<(Point, u8)> {
     let places = (0..a.height).flat_map(|y| (0..a.width).map(move |x| (x, y)));
-    let moved = |&(x, y): &(u32, u32)| a.pixel(x, y).iter().zip(b.pixel(x, y)).any(|(p, q)| p.abs_diff(q) > 8);
-    places.filter(moved).map(|(x, y)| Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5)).collect()
+    let most = |x: u32, y: u32| a.pixel(x, y).iter().zip(b.pixel(x, y)).map(|(p, q)| p.abs_diff(q)).max().unwrap_or(0);
+    let middle = |x: u32, y: u32| Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+    places.map(|(x, y)| (middle(x, y), most(x, y))).filter(|(_, most)| *most > 8).collect()
 }
 
 /// The mean color of the nine pixels up to the middle of `square`.
@@ -296,8 +297,9 @@ fn flattened_groups_of_mixed_art_keep_their_look() {
             // The canvas clips each object on its own, so along the clipping path the ones under the top object show
             // through its soft edge. A region there has one color.
             let on_path = |p: Point| kind == "clipping" && (p.distance(Point::new(100.0, 100.0)) - 98.0).abs() < 1.0;
-            let moved: Vec<Point> = changed_pixels(&before, &picture(&s)).into_iter().filter(|p| !on_path(*p)).collect();
-            assert!(moved.is_empty(), "{what}: these pixels changed: {moved:?}");
+            let moved = changed_pixels(&before, &picture(&s)).into_iter().filter(|(p, by)| *by > if on_path(*p) { 64 } else { 8 });
+            let moved: Vec<(Point, u8)> = moved.collect();
+            assert!(moved.is_empty(), "{what}: these pixels changed by so much: {moved:?}");
             assert!(!divided || outlines(&s, ids[0]).contains(&over), "{what}: the rectangle did not stay whole");
             if kind == "plain" {
                 assert_eq!(region_gradients(&s, ids[0]).len(), 1, "{what}: the gradient did not stay whole");
