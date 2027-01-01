@@ -2033,6 +2033,7 @@ fn reveal_now(app: &mut VectorcraftApp, panel: String) {
         return;
     }
     app.dock_rt.reveal = None;
+    eprintln!("PROBE reveal_now {panel}: pending {} in view {}", app.dock_rt.visibility_pending, place_in_view(app, &panel));
     show_panels_for(app, &panel);
     if layout_of(&app.ui).opens_in_flyout(&panel) {
         app.ui.open_panel = Some(panel);
@@ -2630,6 +2631,7 @@ pub(crate) fn show(app: &mut VectorcraftApp, ui: &mut egui::Ui, shell: Option<&S
     // The window of a panel that a bar showed in this pass, while the panels are hidden, comes forward in the next one.
     let queued = app.dock_rt.queued_in_pass;
     let raise = app.dock_rt.raise.take_if(|_| !queued);
+    eprintln!("PROBE show: pass {} keeps_tools {keeps_tools} queued {queued} raise {raise:?} kept {:?}", ctx.cumulative_pass_nr(), app.dock_rt.raise);
     // A tab let go outside the window floats in the pass after its session ended.
     let drag_now = dock_drag(&ctx);
     let dragging = std::mem::replace(&mut app.dock_rt.dragged, drag_now) || drag_now;

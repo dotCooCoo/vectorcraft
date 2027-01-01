@@ -698,7 +698,7 @@ mod tests {
         assert!(app.flattener_preview.drawn.borrow().tex.is_some(), "the preview is drawn");
         let v = command(&mut app, &json!({"highlight": "allAffected"})).unwrap();
         assert_eq!(v["counts"]["allAffected"], 2);
-        assert_eq!(app.ui.open_panel.as_deref(), Some(ID));
+        assert!(crate::panel_docking::visible(&app, ID), "the command shows the panel");
         let FlattenerPreviewModel { shot, renderer, .. } = &mut app.flattener_preview;
         let shot = shot.as_ref().unwrap();
         let r = renderer.get_or_insert_with(Default::default);

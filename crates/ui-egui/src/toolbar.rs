@@ -1106,6 +1106,7 @@ fn no_options(tool: &str) -> String {
 /// A double click on `tool`'s button: opens its options ([`open_options`]). A tool without options does nothing more;
 /// any other error, such as the Artboard tool's with no document open, goes to the status line.
 pub(crate) fn double_click_options(app: &mut VectorcraftApp, tool: &str) {
+    eprintln!("PROBE double click {tool}");
     if let Err(e) = app.run("tool.options", json!({ "tool": tool }))
         && e != no_options(tool)
     {

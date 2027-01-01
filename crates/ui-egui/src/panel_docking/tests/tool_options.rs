@@ -36,9 +36,30 @@ fn double_click_after(h: &mut Harness, tool: &str, prepare: impl FnOnce(&Harness
     h.frame(vec![Event::PointerMoved(at), button(at, true)]);
     h.frame(vec![button(at, false)]);
     h.frame(vec![button(at, true)]);
+    let probe = |h: &Harness, what: &str| {
+        let found: Vec<_> = h
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.label() == Some(label) && node.toggled().is_some())
+            .map(|(id, node)| (*id, node.bounds()))
+            .collect();
+        eprintln!(
+            "PROBE {what}: pass {} at {at:?} shown {} open {:?} tool {} status {:?} nodes {found:?}",
+            h.ctx.cumulative_pass_nr(),
+            panels_shown(&h.app),
+            h.app.ui.open_panel,
+            h.app.session.tool_id(),
+            h.app.ui.status
+        );
+    };
+    probe(h, "second press");
     prepare(h);
     h.frame(vec![button(at, false)]);
-    h.frames(6);
+    probe(h, "second release");
+    for _ in 0..6 {
+        h.frames(1);
+        probe(h, "after");
+    }
     assert_eq!(h.app.session.tool_id(), tool, "the click chooses the tool");
 }
 

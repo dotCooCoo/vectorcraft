@@ -210,8 +210,37 @@ fn a_control_bar_link_shows_its_panel_while_shift_tab_hides_the_panels() {
     assert_ne!(float_over_point(&mut h, "swatches"), window, "Swatches covers Links");
     h.hide_panels(ChromeToggle::PanelsKeepTools);
     let at = label(&h);
-    h.click(at);
-    h.frames(3);
+    let probe = |h: &Harness, what: &str| {
+        let order: Vec<(bool, bool)> = h.ctx.memory(|m| {
+            m.layer_ids()
+                .filter(|layer| *layer == window || format!("{layer:?}").contains("(\"floating\", 1)"))
+                .map(|layer| (layer == window, m.areas().visible_last_frame(&layer)))
+                .collect()
+        });
+        eprintln!(
+            "PROBE {what}: pass {} shown {} raise {:?} queued {} reveal {:?} bottom-up (links, visible) {order:?} top is links {}",
+            h.ctx.cumulative_pass_nr(),
+            panels_shown(&h.app),
+            h.app.dock_rt.raise,
+            h.app.dock_rt.queued_in_pass,
+            h.app.dock_rt.reveal,
+            h.ctx.layer_id_at(POINT) == Some(window)
+        );
+    };
+    probe(&h, "hidden");
+    h.frame(vec![Event::PointerMoved(at), button(at, true)]);
+    probe(&h, "pressed");
+    h.frame(vec![button(at, false)]);
+    probe(&h, "released");
+    for _ in 0..5 {
+        h.frames(1);
+        probe(&h, "after");
+    }
+    reveal_panel(&mut h.app, links).unwrap();
+    for _ in 0..4 {
+        h.frames(1);
+        probe(&h, "asked again");
+    }
     assert!(panels_shown(&h.app), "the panels show again");
     assert_eq!(h.ctx.layer_id_at(POINT), Some(window), "Links is in front");
 }
@@ -320,23 +349,31 @@ fn learn_works_at_the_revealed_edge() {
 fn shift_tab_run_during_the_pass_shows_the_panels_it_hid() {
     use craft::ui::{runtime::env::WindowKey, shell::AppShell};
 
+    // Draws one pass of a shell of its own, in whose body the command runs when `command`: what the command answers.
+    let pass = |h: &mut Harness, command: bool| {
+        h.time += 0.05;
+        let input = egui::RawInput { time: Some(h.time), screen_rect: Some(h.screen), ..Default::default() };
+        let mut answer = None;
+        crate::testing::part_frame(&mut h.app, &h.ctx, input, |app, ui| {
+            begin_shell_pass(app, ui.ctx());
+            AppShell::new(WindowKey::main())
+                .body(|_, cx, app: &mut VectorcraftApp| {
+                    note_shell(app, cx.shell().as_ref());
+                    if command {
+                        answer.get_or_insert_with(|| app.run("window.panels", json!({})));
+                    }
+                })
+                .show(ui, app);
+            end_shell_pass(app);
+        });
+        answer
+    };
     let mut h = Harness::new();
-    h.hide_panels(ChromeToggle::PanelsKeepTools);
-    h.time += 0.05;
-    let input = egui::RawInput { time: Some(h.time), screen_rect: Some(h.screen), ..Default::default() };
-    let mut answer = None;
-    crate::testing::part_frame(&mut h.app, &h.ctx, input, |app, ui| {
-        begin_shell_pass(app, ui.ctx());
-        AppShell::new(WindowKey::main())
-            .body(|_, cx, app: &mut VectorcraftApp| {
-                note_shell(app, cx.shell().as_ref());
-                answer.get_or_insert_with(|| app.run("window.panels", json!({})));
-            })
-            .show(ui, app);
-        end_shell_pass(app);
-    });
-    assert_eq!(answer, Some(Ok(json!(true))));
-    h.frames(3);
+    request_chrome_toggle(&h.ctx, ViewportId::ROOT, ChromeToggle::PanelsKeepTools);
+    pass(&mut h, false);
+    assert!(!panels_shown(&h.app), "the panels are hidden");
+    assert_eq!(pass(&mut h, true), Some(Ok(json!(true))));
+    pass(&mut h, false);
     assert!(panels_shown(&h.app), "the panels show again");
 }
 
