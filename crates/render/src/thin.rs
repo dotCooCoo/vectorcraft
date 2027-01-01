@@ -67,8 +67,11 @@ const CURVE_PARTS: u32 = 8;
 /// folds over itself can have a hundred for each edge.
 const MAX_CROSSINGS: usize = 1;
 
-/// The most comparisons of two lines, for each line of a path, to count its crossings.
+/// The most comparisons of two edges or parts of edges, for each edge of a path, to count its crossings.
 const MAX_COMPARED: usize = 1024;
+
+/// How often two curves are halved, counted together, to see whether they cross.
+const MAX_HALVINGS: u32 = 12;
 
 /// The most anchors of a shape that can be a [`Strip`].
 const MAX_STRIP_ANCHORS: usize = 16;
@@ -648,59 +651,117 @@ fn cleaned(path: &BezPath, rings: &[Ring], rule: FillRule) -> Option<BezPath> {
     craft_pathops::try_normalize(&PathData::from_bezpath(path), rule).ok().map(|clean| clean.to_bezpath())
 }
 
-/// Do the edges of `rings`, the subpaths of `path`, cross at most [`MAX_CROSSINGS`] times for each edge? A
-/// curve counts as one edge and is compared as [`CURVE_PARTS`] lines. Also no when finding out takes more than
-/// [`MAX_COMPARED`] comparisons for each line.
+/// Do at most [`MAX_CROSSINGS`] pairs of edges for each edge of `rings`, the subpaths of `path`, cross? Also no
+/// when finding out takes more than [`MAX_COMPARED`] comparisons for each.
 fn crosses_seldom(path: &BezPath, rings: &[Ring]) -> bool {
-    let (mut edges, mut lines) = (0_usize, Vec::new());
+    let mut edges = Vec::new();
     for ring in rings {
-        for edge in closed(path, ring).segments() {
-            edges += 1;
-            let parts = if matches!(edge, PathSeg::Line(_)) { 1 } else { CURVE_PARTS };
-            let at = |i: u32| edge.eval(f64::from(i) / f64::from(parts));
-            lines.extend((0..parts).map(|i| Line::new(at(i), at(i + 1))));
-        }
+        edges.extend(closed(path, ring).segments());
     }
-    let comparisons = lines.len().saturating_mul(MAX_COMPARED);
-    crossings_within(lines, edges.saturating_mul(MAX_CROSSINGS), comparisons)
+    let count = edges.len();
+    crossings_within(edges, count.saturating_mul(MAX_CROSSINGS), count.saturating_mul(MAX_COMPARED))
 }
 
-/// Do at most `most` pairs of `lines` [`cross`]? Also no when finding out takes more than `comparisons`.
-fn crossings_within(mut lines: Vec<Line>, mut most: usize, mut comparisons: usize) -> bool {
-    let whole = lines.iter().map(|l| l.bounding_box()).reduce(|a, b| a.union(b)).unwrap_or_default();
-    let (across, down) = lines.iter().fold((0.0, 0.0), |(x, y), l| (x + (l.p1.x - l.p0.x).abs(), y + (l.p1.y - l.p0.y).abs()));
-    // Each line is compared with those that start within it along one axis: the one on which fewer do.
+/// Do at most `most` pairs of `edges` [`cross`]? Also no when finding out takes more than `comparisons`.
+fn crossings_within(edges: Vec<PathSeg>, mut most: usize, mut comparisons: usize) -> bool {
+    let mut edges: Vec<(Rect, PathSeg)> = edges.into_iter().map(|edge| (hull(edge), edge)).collect();
+    let whole = edges.iter().map(|(b, _)| *b).reduce(|a, b| a.union(b)).unwrap_or_default();
+    let (across, down) = edges.iter().fold((0.0, 0.0), |(x, y), (b, _)| (x + b.width(), y + b.height()));
+    // Each edge is compared with those that start within it along one axis: the one on which fewer do.
     if across * whole.height() > down * whole.width() {
-        let turned = |p: Point| Point::new(p.y, p.x);
-        for l in &mut lines {
-            *l = Line::new(turned(l.p0), turned(l.p1));
+        for (b, _) in &mut edges {
+            *b = Rect::new(b.y0, b.x0, b.y1, b.x1);
         }
     }
-    let mut lines: Vec<(Rect, Line)> = lines.into_iter().map(|l| (l.bounding_box(), l)).collect();
-    lines.sort_by(|(a, _), (b, _)| a.x0.total_cmp(&b.x0));
-    for (i, (a, line)) in lines.iter().enumerate() {
-        for (b, other) in lines[i + 1..].iter().take_while(|(b, _)| b.x0 <= a.x1) {
+    edges.sort_by(|(a, _), (b, _)| a.x0.total_cmp(&b.x0));
+    for (i, (a, edge)) in edges.iter().enumerate() {
+        for (b, other) in edges[i + 1..].iter().take_while(|(b, _)| b.x0 <= a.x1) {
             let Some(left) = comparisons.checked_sub(1) else { return false };
             comparisons = left;
-            if b.y0 <= a.y1 && a.y0 <= b.y1 && cross(*line, *other) {
-                let Some(left) = most.checked_sub(1) else { return false };
-                most = left;
+            if b.y0 > a.y1 || a.y0 > b.y1 {
+                continue;
             }
+            let Some(crossing) = cross(*edge, *other, MAX_HALVINGS, &mut comparisons) else { return false };
+            let Some(left) = most.checked_sub(usize::from(crossing)) else { return false };
+            most = left;
         }
     }
     true
 }
 
-/// Do `a` and `b` pass through each other, or lie on each other along a part of their length? Lines that only
-/// touch, as at a corner of a path, do not.
-fn cross(a: Line, b: Line) -> bool {
-    let side = |l: Line, p: Point| (l.p1 - l.p0).cross(p - l.p0);
-    let (ends_a, ends_b) = ([side(b, a.p0), side(b, a.p1)], [side(a, b.p0), side(a, b.p1)]);
+/// Do `a` and `b` pass through each other, or lie on each other along a part of their length? Edges that only
+/// touch, as at a corner of a path, do not. Curves are halved, up to `halvings` times, while the lines between
+/// their ends leave that open. `None` when it takes more than `comparisons` of their halves.
+fn cross(a: PathSeg, b: PathSeg, halvings: u32, comparisons: &mut usize) -> Option<bool> {
+    let (bow_a, bow_b) = (bow(a), bow(b));
+    let (line_a, line_b) = (Line::new(a.start(), a.end()), Line::new(b.start(), b.end()));
+    if halvings == 0 || bow_a + bow_b == 0.0 {
+        return Some(lines_cross(line_a, line_b));
+    }
+    if [b.start(), b.end()].iter().any(|end| [a.start(), a.end()].contains(end)) {
+        return Some(a == b || a == b.reverse());
+    }
+    let shared = hull(a).intersect(hull(b));
+    if shared.width() < 0.0 || shared.height() < 0.0 {
+        return Some(false);
+    }
+    let (ends_a, ends_b) = (sides(line_b, line_a), sides(line_a, line_b));
+    let apart = |[p, q]: [f64; 2], off: f64, l: Line| p.abs().min(q.abs()) > off * (l.p1 - l.p0).hypot();
+    let opposite = |[p, q]: [f64; 2]| p * q < 0.0;
+    // Each curve stays within its bow of its line. So two curves cross when the ends of each lie on both sides
+    // of the other, and do not when both ends of one lie on one side.
+    if opposite(ends_a) && opposite(ends_b) && apart(ends_a, bow_b, line_b) && apart(ends_b, bow_a, line_a) {
+        return Some(true);
+    }
+    let bows = bow_a + bow_b;
+    if (!opposite(ends_a) && apart(ends_a, bows, line_b)) || (!opposite(ends_b) && apart(ends_b, bows, line_a)) {
+        return Some(false);
+    }
+    let (curve, other) = if bow_a > bow_b { (a, b) } else { (b, a) };
+    let (first, second) = curve.subdivide();
+    for half in [first, second] {
+        *comparisons = comparisons.checked_sub(1)?;
+        if cross(half, other, halvings - 1, comparisons)? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// [`cross`] for lines.
+fn lines_cross(a: Line, b: Line) -> bool {
+    let (ends_a, ends_b) = (sides(b, a), sides(a, b));
     if ends_a == [0.0; 2] {
         let shared = a.bounding_box().intersect(b.bounding_box());
         return shared.width() > 0.0 || shared.height() > 0.0;
     }
     ends_a[0] * ends_a[1] < 0.0 && ends_b[0] * ends_b[1] < 0.0
+}
+
+/// How far the ends of `of` lie from the line through `line`, times its length: positive on one side of it and
+/// negative on the other.
+fn sides(line: Line, of: Line) -> [f64; 2] {
+    [of.p0, of.p1].map(|p| (line.p1 - line.p0).cross(p - line.p0))
+}
+
+/// How far `edge` is from the line between its ends, at most.
+fn bow(edge: PathSeg) -> f64 {
+    let bend = |a: Point, b: Point, c: Point| ((a - b) + (c - b)).hypot();
+    match edge {
+        PathSeg::Line(_) => 0.0,
+        PathSeg::Quad(q) => 0.25 * bend(q.p0, q.p1, q.p2),
+        PathSeg::Cubic(c) => 0.75 * bend(c.p0, c.p1, c.p2).max(bend(c.p1, c.p2, c.p3)),
+    }
+}
+
+/// A box that holds `edge`.
+fn hull(edge: PathSeg) -> Rect {
+    let ends = Rect::from_points(edge.start(), edge.end());
+    match edge {
+        PathSeg::Line(_) => ends,
+        PathSeg::Quad(q) => ends.union_pt(q.p1),
+        PathSeg::Cubic(c) => ends.union_pt(c.p1).union_pt(c.p2),
+    }
 }
 
 /// Could `path`, filled by `rule`, have a thin shape once its fill is resolved? `rings` and `shapes` are
