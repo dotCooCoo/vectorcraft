@@ -10937,7 +10937,7 @@ the first, or at the end without `at`. `command` is a Command Palette result's i
 `plugin:<id>`, `effect:<id>` or `panel:<id>`. It can also be a menu bar item's: a command's id, a space and the item's
 params as JSON with no spaces (`object.align {"horizontal":"left"}`), or, for an item that is not built yet, `menu:`
 and its English menu path (`menu:Object › Path › New Item…`), whose button is dimmed until the item is built. The Add Menu Item
-submenu of the Add Tool… menu lists the menu bar's items. `toolbar.removeCommand {command, toolbar}` takes a button off. Both
+submenu of the Add Tool… menu lists the menu bar's items in the groups the menu bar has them in. `toolbar.removeCommand {command, toolbar}` takes a button off. Both
 answer with the toolbar's command buttons, and `window.toolbar.list` reports `commands` for each toolbar. A missing
 `toolbar` is an error for both and changes nothing. For `toolbar.addCommand`, an unknown command, a tool, a command
 that needs params a click does not give (`toolbar.addTool`) or an `at` past the end is also an error and changes
@@ -10980,13 +10980,14 @@ The Properties panel keeps its Quick Actions for each kind of selection: `multip
 (a path or a compound path), `group`, `type`, `image` (an image or a placed document), `blend`, `symbol` and `other`.
 A kind the user has not changed shows the default Quick Actions. The More Quick Actions button (…) after them opens
 a menu. The menu lists the default Quick Actions the selection offers that were removed, then every Object menu item,
-and Type menu item for a selection that holds type, that acts on the selection and is on in the menu bar. Each
-command appears once. The Image Trace button of one image and the Embed and Unembed… buttons of several images
+and Type menu item for a selection that holds type, that acts on the selection and is on in the menu bar, with the
+menu bar's dividers between their groups. Each command appears once. The Image Trace button of one image and the Embed and Unembed… buttons of several images
 stand before the Quick Actions.
 The Global Edit controls stand after the Quick Actions. These fixed controls can't be moved or removed, and
 `ui.quickActions.list` leaves them out of `actions`. More Quick Actions leaves out the Type menu's font lists and
-the commands of installed plug-ins. A click on a row runs it, and its Add to Quick Actions submenu adds a row's
-command to the Quick Actions. The Tools submenu of Add to Quick Actions lists every tool under the headings of
+the commands of installed plug-ins. Clicking a command row runs it. Clicking an enabled command row in Add to
+Quick Actions adds it; a row whose command can't be added is dimmed.
+The Tools submenu of Add to Quick Actions lists every tool under the headings of
 the Add Tool… menu of a toolbar made with New Toolbar, and a click adds a button that chooses the tool. An added
 command from a submenu shows the innermost submenu's translated name before its own, as in “Slice: Make”. A Quick
 Actions button's context menu has Move Left, Move Right and Remove from Quick Actions. The More Quick Actions menu's
@@ -11011,8 +11012,9 @@ headless automation refuses them.
   arrangement for that kind, even if the visible buttons stayed the same.
 - `ui.quickActions.list {}` answers
   `{kind, changed, actions: [{command, label}], more: [{command, label, shown, addable}], tools: [{command, label,
-  shown, addable}]}`: the buttons the panel shows, the rows of the More Quick Actions menu and the tools of its Tools
-  submenu. `actions[].label` is the button's label. `shown` is true for a command or tool the Quick Actions show
+  shown, addable}]}`. The `more` list contains the More Quick Actions commands and leaves out submenus, dividers,
+  and headings. `actions` lists the buttons the panel shows, and `tools` lists the Tools submenu's tools.
+  `actions[].label` is the button's label. `shown` is true for a command or tool the Quick Actions show
   already, and `addable` is true for a command Add to Quick Actions can add. For one selected
   image, Object › Image Trace › Make counts as shown, since the Image Trace button before the Quick Actions runs it.
   `addable` is false for every command while the kind holds 64 commands. The answer is the selection's also with the
@@ -15926,9 +15928,10 @@ flattens transparency for a print job, a PDF or an EPS, and each pass that makes
 objects. In an export that writes opacity masks, the objects in a mask count in each step and cell that draws it. The
 effects in the art of symbol instances outside these objects may make another 4,000,000, and those of all other objects
 4,000,000 as well. Groups and layers whose effects are applied before the raster effects in them become images, and the
-opacity masks and pattern tiles prepared after that, each have limits of their own of the same size. A mask that several
-objects share counts for each of them. An object that does not fit, such as a
-symbol instance, an envelope, a blend, a repeat or a group with effects, is written without the effects and copies that
+opacity masks and pattern tiles prepared after that, each have limits of their own of the same size. So do the effects in
+the art that brushes draw, for all the brushed strokes a file writes together. Strokes that draw the same art in the same
+place count once. On separations, brush art that does not fit is written without its color adjustments too. A mask that
+several objects share counts for each of them. An object that does not fit, such as a symbol instance, an envelope, a blend, a repeat or a group with effects, is written without the effects and copies that
 it and the objects in it have, and so are the later objects whose copies count toward the same limit. The clipping
 paths in it then clip without the copies too, and so do those in symbols that are drawn inline in type. The clipping
 paths in placed files share a limit of the same size and count at each place that shows the file. When their copies do
@@ -17347,12 +17350,12 @@ brushed stroke grows by the room its brushes can paint in, measured from their d
 settings: the largest nib or bristle size, the largest scatter offset and copy, and the size of the brush's art and
 tiles, corner tiles included. That room is at least 16 times the object's widest stroke (at least 1 pt) plus 8 pt, and
 at most 4,000,000 pt, and it grows with the sharpest corner a brushed stroke turns at, where the edges of brush art run
-on to a point. Live effects inside a brush's art are not counted. The box of an instance whose art holds brushed
+on to a point. Exports and printing add what live effects in the brush's art paint past that room. The box of an instance whose art holds brushed
 strokes grows by the room of the brushes in its art at the size the instance places them, and the box of an object that
 holds brushed objects by the largest such room among them (of a clip group, only its clipping path counts). Print with
 Ignore Artboards frames the page around the art with the same room for brushed objects and for instances whose art holds
-brushed strokes. The SVG of an artboard also keeps an object whose effects paint onto the artboard, and an object that
-holds an instance when the effects in the symbol's art, or the instance's own, paint onto it.
+brushed strokes, and warns when the page may cut off live effects in brush art that can't be measured. The SVG of an
+artboard also keeps an object whose effects paint onto the artboard, and an object that holds an instance when the effects in the symbol's art, or the instance's own, paint onto it.
 
 ## Expand
 
@@ -21330,8 +21333,10 @@ folder row, all groups at once (those the find field and Show Swatch Kinds leave
 selects the group; on, each color group is a folder that a
 click or Enter opens, with Back to return), `toolStripsInRow` (off by default:
 on, a tool group torn off a toolbar opens as one row of tools; strips already open keep their layout), `addToolSubmenus`
-(off by default. When enabled, the Add Tool… menu of a toolbar made with New Toolbar lists any available Remove Tool
-and Remove Command entries first, followed by the Add Tool, Add Command, and Add Menu Item submenus), `menuToggleCheckmarks` (Use Checkmarks for Menu Toggles, off by default.
+(on by default: the Add Tool… menu of a toolbar made with New Toolbar lists any available Remove Tool and Remove
+Command entries first, followed by the Add Tool, Add Command, and Add Menu Item submenus, and Add Tool has a submenu of
+tools for each heading; off, the menu lists every tool under its heading. Preferences saved before `defaultsVersion` 3
+switch to on once), `menuToggleCheckmarks` (Use Checkmarks for Menu Toggles, off by default.
 When enabled, menu toggles whose labels normally change with state use fixed labels. A checkmark shows that the setting is on.
 For example, Show Grid stays labeled Show Grid while the grid is visible), `windowPanelsInOneList` (Show All Panels in
 One List, off by default: the Window menu keeps specialized panels in the submenus Color Tools, Object Tools, Images,
@@ -31281,11 +31286,27 @@ paragraph of that object begins, and two entries for one paragraph with other va
 The whole change is one edit: each type object's paragraph styles are rebuilt once, and a threaded story flows through
 its frames again once, however many of its paragraphs change, where one `text.setFormat {ids, start, end}` for each
 paragraph flows it again after every paragraph. When no paragraph's indents change, the command records no edit and no
-undo step. It returns `{ids}`, the type objects the entries name. The Tabs panel's indent markers use it when the
-paragraphs they move have indents of their own, inside a `command.batch` that names the undo step after the marker.
+undo step. It returns `{ids}`, the type objects the entries name.
 
 ```json
 {"name":"run_command","arguments":{"command":"text.setFormat","params":{"paragraphIndents":[{"id":12,"start":0,"firstLineIndent":36},{"id":12,"start":40,"leftIndent":24,"firstLineIndent":12}]}}}
+```
+
+`text.setFormat {leftIndentPosition?, firstLinePosition?, moveFirstLine?}` puts the indent markers of the Tabs ruler at a
+place, in points from 0 to 100000 from the text's edge, in every paragraph the call targets, and gives each paragraph
+indents of its own from it. `leftIndentPosition` is where the left indent goes, with the indent of the paragraph's list
+level included. The first line stays where it is, or moves by as much with `moveFirstLine: true`. `firstLinePosition` is
+where the first line starts, whatever the left indent. An indent that would go past 1296 points either way stops there.
+The call fails and changes nothing when it gives `leftIndentPosition` with `leftIndent` or `firstLineIndent`,
+`firstLinePosition` with `firstLineIndent` or with `moveFirstLine: true`, or `moveFirstLine: true` without
+`leftIndentPosition`. The Tabs panel's indent markers use these positions when the paragraphs they move have indents or
+list levels of their own: a drag sends them inside a `command.batch` that names the undo step after the marker, and the
+X field previews `text.setFormat` itself. A recorded action therefore puts the marker at the same place in the
+paragraphs that are selected when it plays. An action recorded earlier with `paragraphIndents` still changes the
+paragraphs it names.
+
+```json
+{"name":"run_command","arguments":{"command":"text.setFormat","params":{"ids":[12],"firstLinePosition":36}}}
 ```
 
 The single-value form of `text.setFormat` fails, naming the key, when a number such as `leftIndent` or `baselineShift` is
@@ -34284,7 +34305,9 @@ Tools:
   one beside it) where it touches them, with `path.insertAnchor` at that point, so the segments are split without
   changing their shape; the anchors and the circle are one `command.batch` undo step, and one Undo removes all of them.
   When a touched path was not selected, a `select.set` step puts the selection back before the circle is drawn, so
-  Draw Behind places the circle behind the objects that were selected.
+  Draw Behind with a selection places the circle directly behind the backmost selected object in its layer or group.
+  In Draw Normal the circle goes where new art goes (the isolated container, else the current layer).
+  Restoring the selection preserves the current layer.
   A touch within 0.05 screen pixels of an existing anchor adds no anchor there; when neither touch adds one, only the
   circle is drawn. Alt (Option on macOS) held at the release turns `addPoints` the other way for that circle, and a
   dot right of and below the pointer shows while it is in effect, following Alt as it is pressed and let go.
@@ -34306,7 +34329,11 @@ Tools:
   cannot take (locked or hidden) shows why and leaves OK off; a radius outside 0.01 to
   1000000 pt, typed or set, shows the range of each field and leaves OK off, except the radius the dialog opened with.
   `ui.dialog.set` gives an error for a diameter or radius that is not a number. OK draws the circle in one undo
-  step with `shape.circleThroughPoints` and adds no anchor points, even with Add Points to Existing Paths on.
+  step with `shape.circleThroughPoints`. When `addPoints` was in effect at the click's release (Alt turns it the other
+  way there too), OK also adds the anchor points where the circle it draws touches the segments, in one `command.batch`
+  as described above; the preview shows only the circle. If a path that would get an anchor point is outside isolation,
+  the dialog shows “the object is outside the isolated group”. For a locked or hidden path or a locked guide, it shows
+  “the path is locked or hidden”. Either note leaves OK off, and a direct draw also refuses with the same note.
   With `autoUpdateDefault` on, OK also sets `radius` to the given radius if it is in that range.
   Cancel draws nothing, leaves no undo step and keeps the first segment picked.
 - **Trim at Crossings Tool** (`trimAtCrossings`): removes stretches of paths between the places where they are crossed,
