@@ -110,21 +110,27 @@ struct Checking {
     copied: bool,
 }
 
-/// A version of the document's own file, told without reading it.
+/// A version of the document's own file.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Default)]
 struct OwnVersion {
     /// Its stamp, which the save compares before the write starts; `None` when no file was there.
     stamp: Option<FileStamp>,
-    /// The same version, which the writer compares just before it replaces the file ([`OwnTarget::for_compared`]).
+    /// The same version, which the writer compares just before it replaces the file ([`OwnTarget::for_compared`]). It
+    /// tells its contents when they are known or may be read: an edit can keep the size and the time of the file.
     file: Option<OwnFile>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl OwnVersion {
-    /// The version at `path` now.
-    fn at(path: &Path) -> Self {
-        Self { stamp: FileStamp::at(path), file: OwnFile::now(&path.to_string_lossy()) }
+    /// The version at `path` as a save starts to compare it with `known`, the one that the app last read or wrote.
+    fn at_comparison(path: &Path, known: Option<&OwnFile>) -> Self {
+        Self { stamp: FileStamp::at(path), file: OwnFile::now_compared(&path.to_string_lossy(), known) }
+    }
+
+    /// The version at `path` as the changed-on-disk question about it opens.
+    fn at_question(path: &Path) -> Self {
+        Self { stamp: FileStamp::at(path), file: OwnFile::now_with_contents(&path.to_string_lossy()) }
     }
 }
 
@@ -138,6 +144,17 @@ struct ComparedFile {
 
 #[cfg(target_arch = "wasm32")]
 type ComparedFile = std::convert::Infallible;
+
+/// What a save compared of its document's own file, which the save panel named, for the write that the OK of a question
+/// runs: the save ended with that question, whose OK starts the save again with the file's path alone.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+struct PickedOwn {
+    /// The document, by its uid.
+    uid: u64,
+    question: SaveQuestion,
+    file: ComparedFile,
+}
 
 /// The name of the thread on which the watcher compares a file and then wakes the app.
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -307,10 +324,13 @@ pub(crate) struct Saves {
     /// The steps the flows gave once their comparisons answered, which wait for the next [`pump`].
     #[cfg(not(target_arch = "wasm32"))]
     ready: HashMap<u64, SaveStep<SaveKey>>,
-    /// The version of a document's own file that the save panel named and that was compared or asked about, for the
-    /// write that follows the dialogs which the pick opened ([`finish_picked`]).
+    /// What the saves that ended with a question compared, one for each open question of a save whose panel named the
+    /// document's own file ([`note_picked_own`]). No other save of the document takes it.
     #[cfg(not(target_arch = "wasm32"))]
-    picked_own: HashMap<u64, ComparedFile>,
+    picked_own: Vec<PickedOwn>,
+    /// The one of the question whose OK runs now ([`with_picked_own`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    answered_own: Option<PickedOwn>,
     /// A comparison's save waited in the last pass for a dialog, a file picker or a gesture in
     /// another document: [`after_ui`] asks for a frame once it no longer has to.
     #[cfg(not(target_arch = "wasm32"))]
@@ -375,7 +395,9 @@ impl Saves {
             #[cfg(not(target_arch = "wasm32"))]
             ready: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
-            picked_own: HashMap::new(),
+            picked_own: Vec::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            answered_own: None,
             #[cfg(not(target_arch = "wasm32"))]
             held: false,
             #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -437,9 +459,26 @@ impl Saves {
         self.watch.forget(&save_key(uid));
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.picked_own.remove(&uid);
+            self.picked_own.retain(|own| own.uid != uid);
             self.drop_check(uid);
         }
+    }
+
+    /// Keeps `own` until its question is answered, in place of what an earlier save left for that question.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn keep_picked(&mut self, own: PickedOwn) {
+        self.picked_own.retain(|kept| kept.question != own.question);
+        self.picked_own.push(own);
+    }
+
+    /// Notes that document `uid`'s file at `path` has other contents than the app knows, under the stamp that the app
+    /// knows. The next comparison finds a difference → `false` when it would not.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn note_edited(&mut self, uid: u64, path: &Path) -> bool {
+        // A file never has the stamp of its folder.
+        let folder = path.parent().and_then(|folder| folder.metadata().ok()).map(|folder| FileStamp::of(&folder));
+        self.watch.known_stamp_only_as(save_key(uid), path, folder);
+        folder.is_some()
     }
 
     /// Whether anything is recorded of document `uid`'s saves.
@@ -766,6 +805,8 @@ pub(crate) fn run_answered(
     stays: bool,
     ok: impl FnOnce(&mut VectorcraftApp) -> Result<Value, String>,
 ) -> Result<Value, String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let ok = |app: &mut VectorcraftApp| with_picked_own(app, question, stays, ok);
     let Some((uid, follow)) = take_asked(app, question) else { return ok(app) };
     let r = background::ahead(app, ok);
     if stays && r.is_err() {
@@ -776,9 +817,35 @@ pub(crate) fn run_answered(
     r
 }
 
-/// Drops what follows the save that left `question` behind: it closed without an OK.
+/// Runs `ok`, the save that the OK of `answered` runs, with what the save that asked it compared
+/// ([`compared_or_picked`]). When `ok` ends with another question, that one keeps it. With `stays`, an error leaves it
+/// for the next OK of `answered`.
+#[cfg(not(target_arch = "wasm32"))]
+fn with_picked_own(
+    app: &mut VectorcraftApp,
+    answered: SaveQuestion,
+    stays: bool,
+    ok: impl FnOnce(&mut VectorcraftApp) -> Result<Value, String>,
+) -> Result<Value, String> {
+    let picked = app.saves.picked_own.iter().position(|own| own.question == answered).map(|at| app.saves.picked_own.remove(at));
+    let outer = std::mem::replace(&mut app.saves.answered_own, picked.clone());
+    let r = ok(app);
+    let left = std::mem::replace(&mut app.saves.answered_own, outer);
+    let kept = match &r {
+        Ok(reply) => left.and_then(|own| Some(PickedOwn { question: question(app, own.uid, reply)?, ..own })),
+        Err(_) => picked.filter(|_| stays),
+    };
+    if let Some(own) = kept {
+        app.saves.keep_picked(own);
+    }
+    r
+}
+
+/// Drops what follows the save that left `question` behind, and what that save compared: it closed without an OK.
 pub(crate) fn drop_asked(app: &mut VectorcraftApp, question: SaveQuestion) {
     drop(take_asked(app, question));
+    #[cfg(not(target_arch = "wasm32"))]
+    app.saves.picked_own.retain(|own| own.question != question);
 }
 
 /// Whether document `uid`'s save ended with a question that something waits to follow ([`SaveQuestion`]).
@@ -1433,7 +1500,8 @@ fn next_step(app: &mut VectorcraftApp, uid: u64) -> Option<SaveStep<SaveKey>> {
     }
     let Saves { flows, watch, .. } = &mut app.saves;
     let step = flows.get_mut(&uid)?.take_pick(app.host.files(), watch)?;
-    let own = app.session.documents().iter().find(|d| d.uid == uid).and_then(|d| d.path.as_deref());
+    let document = app.session.documents().iter().find(|d| d.uid == uid);
+    let own = document.and_then(|d| d.path.as_deref());
     #[cfg(test)]
     let step = {
         // A pick of another file compares nothing.
@@ -1451,7 +1519,8 @@ fn next_step(app: &mut VectorcraftApp, uid: u64) -> Option<SaveStep<SaveKey>> {
         && let Some(done) = done.get_mut(&uid)
     {
         // The pick named the document's own file, whose comparison starts or answers with this pick.
-        done.compared = own.map(|p| OwnVersion::at(Path::new(p))).unwrap_or_default();
+        let known = document.and_then(|d| d.own_file());
+        done.compared = own.map(|p| OwnVersion::at_comparison(Path::new(p), known.as_ref())).unwrap_or_default();
     }
     if matches!(step, SaveStep::Picking) {
         // The pick named the document's own file: the flow compares it before it writes or asks.
@@ -1504,7 +1573,8 @@ fn compare_again(app: &mut VectorcraftApp, uid: u64, write: SaveStep<SaveKey>, s
     let Some(done) = app.saves.done.get_mut(&uid) else { return write };
     let (path, target) = (path.clone(), *target);
     let document = done.document.clone();
-    done.compared = OwnVersion::at(&path);
+    let known = app.session.documents().iter().find(|d| d.uid == uid).and_then(|d| d.own_file());
+    done.compared = OwnVersion::at_comparison(&path, known.as_ref());
     let compare = compare_for(Some(&path.to_string_lossy()));
     // A file named in the save panel is given to the flow as that panel's answer, so no panel opens.
     let picked = ScriptedFiles::answering([Picked::Saved { path: path.clone(), file_type: *file_type }]);
@@ -1529,8 +1599,8 @@ struct Overtaken<'a> {
     plan: &'a SavePlan,
     params: &'a Value,
     retry: Option<super::read_only_save::Retry>,
-    /// The file it compared.
-    path: PathBuf,
+    /// The file it compared, with the version that it may replace.
+    file: &'a ComparedFile,
     /// It runs the write of its document's flow.
     flow: bool,
     /// Its write has ended ([`go_on_overtaken`]): the document need not be in front, and a dialog or a drag can be in
@@ -1543,7 +1613,7 @@ struct Overtaken<'a> {
 /// writes over an unchanged file and asks about a changed one. Its write has what [`take_allowance`] gives now.
 #[cfg(not(target_arch = "wasm32"))]
 fn compare_overtaken(app: &mut VectorcraftApp, uid: u64, save: Overtaken<'_>) -> Result<Value, String> {
-    let Overtaken { plan, params, retry, path, flow, later } = save;
+    let Overtaken { plan, params, retry, file, flow, later } = save;
     if !flow {
         let start = Start {
             mode: plan.mode,
@@ -1564,10 +1634,10 @@ fn compare_overtaken(app: &mut VectorcraftApp, uid: u64, save: Overtaken<'_>) ->
         done.allowance = allowance;
     }
     let started = crate::export_progress::now(app);
-    let write = SaveStep::Write { key: save_key(uid), path: path.clone(), target: SaveTarget::InPlace, file_type: None };
+    let write = SaveStep::Write { key: save_key(uid), path: file.path.clone(), target: SaveTarget::InPlace, file_type: None };
     let step = compare_again(app, uid, write, started);
     crate::autosave::compares_again(app, uid);
-    after_start(app, uid, step, (path, started), later)
+    after_start(app, uid, step, (file.path.clone(), started), later)
 }
 
 /// Goes on with document `uid`'s save from `step`, which the comparison of its file at `path` gave as it started at
@@ -1589,7 +1659,8 @@ fn after_start(app: &mut VectorcraftApp, uid: u64, step: SaveStep<SaveKey>, (pat
 /// left that one there. The write after the new comparison may replace the files that `allowance` names, and those in
 /// `written`, which this one wrote before it stopped, while they are unchanged. `reverts` is the document's count as the
 /// save started. `scope` and `automated` are those of the request it is for. An error when nothing can go on with the
-/// save: the document was closed or reverted, or another save of it is in progress.
+/// save: the document was closed or reverted, another save of it is in progress, or the comparison would not find the
+/// other version.
 #[cfg(not(target_arch = "wasm32"))]
 fn go_on_overtaken(
     app: &mut VectorcraftApp,
@@ -1603,6 +1674,12 @@ fn go_on_overtaken(
     let now = app.session.documents().iter().find(|d| d.uid == uid).map(|d| d.reverts).ok_or_else(changed)?;
     if now != reverts {
         return Err(REVERTED.into());
+    }
+    // The writer tells versions apart by their contents, and the comparison looks at the stamp first. On Windows an edit
+    // can keep the stamp: the comparison would find no change, and the save would write and stop again without end.
+    let Overtaken { file, .. } = &save;
+    if !changed_since_compared(&file.version, &file.path) && !app.saves.note_edited(uid, &file.path) {
+        return Err(changed());
     }
     allowance.files.retain(|file| !written.iter().any(|(path, _)| path == file));
     // The request that is answered now may be another one than the save's.
@@ -1643,7 +1720,7 @@ fn ask_changed_on_disk(app: &mut VectorcraftApp, key: u64, path: &Path) -> Resul
     let id = app.dialogs().ok_or("no window to ask in")?.with(|host| host.open(prompt));
     if let Some(done) = app.saves.done.get_mut(&key) {
         done.question = Some(id);
-        done.asked_about = Some((path.to_path_buf(), OwnVersion::at(path)));
+        done.asked_about = Some((path.to_path_buf(), OwnVersion::at_question(path)));
     }
     Ok(json!({ "pending": CHANGED_ON_DISK }))
 }
@@ -1858,7 +1935,8 @@ fn start_flow(app: &mut VectorcraftApp, first: &SavePlan, s: Start<'_>) -> Resul
     let own = document.path.clone();
     let kept = document.clone();
     // Taken before the comparison starts: a file changed meanwhile is not remembered as declined.
-    let compared = own.as_deref().filter(|_| compares).map(OwnVersion::at).unwrap_or_default();
+    let known = st.own_file();
+    let compared = own.as_deref().filter(|_| compares).map(|own| OwnVersion::at_comparison(own, known.as_ref())).unwrap_or_default();
     let ui = app.ui_ctx.clone();
     // A save the user asks for takes over an automatic save of the document still comparing its file.
     crate::autosave::hand_over(app, uid);
@@ -2957,9 +3035,6 @@ fn finish_picked(
         o.insert("path".into(), json!(picked));
     }
     let chosen = plan_acknowledged(app, mode, &q)?;
-    // The dialogs asked below start the save again with its path alone.
-    #[cfg(not(target_arch = "wasm32"))]
-    note_picked_own(app, compared.as_ref());
     if let Some(path) = chosen.path.as_deref() {
         let asked = if automatic && app.services.host_bridge {
             ask_before_losing_with(app, path, &q, |app, message, detail, params| {
@@ -2974,12 +3049,17 @@ fn finish_picked(
             ask_before_losing(app, path, save_command(mode), &q)
         };
         if let Some(r) = asked {
+            #[cfg(not(target_arch = "wasm32"))]
+            note_picked_own(app, &r, compared);
             return Ok(r);
         }
     }
     if (ask || changed_retry_format) && asks_options(mode, chosen.format) {
         let path = chosen.path.clone().unwrap_or_default();
-        return ask_format_options(app, mode, chosen.format, &path);
+        let r = ask_format_options(app, mode, chosen.format, &path)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        note_picked_own(app, &r, compared);
+        return Ok(r);
     }
     let chosen = plan(app, mode, &q)?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -2987,15 +3067,14 @@ fn finish_picked(
     write_plan(app, chosen, q, None, automatic, compared)
 }
 
-/// Notes what the active document's save panel compared as it named the document's own file, `None` for another file
-/// ([`Saves::picked_own`]).
+/// Keeps what the active document's save compared (`compared`, `None` when the save panel named another file than the
+/// document's own) for the OK of the question that the save ended with in `reply` ([`Saves::picked_own`]).
 #[cfg(not(target_arch = "wasm32"))]
-fn note_picked_own(app: &mut VectorcraftApp, compared: Option<&ComparedFile>) {
+fn note_picked_own(app: &mut VectorcraftApp, reply: &Value, compared: Option<ComparedFile>) {
     let Some(uid) = app.session.active().map(|d| d.uid) else { return };
-    match compared {
-        Some(file) => app.saves.picked_own.insert(uid, file.clone()),
-        None => app.saves.picked_own.remove(&uid),
-    };
+    if let Some((question, file)) = question(app, uid, reply).zip(compared) {
+        app.saves.keep_picked(PickedOwn { uid, question, file });
+    }
 }
 
 /// `p` (an object, else none) with `path`.
@@ -3926,14 +4005,15 @@ fn write_plan(
     write_claimed(app, plan, params, retry, automatic, compared, names)
 }
 
-/// `compared`, or the version that the active document's save panel compared or asked about before the dialogs whose OK
-/// starts this write to `path` ([`Saves::picked_own`]). What automation writes is compared with the version the app
-/// read or wrote last ([`OwnTarget::of`]).
+/// `compared`, or for a write to `path` that the OK of a question runs, what the save that asked it compared
+/// ([`with_picked_own`]). Another save of the document, such as a copy that automation saves while the question is open,
+/// takes none of it. What automation writes is compared with the version the app read or wrote last ([`OwnTarget::of`]).
 #[cfg(not(target_arch = "wasm32"))]
 fn compared_or_picked(app: &mut VectorcraftApp, path: Option<&str>, compared: Option<ComparedFile>) -> Option<ComparedFile> {
-    let picked = app.session.active().map(|d| d.uid).and_then(|uid| app.saves.picked_own.remove(&uid));
-    let picked = picked.filter(|file| !app.automation_asked() && path.map(Path::new) == Some(file.path.as_path()));
-    compared.or(picked)
+    let (uid, automated) = (app.session.active().map(|d| d.uid), app.automation_asked());
+    let writes = |own: &mut PickedOwn| !automated && uid == Some(own.uid) && path.map(Path::new) == Some(own.file.path.as_path());
+    let picked = app.saves.answered_own.take_if(writes);
+    compared.or(picked.map(|own| own.file))
 }
 
 /// The document's own file for a save of document `uid` to `path`. A save that compared the file replaces that version
@@ -4015,7 +4095,7 @@ fn write_claimed(
         if plan.path.as_deref().map(Path::new) != Some(file.path.as_path()) || changed_since_compared(&file.version, &file.path) {
             // The write that follows the new comparison may replace the same files and holds the same names.
             app.saves.free_names = names;
-            let save = Overtaken { plan: &plan, params: &params, retry, path: file.path.clone(), flow, later: false };
+            let save = Overtaken { plan: &plan, params: &params, retry, file, flow, later: false };
             return compare_overtaken(app, uid, save);
         }
     }
@@ -4301,7 +4381,7 @@ fn write_claimed(
             } else {
                 let written = written_so_far(&finished, &mut finished_before, &[]);
                 let allowance = Allowance { files: allowed.clone(), free: names.clone(), ..Allowance::default() };
-                let save = Overtaken { plan: done.plan(), params: &params, retry: retry.take(), path: file.path.clone(), flow, later: true };
+                let save = Overtaken { plan: done.plan(), params: &params, retry: retry.take(), file, flow, later: true };
                 let r = go_on_overtaken(app, uid, save, (allowance, written), reverts, (asked_scope.clone(), by_control));
                 if r.is_ok() {
                     handing.set(true);
@@ -4483,6 +4563,60 @@ mod tests {
             super::note_own_version(&mut app, uid, &Ok(json!({"path": path})), Some(wrote), started);
             assert_eq!(app.session.active().unwrap().own_file().unwrap().changed(), changed, "reverts: {started}");
         }
+    }
+
+    /// What a save compared waits for the OK of the question that the save ended with, and no other save of the document
+    /// takes it. An error that leaves the question open keeps it for the next OK, and another question takes it over. It is
+    /// gone once a question has closed without an OK, or the OK has ended the save.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn what_a_save_compared_waits_for_the_ok_of_its_question() {
+        use super::{ComparedFile, OwnVersion, PickedOwn, SaveQuestion, compared_or_picked, dialogs, drop_asked, run_answered};
+
+        const OWN: &str = "/art/own.svg";
+        let (first, next) = (SaveQuestion::ReplaceFiles(1), SaveQuestion::Losing);
+        let mut app = VectorcraftApp::new(Session::new(), Services::default());
+        app.run("file.new", json!({"width": 50, "height": 50})).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        let keep = |app: &mut VectorcraftApp, question: SaveQuestion| {
+            let file = ComparedFile { path: OWN.into(), version: OwnVersion::default() };
+            app.saves.keep_picked(PickedOwn { uid, question, file });
+        };
+        let takes = |app: &mut VectorcraftApp, path: &str| compared_or_picked(app, Some(path), None).is_some();
+        let waits = |app: &VectorcraftApp| [first, next].map(|question| app.saves.picked_own.iter().any(|own| own.question == question));
+
+        keep(&mut app, first);
+        assert!(!takes(&mut app, OWN), "another save of the document");
+        let refused = run_answered(&mut app, first, true, |app| {
+            let taken = ["/art/copy.svg", OWN, OWN].map(|path| takes(app, path));
+            assert_eq!(taken, [false, true, false], "a copy, the write that the OK runs, and one after it");
+            Err("refused".into())
+        });
+        assert_eq!((refused, waits(&app)), (Err("refused".to_string()), [true, false]));
+        let question = json!({"pending": dialogs::confirm::KIND});
+        let asked = run_answered(&mut app, first, true, |_| Ok(question.clone()));
+        assert_eq!((asked, waits(&app)), (Ok(question), [false, true]));
+        drop_asked(&mut app, next);
+        assert_eq!(waits(&app), [false, false], "closed without an OK");
+        keep(&mut app, first);
+        run_answered(&mut app, first, true, |_| Ok(json!({"path": OWN}))).unwrap();
+        assert_eq!(waits(&app), [false, false], "the OK ended the save");
+    }
+
+    /// Once the writer found other contents under the stamp that the app knows, the next comparison finds a difference,
+    /// although the stamp stays the same.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_noted_edit_that_kept_the_stamp_of_the_file_is_a_difference() {
+        let folder = vectorcraft_testkit::TempDir::new("save-noted-edit");
+        let own = folder.join("own.svg");
+        std::fs::write(&own, "the version that the app knows").unwrap();
+        let mut app = VectorcraftApp::new(Session::new(), Services::default());
+        app.saves.known_now(1, &own);
+        let before = app.saves.changed_on_disk(1, &own);
+        let noted = app.saves.note_edited(1, &own);
+        assert_eq!((before, noted, app.saves.changed_on_disk(1, &own)), (false, true, true));
+        assert!(!app.saves.note_edited(1, std::path::Path::new("own.svg")), "without a folder the stamp stays");
     }
 
     /// The questions asked before replacing the file a document was read from show the import's

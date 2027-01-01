@@ -15,7 +15,7 @@ use super::save::Hashed;
 use super::{folder_of, same_file};
 use crate::{DocState, EngineError, Result, Session, SourceStamp};
 
-/// The largest file whose contents are read again as it opens, in bytes.
+/// The largest file whose contents are read again as it opens or while it is saved, in bytes.
 const MAX_COMPARED: u64 = 64 << 20;
 
 /// A version of a document's own file ([`DocState::own_file_at`]).
@@ -66,6 +66,19 @@ impl OwnFile {
     /// another one. A file that changes meanwhile counts as changed.
     pub fn now_with_contents(path: &str) -> Option<Self> {
         Self::read(path, current(path))
+    }
+
+    /// The version at `path` now, for a save that compares the file with `known`, the version the app last read or
+    /// wrote. The save asks before it replaces other contents than those of `known`, so the version gets these without
+    /// a read of the file: a later version with the same size and time is another one. When `known` has none, this is
+    /// [`Self::now_with_contents`]. A file without an id is read in each comparison, so a large one gets no contents.
+    pub fn now_compared(path: &str, known: Option<&Self>) -> Option<Self> {
+        let Some(digest) = known.filter(|known| known.is_at(path)).and_then(|known| known.digest) else {
+            return Self::now_with_contents(path);
+        };
+        let now = Self::now(path)?;
+        let compares = now.stamp.is_some_and(|stamp| stamp.id.is_some() || stamp.size <= MAX_COMPARED);
+        Some(Self { digest: compares.then_some(digest), ..now })
     }
 
     /// Records that the file at `path` changed during the read.
@@ -685,6 +698,29 @@ mod tests {
             assert!(edited.get(), "the file is edited as it is read");
             assert!(session.active().unwrap().own_file().unwrap().changed(), "stamped: {stamped}");
         }
+    }
+
+    /// The version that a save compares has the contents that the app knows of the file, or the file's own ones when the
+    /// app knows none. A large file without an id, which each comparison would read, gets none.
+    #[test]
+    fn a_save_compares_a_version_that_has_its_contents() {
+        const KNOWN: [u8; 32] = [7; 32];
+        let folder = vectorcraft_testkit::TempDir::new("own-file-contents");
+        let path = |name: &str| folder.join(name).to_string_lossy().into_owned();
+        let (own, other, large, gone) = (path("own.svg"), path("other.svg"), path("large.svg"), path("gone.svg"));
+        std::fs::write(&own, b"ours").unwrap();
+        std::fs::write(&other, b"other").unwrap();
+        std::fs::File::create(&large).unwrap().set_len(MAX_COMPARED + 1).unwrap();
+        let ours = file_sha256(&own).unwrap();
+        let known = |path: &str| OwnFile::written(path, 4, None, Some(KNOWN));
+        let digest = |path: &str, known: Option<&OwnFile>| OwnFile::now_compared(path, known).map(|file| file.digest);
+        assert_eq!(digest(&own, Some(&known(&own))), Some(Some(KNOWN)));
+        for unknown in [None, Some(&known(&other)), OwnFile::now(&own).as_ref()] {
+            assert_eq!(digest(&own, unknown), Some(Some(ours)));
+        }
+        let has_id = current(&large).unwrap().id.is_some();
+        assert_eq!(digest(&large, Some(&known(&large))), Some(has_id.then_some(KNOWN)));
+        assert_eq!(digest(&gone, Some(&known(&gone))), None);
     }
 
     /// Another program writes the file while its contents are read for the comparison, which stops the read:

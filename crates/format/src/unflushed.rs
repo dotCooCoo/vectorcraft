@@ -45,7 +45,8 @@ impl Drop for Around {
 }
 
 /// Runs `write` and returns, with its result, the writes that it made on this thread and whose folder was
-/// not known to be flushed when they returned. Only Unix flushes folders, so elsewhere there are none.
+/// not known to be flushed when they returned, one whose folder could not be looked up included. Only Unix
+/// flushes folders, so elsewhere there are none.
 pub fn noting_unflushed<T>(write: impl FnOnce() -> T) -> (T, Vec<Unflushed>) {
     let _around = Around(NOTED.replace(Some(Vec::new())));
     let out = write();
@@ -60,4 +61,11 @@ pub(crate) fn note(write: Unflushed) {
             noted.push(write);
         }
     });
+}
+
+/// `found`, which looks up the folder that a write has to flush. When that fails, no flush starts that could
+/// tell later that the folder has been flushed, so the write is noted as one that never was.
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+pub(crate) fn noting_lost<T>(found: std::io::Result<T>) -> std::io::Result<T> {
+    found.inspect_err(|_| note(Unflushed::default()))
 }

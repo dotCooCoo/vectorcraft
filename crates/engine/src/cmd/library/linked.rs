@@ -26,8 +26,8 @@ use vectorcraft_doc::NodeId;
 
 use super::super::{EngineError, Result, Session, bad, fileio, str_param};
 use super::{
-    EditedItem, Imported, ItemKind, ItemRef, Libraries, Library, LibraryGraphic, LinkMove, Received, WriteFailed, end_edits, file_stem_for,
-    in_one_step, item_param, library_paths, open_to_edit, place_center, read_library, remove_file, stem_of,
+    EditedItem, FileVersion, Imported, ItemKind, ItemRef, Libraries, Library, LibraryGraphic, LinkMove, Received, UnflushedFile, WriteFailed,
+    end_edits, file_stem_for, in_one_step, item_param, library_paths, open_to_edit, place_center, read_library, remove_file, stem_of,
 };
 use crate::SourceStamp;
 
@@ -387,12 +387,18 @@ impl Libraries {
 
     /// Write the art `data` (base64) to the linked graphic's file `file`, unless it has it already.
     /// The folder is the app's own: automation roots don't apply, as for the library files. A file that was
-    /// written whole, though its folder could not be flushed, is written, as a library's is.
-    fn write_linked(&self, file: &str, data: &str) -> std::result::Result<(), WriteFailed> {
-        let Some(path) = self.linked_path(file) else { return Ok(()) };
+    /// written whole, though its folder could not be flushed, is written, as a library's is → the file, when its
+    /// folder is not known to be flushed then. After a save of the graphic (`saved`), the folder of a file that
+    /// has the art already is flushed too: the save that wrote it can have gone without that.
+    fn write_linked(&self, file: &str, data: &str, saved: bool) -> std::result::Result<Option<UnflushedFile>, WriteFailed> {
+        let Some(path) = self.linked_path(file) else { return Ok(None) };
         let bytes = art_bytes(data).ok_or_else(|| EngineError::Other("the graphic's data is damaged".into()))?;
-        crate::file_access::unconfined(|| {
+        let write = || -> std::result::Result<(), WriteFailed> {
             if fileio::read_file(&path).is_ok_and(|now| now == bytes) {
+                if saved {
+                    // A flush that fails is one of those noted. The file is in place.
+                    let _ = fileio::folder_flushed(&path);
+                }
                 return Ok(());
             }
             if let Some(dir) = std::path::Path::new(&path).parent() {
@@ -403,7 +409,9 @@ impl Libraries {
                 written => written?,
             }
             Ok(())
-        })
+        };
+        let (written, writes) = vectorcraft_format::noting_unflushed(|| crate::file_access::unconfined(write));
+        written.map(|()| (!writes.is_empty()).then(|| UnflushedFile { version: Some(FileVersion::holding(&path, &bytes)), writes }))
     }
 
     /// Delete the linked graphics' files `files` that no library file names any more, or none while the
@@ -437,21 +445,29 @@ impl Libraries {
 
     /// Write the linked files of graphic `at` that don't have its art, after a save of it. A save that
     /// `changed` nothing writes them only while the library's file has the same art as here: another
-    /// window may have saved newer art. → a warning for each file that was not written: the library has the art
-    /// by then, and the next save tries again.
-    pub(super) fn write_links_of(&mut self, at: &EditedItem, changed: bool) -> Vec<String> {
+    /// window may have saved newer art. → a warning for each file that was not written, as the library has the art
+    /// by then and the next save tries again, and the linked files whose folder was not known to be flushed.
+    pub(super) fn write_links_of(&mut self, at: &EditedItem, changed: bool) -> (Vec<String>, Vec<UnflushedFile>) {
+        let (mut warnings, mut unflushed) = (vec![], vec![]);
         if at.item.kind != ItemKind::Graphic || (!changed && self.read_again(&at.library).is_none_or(|file| file.stored(&at.item) != self.stored(at)))
         {
-            return vec![];
+            return (warnings, unflushed);
         }
-        let Some(g) = self.get(&at.library).and_then(|lib| lib.graphics.iter().find(|g| g.id == at.item.item)) else { return vec![] };
-        let failed = g.linked_files.iter().filter_map(|file| self.write_linked(file, &g.data).err());
-        failed
-            .map(|WriteFailed { left, error }| match left {
-                fileio::Left::Damaged => format!("the graphic was saved, but its linked file is damaged until the next save writes it: {error}"),
-                _ => format!("the graphic was saved, but its linked copies still show the art from before: {error}"),
-            })
-            .collect()
+        let Some(g) = self.get(&at.library).and_then(|lib| lib.graphics.iter().find(|g| g.id == at.item.item)) else {
+            return (warnings, unflushed);
+        };
+        for file in &g.linked_files {
+            match self.write_linked(file, &g.data, true) {
+                Ok(written) => unflushed.extend(written),
+                Err(WriteFailed { left: fileio::Left::Damaged, error }) => {
+                    warnings.push(format!("the graphic was saved, but its linked file is damaged until the next save writes it: {error}"));
+                }
+                Err(WriteFailed { error, .. }) => {
+                    warnings.push(format!("the graphic was saved, but its linked copies still show the art from before: {error}"));
+                }
+            }
+        }
+        (warnings, unflushed)
     }
 }
 
@@ -721,7 +737,7 @@ fn linked_file(s: &mut Session, p: &Value, cmd: &str) -> Result<(String, String,
     let path = s.libraries.linked_path(&file).ok_or_else(|| bad(cmd, "the library folder is gone"))?;
     // Nothing is written for a caller that may not read the file it would place.
     crate::file_access::check_read(&path).map_err(|e| bad(cmd, e))?;
-    if let Err(e) = s.libraries.write_linked(&file, &data) {
+    if let Err(e) = s.libraries.write_linked(&file, &data, false) {
         // One cut short would stay with no library that names it.
         let left = if is_new { s.libraries.remove_new(file, false) } else { vec![] };
         return Err(with_reasons(e.error, &left));

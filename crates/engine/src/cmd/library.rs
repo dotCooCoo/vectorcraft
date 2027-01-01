@@ -556,6 +556,15 @@ impl Libraries {
         self.path(id).map_or(Ok(()), |path| super::fileio::folder_flushed(&path))
     }
 
+    /// The file of library `id`, which was just saved, with the `writes` of that save whose folder was not known
+    /// to be flushed when they returned. `None` without such a write.
+    fn unflushed_file(&self, id: &str, writes: Vec<vectorcraft_format::Unflushed>) -> Option<UnflushedFile> {
+        let path = self.path(id).filter(|_| !writes.is_empty())?;
+        // The library is as the save wrote it to its file.
+        let text = self.get(id).and_then(|lib| file_text(lib).ok());
+        Some(UnflushedFile { version: text.map(|text| FileVersion::holding(&path, text.as_bytes())), writes })
+    }
+
     /// Change library `id` with `f` and save it; when `f` fails, or the save does, the change is
     /// undone. Its graphics first get the linked files that its file gives them ([`Libraries::refresh_links`]).
     fn change<T>(&mut self, id: &str, f: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
@@ -2102,13 +2111,14 @@ fn edit_item(s: &mut Session, p: &Value, kind: ItemKind, cmd: &str) -> Result<Va
 
 /// Put the art or the text of `doc` back into item `at`: its document, thumbnail and a graphic's
 /// size. The item keeps its key, name, group and place. With `changed` false the library is left as
-/// it is → what `document.save` replies.
-pub(crate) fn save_item(s: &mut Session, at: &EditedItem, doc: &Document, changed: bool) -> Result<Value> {
+/// it is → what `document.save` replies, and the library's file and the linked files whose folder was not
+/// known to be flushed when they were written.
+pub(crate) fn save_item(s: &mut Session, at: &EditedItem, doc: &Document, changed: bool) -> Result<(Value, Vec<UnflushedFile>)> {
     const C: &str = "document.save";
     let text = at.item.kind == ItemKind::Text;
     let gone = || bad(C, if text { "the library no longer has the text item" } else { "the library no longer has the graphic" });
     let name = s.libraries.stored(at).ok_or_else(gone)?.0.to_string();
-    let mut warnings = vec![];
+    let (mut warnings, mut unflushed) = (vec![], vec![]);
     if changed {
         let mut doc = doc.without_edit_modes().into_owned();
         if doc.pattern_edit.is_some() {
@@ -2135,7 +2145,7 @@ pub(crate) fn save_item(s: &mut Session, at: &EditedItem, doc: &Document, change
                 bad(C, "the item was changed or deleted in the library's file: save the document to a file of its own to keep it")
             });
         }
-        change(s, &at.library, |lib| {
+        let put = |lib: &mut Library| -> Result<()> {
             match new {
                 Item::Graphic(new) => {
                     let g = lib.graphics.iter_mut().find(|g| g.id == at.item.item).ok_or_else(gone)?;
@@ -2145,28 +2155,27 @@ pub(crate) fn save_item(s: &mut Session, at: &EditedItem, doc: &Document, change
                 _ => return Err(gone()),
             }
             Ok(())
-        })?;
+        };
+        let (written, writes) = vectorcraft_format::noting_unflushed(|| change(s, &at.library, put));
+        written?;
+        unflushed.extend(s.libraries.unflushed_file(&at.library, writes));
         s.libraries.saves += 1;
         s.libraries.saved_at.insert(at.clone(), s.libraries.saves);
     }
     // The library has the art by now: a file that can't be written leaves only the links behind, until the
     // next save, which tries again also when nothing changed since.
-    warnings.extend(s.libraries.write_links_of(at, changed));
-    Ok(json!({ "library": at.library, "kind": at.item.kind, "item": at.item.item, "name": name, "warnings": warnings }))
+    let (not_written, linked) = s.libraries.write_links_of(at, changed);
+    warnings.extend(not_written);
+    unflushed.extend(linked);
+    Ok((json!({ "library": at.library, "kind": at.item.kind, "item": at.item.item, "name": name, "warnings": warnings }), unflushed))
 }
 
-/// Document `uid` was saved into item `at`. `unflushed` are the writes of that save whose folder was not
-/// known to be flushed when they returned ([`super::recovery::saved`]).
-pub(crate) fn saved_item(s: &mut Session, uid: u64, at: &EditedItem, unflushed: Vec<vectorcraft_format::Unflushed>) {
+/// Document `uid` was saved into item `at`. `unflushed` are the files of that save whose folder was not known
+/// to be flushed when they were written ([`super::recovery::saved`]).
+pub(crate) fn saved_item(s: &mut Session, uid: u64, at: &EditedItem, unflushed: Vec<UnflushedFile>) {
     // Without a folder the library has no file.
     let Some(path) = s.libraries.path(&at.library) else { return };
-    let mut files = vec![];
-    if !unflushed.is_empty() {
-        // The library is as the save wrote it to its file.
-        let text = s.libraries.get(&at.library).and_then(|lib| file_text(lib).ok());
-        files.push(UnflushedFile { version: text.map(|text| FileVersion::holding(&path, text.as_bytes())), writes: unflushed });
-    }
-    super::recovery::saved(s, uid, &path, Some(at), files);
+    super::recovery::saved(s, uid, &path, Some(at), unflushed);
 }
 
 /// The art of `doc`, which `library.editGraphic` opened, as the graphic called `name` (its id set by

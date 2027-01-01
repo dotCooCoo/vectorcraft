@@ -491,6 +491,19 @@ mod tests {
         assert_eq!((failed.is_err(), flushed(&writes)), (true, vec![false]), "the flush failed in time");
     }
 
+    /// No flush can start for a folder that cannot be looked up, so none can tell later that the folder has
+    /// been flushed: the write is noted as one that never was.
+    #[test]
+    fn a_write_whose_folder_cannot_be_looked_up_is_noted() {
+        let dir = TempDir::new("flush-lost");
+        let path = dir.join("gone").join("doc.txt");
+        let flushes: [fn(&Path) -> io::Result<bool>; 2] = [parent_flushed, start_parent_flush];
+        for flush in flushes {
+            let (answer, writes) = noting_unflushed(|| flush(&path));
+            assert_eq!((answer.is_err(), flushed(&writes)), (true, vec![false]));
+        }
+    }
+
     #[test]
     fn a_write_whose_flush_fails_late_is_flushed_with_a_later_one() {
         let dir = TempDir::new("flush-noted-error");

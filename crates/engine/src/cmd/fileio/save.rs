@@ -2121,8 +2121,7 @@ fn save_to_library(s: &mut Session) -> Result<Value> {
     let source = st.confirmed_doc().clone();
     let item = s.libraries.edited_in(st).cloned().ok_or_else(|| bad("document.save", "the document was not opened from a library"))?;
     let changed = !st.is_saved(&source);
-    let (reply, unflushed) = vectorcraft_format::noting_unflushed(|| crate::cmd::library::save_item(s, &item, &source, changed));
-    let reply = reply?;
+    let (reply, unflushed) = crate::cmd::library::save_item(s, &item, &source, changed)?;
     if changed {
         crate::cmd::library::saved_item(s, uid, &item, unflushed);
     }

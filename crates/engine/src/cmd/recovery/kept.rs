@@ -3,7 +3,8 @@
 //! failure can bring back the file that the save replaced. The copy of a document that such a save leaves
 //! without unsaved work stays until then, also when the document is closed or the app quits. Its details
 //! name the saved files ([`Meta::saved_files`]). While these are on disk as they were saved, the copy has
-//! nothing to recover, so it is not offered as one that a crash left.
+//! nothing to recover, so it is not offered as one that a crash left. For a copy that an app which is gone
+//! kept, each command looks at them again ([`is_kept`]).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -48,27 +49,36 @@ impl FileVersion {
         Self { path: fileio::absolute_path(path), size, sha256: sha256.iter().map(|byte| format!("{byte:02x}")).collect() }
     }
 
-    /// Whether the file is still this version. Not known, and so `false`, where the file may not be read.
+    /// Whether the file is still this version. `None` when that is not known, as where the file may not be
+    /// read.
     #[cfg(not(target_arch = "wasm32"))]
-    fn is_there(&self) -> bool {
-        fileio::file_stamp(&self.path).is_some_and(|(size, _)| size == self.size)
-            && fileio::file_sha256(&self.path).is_some_and(|sha256| Self::new(&self.path, self.size, sha256) == *self)
+    fn is_there(&self) -> Option<bool> {
+        crate::file_access::check_read(&self.path).ok()?;
+        let size = match std::fs::metadata(&self.path) {
+            Ok(file) => file.is_file().then_some(file.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        if size != Some(self.size) {
+            return Some(false);
+        }
+        fileio::file_sha256(&self.path).map(|sha256| Self::new(&self.path, self.size, sha256) == *self)
     }
 
-    /// Starts a flush of the file's folder and gives what tells when it has worked; nothing when it has already.
+    /// Starts a flush of the file's folder → the file, with what tells when that flush has worked. A folder
+    /// that cannot be opened now is not known to be flushed. The next launch tries again.
     #[cfg(not(target_arch = "wasm32"))]
-    fn start_flush(&self) -> Vec<Unflushed> {
+    fn start_flush(self) -> UnflushedFile {
         let path = std::path::Path::new(&self.path);
-        let (flushed, writes) = vectorcraft_format::noting_unflushed(|| vectorcraft_format::start_parent_flush(path));
-        // A folder that cannot be opened now is not known to be flushed. The next launch tries again.
-        if flushed.is_err() { vec![Unflushed::default()] } else { writes }
+        let (_, writes) = vectorcraft_format::noting_unflushed(|| vectorcraft_format::start_parent_flush(path));
+        UnflushedFile { version: Some(self), writes }
     }
 }
 
 /// What `look` finds, when it answers within `wait`, which goes down by the time that the answer took. A
 /// network folder may never answer. The look then goes on without anyone waiting for it.
 #[cfg(not(target_arch = "wasm32"))]
-fn within<T: Send + 'static>(wait: &mut Duration, look: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+fn within<T: Send + 'static>(wait: &mut Duration, look: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     if wait.is_zero() {
         return None;
     }
@@ -79,7 +89,7 @@ fn within<T: Send + 'static>(wait: &mut Duration, look: impl FnOnce() -> Option<
         let _ = answer.send(look());
     };
     std::thread::Builder::new().name("vectorcraft-saved-files".into()).spawn(work).ok()?;
-    let found = answered.recv_timeout(*wait).ok().flatten();
+    let found = answered.recv_timeout(*wait).ok();
     *wait = wait.saturating_sub(asked.elapsed());
     found
 }
@@ -93,6 +103,14 @@ pub(crate) struct UnflushedFile {
     pub(crate) writes: Vec<Unflushed>,
 }
 
+impl UnflushedFile {
+    /// Whether it is the file at `path`, to which the save wrote the document. Only the version of that one can
+    /// be unknown: a save gives those of the files that it writes beside it.
+    fn is_at(&self, path: &str) -> bool {
+        self.version.as_ref().is_none_or(|version| version.path == path)
+    }
+}
+
 /// The last save of a file whose folder was not known to be flushed when the save returned.
 pub(super) struct UnflushedSave {
     /// The file the save wrote the document to.
@@ -101,16 +119,23 @@ pub(super) struct UnflushedSave {
     item: Option<EditedItem>,
     /// The document saved, while it was not saved anywhere else since.
     uid: Option<u64>,
-    writes: Vec<Unflushed>,
-    /// The versions of the files written; `None` when one is not known.
-    files: Option<Vec<FileVersion>>,
+    /// The files written that still need the flush of their folder.
+    files: Vec<UnflushedFile>,
     /// The copy kept for this save.
     copy: Option<Kept>,
+    /// An app that is gone kept the copy, and the last look found the saved files as they were saved
+    /// ([`is_kept`]).
+    adopted: bool,
 }
 
 impl UnflushedSave {
     fn flushed(&self) -> bool {
-        self.writes.iter().all(Unflushed::flushed)
+        self.files.iter().flat_map(|file| &file.writes).all(Unflushed::flushed)
+    }
+
+    /// The versions of [`Self::files`]; `None` when one is not known.
+    fn versions(&self) -> Option<Vec<FileVersion>> {
+        self.files.iter().map(|file| file.version.clone()).collect()
     }
 }
 
@@ -160,28 +185,35 @@ impl Kept {
 
 /// Document `uid` was saved to the file at `path`, for a library as its item `item`. `unflushed` are the
 /// files of that save whose folder was not known to be flushed when they were written. When there are
-/// none, the copies kept for earlier saves of that file go.
+/// none, the copies kept for earlier saves of that file go. The save of an item does not write the linked files
+/// of the library's other items again, so the copies kept for those items go on waiting for them.
 pub(crate) fn saved(s: &mut Session, uid: u64, path: &str, item: Option<&EditedItem>, unflushed: Vec<UnflushedFile>) {
-    let writes: Vec<Unflushed> = unflushed.iter().flat_map(|file| file.writes.iter().cloned()).collect();
-    let files: Option<Vec<FileVersion>> = unflushed.into_iter().map(|file| file.version).collect();
+    let path = fileio::absolute_path(path);
     let saves = &mut s.recovery.unflushed;
     for save in saves.iter_mut() {
         if save.uid == Some(uid) {
             save.uid = None;
         }
+        if save.path != path {
+            continue;
+        }
         // The flush that this save still needs is enough for the earlier ones, whose version is gone.
-        if save.path == path {
-            save.writes.clone_from(&writes);
-            save.files.clone_from(&files);
-            if let Some(copy) = &mut save.copy {
-                copy.noted = false;
-            }
+        if save.item.as_ref() == item {
+            save.files.clone_from(&unflushed);
+            save.adopted = false;
+        } else {
+            // The file at `path` stays the first: the next launch finds the save by it.
+            let others = std::mem::take(&mut save.files).into_iter().filter(|file| !file.is_at(&path));
+            save.files = unflushed.iter().filter(|file| file.is_at(&path)).cloned().chain(others).collect();
+        }
+        if let Some(copy) = &mut save.copy {
+            copy.noted = false;
         }
     }
-    if !writes.is_empty() {
+    if !unflushed.is_empty() {
         match saves.iter_mut().find(|save| save.path == path && save.item.as_ref() == item) {
             Some(save) => save.uid = Some(uid),
-            None => saves.push(UnflushedSave { path: path.to_string(), item: item.cloned(), uid: Some(uid), writes, files, copy: None }),
+            None => saves.push(UnflushedSave { path, item: item.cloned(), uid: Some(uid), files: unflushed, copy: None, adopted: false }),
         }
     }
     settle(s);
@@ -243,47 +275,64 @@ pub(super) fn settle_within(s: &mut Session, wait: Duration) {
             // One that cannot be removed now is tried again.
             return save.copy.as_ref().is_some_and(|copy| copy.remove(s).is_err() && copy.is_there());
         }
-        if let (Some(copy), Some(files)) = (&mut save.copy, &save.files) {
-            copy.note(s, files, wait);
+        if let (Some(files), Some(copy)) = (save.versions(), &mut save.copy) {
+            copy.note(s, &files, wait);
         }
         save.uid.is_some() || save.copy.is_some()
     });
     s.recovery.unflushed = saves;
 }
 
-/// What tells when the folders of `files` have been flushed, if each file is on disk as it was saved.
-/// `None` when one is not, when the caller may not read one, or when that is not known within `wait`
-/// ([`within`]).
+/// Why [`on_disk`] gives no answer: the caller may not read a file, or the time was up.
+struct NotKnown;
+
+/// `files` with what tells when their folders have been flushed, if each of them is on disk as it was saved.
+/// `Ok(None)` when one is not. They are looked at for `wait` at most ([`within`]).
 #[cfg(not(target_arch = "wasm32"))]
-fn on_disk(files: &[FileVersion], wait: &mut Duration) -> Option<Vec<Unflushed>> {
+fn on_disk(files: &[FileVersion], wait: &mut Duration) -> Result<Option<Vec<UnflushedFile>>, NotKnown> {
     let (files, scope) = (files.to_vec(), crate::file_access::ScopeHandle::capture());
-    let look = move || files.iter().all(FileVersion::is_there).then(|| files.iter().flat_map(FileVersion::start_flush).collect());
-    within(wait, move || scope.run(look))
+    let look = move || {
+        let mut known = true;
+        for file in &files {
+            match file.is_there() {
+                Some(true) => {}
+                Some(false) => return Ok(None),
+                None => known = false,
+            }
+        }
+        if known { Ok(Some(files.into_iter().map(FileVersion::start_flush).collect())) } else { Err(NotKnown) }
+    };
+    within(wait, move || scope.run(look)).unwrap_or(Err(NotKnown))
 }
 
 /// The browser has no files on disk.
 #[cfg(target_arch = "wasm32")]
-fn on_disk(_: &[FileVersion], _: &mut Duration) -> Option<Vec<Unflushed>> {
-    None
+fn on_disk(_: &[FileVersion], _: &mut Duration) -> Result<Option<Vec<UnflushedFile>>, NotKnown> {
+    Err(NotKnown)
 }
 
 /// Whether the copy `file` in `store`, which has the details `meta` and is in an area of `who`, has nothing
-/// to recover: this session keeps it for a save, or an app that is gone did and the saved files are on disk
-/// as they were saved. This session then goes on keeping it until their folders have been flushed. The
-/// files are looked at for `wait` at most, which goes down by the time that this took.
+/// to recover: this session keeps it for a save of its own, or an app that is gone kept it and the saved files
+/// are on disk as they were saved. The latter is looked at each time, for `wait` at most, which goes down by
+/// the time that this took: a file can have changed since the last look, and another client may not read it.
+/// This session goes on keeping such a copy until the folders of the files have been flushed, or until a look
+/// finds a file that is not as it was saved. That copy does not go by itself any more.
 pub(super) fn is_kept(s: &mut Session, store: &Arc<dyn RecoveryStore>, file: &str, meta: &Meta, who: Owner, wait: &mut Duration) -> bool {
-    if s.recovery.unflushed.iter().filter_map(|save| save.copy.as_ref()).any(|copy| copy.is(store.as_ref(), file)) {
+    let keeps = |save: &UnflushedSave| save.copy.as_ref().is_some_and(|copy| copy.is(store.as_ref(), file));
+    if s.recovery.unflushed.iter().any(|save| !save.adopted && keeps(save)) {
         return true;
     }
     let Some(first) = meta.saved_files.first().filter(|_| who == Owner::Gone) else { return false };
-    let Some(writes) = on_disk(&meta.saved_files, wait) else { return false };
+    let Ok(found) = on_disk(&meta.saved_files, wait) else { return false };
+    s.recovery.unflushed.retain(|save| !keeps(save));
+    let Some(files) = found else { return false };
     s.recovery.unflushed.push(UnflushedSave {
         path: first.path.clone(),
         item: None,
         uid: None,
-        writes,
-        files: Some(meta.saved_files.clone()),
+        files,
         copy: Some(Kept { store: store.clone(), file: file.to_string(), noted: true }),
+        adopted: true,
     });
     true
 }
@@ -399,8 +448,31 @@ mod tests {
         }
     }
 
+    /// The saved file is looked at again for each command. A copy that an earlier list left out is offered once
+    /// the older file is back, and then it does not go with the flush of the folder.
+    #[test]
+    fn a_kept_copy_that_was_left_out_is_offered_once_the_older_file_is_back() {
+        for (command, offered) in [("file.recovery.list", "copies"), ("file.recovery.restore", "restored")] {
+            let (recovery, files) = (TempDir::new("kept-again"), TempDir::new("kept-again-files"));
+            let (mut s, path) = app_with_change(&recovery, &files, "doc.vectorcraft");
+            let older = std::fs::read(&path).unwrap();
+            let folder = HeldFolder::new(&files).unwrap();
+            run(&mut s, "document.save", json!({}));
+            drop(s);
+            let mut next = app(&recovery);
+            assert_eq!((listed(&mut next), copies(&recovery).len()), (vec![], 1), "{command}: the file is as it was saved");
+            std::fs::write(&path, older).unwrap();
+            let reply = run(&mut next, command, json!({}));
+            assert_eq!(reply[offered].as_array().unwrap().len(), 1, "{command}: {reply}");
+            folder.answer(true);
+            heartbeat(&mut next);
+            // A restored document is unsaved work, with a copy of its own.
+            assert_eq!((copies(&recovery).len(), listed(&mut next).len()), (1, 1), "{command}: the folder was flushed");
+        }
+    }
+
     /// A client that may not read the saved file is not told whether the file is as it was saved: its list
-    /// names the copy.
+    /// names the copy, also when another client of the same app has read the file before.
     #[test]
     fn a_kept_copy_is_listed_where_the_saved_file_may_not_be_read() {
         use crate::file_access::{AutomationRoots, confine};
@@ -411,11 +483,13 @@ mod tests {
         let _folder = HeldFolder::new(&files).unwrap();
         run(&mut s, "document.save", json!({}));
         drop(s);
-        let listed_within = |root: &Path| {
+        let mut next = app(&recovery);
+        let mut listed_within = |root: &Path| {
             let roots = AutomationRoots::new(&[root], &[]).unwrap();
-            confine(roots.as_ref(), || listed(&mut app(&recovery)))
+            confine(roots.as_ref(), || listed(&mut next))
         };
-        assert_eq!((listed_within(&other), listed_within(&files)), (copy, vec![]));
+        let lists = [listed_within(&other), listed_within(&files), listed_within(&other), listed_within(&files)];
+        assert_eq!(lists, [copy.clone(), vec![], copy, vec![]]);
     }
 
     /// The images that an SVG file links to are beside the path that it is saved to, which can be a link into
@@ -471,6 +545,40 @@ mod tests {
         assert_eq!(listed(&mut app(&recovery)), [file]);
     }
 
+    /// The recovery folder can change before that job is done. The copy in the folder from before stays then,
+    /// as it may be the only one with the newer work, unless that was saved meanwhile.
+    #[test]
+    fn newer_work_written_over_a_kept_copy_stays_when_the_recovery_folder_changes() {
+        for saved_meanwhile in [false, true] {
+            let (recovery, files) = (TempDir::new("kept-moved"), TempDir::new("kept-moved-files"));
+            let (mut s, _) = app_with_change(&recovery, &files, "doc.vectorcraft");
+            draw(&mut s);
+            let store = recovery::store(&s).unwrap();
+            let (unfinished, _) = recovery::jobs(&mut s, &store).unwrap();
+            let folder = HeldFolder::new(&files).unwrap();
+            run(&mut s, "document.save", json!({}));
+            draw(&mut s);
+            let (newer, _) = recovery::jobs(&mut s, &store).unwrap();
+            let file = newer[0].file.clone();
+            assert_eq!(file, unfinished[0].file, "the newer job writes over the copy");
+            newer[0].write().unwrap();
+            if saved_meanwhile {
+                run(&mut s, "document.save", json!({}));
+            }
+            let elsewhere = TempDir::new("kept-moved-elsewhere");
+            s.prefs.recovery_folder = elsewhere.to_str().unwrap().to_string();
+            for job in newer {
+                job.finish(&mut s);
+            }
+            drop(unfinished);
+            folder.answer(true);
+            heartbeat(&mut s);
+            drop(s);
+            let offered = if saved_meanwhile { vec![] } else { vec![file] };
+            assert_eq!(listed(&mut app(&recovery)), offered, "saved meanwhile: {saved_meanwhile}");
+        }
+    }
+
     /// A copy that is written only after its document was saved is kept as well, and the next launch does not
     /// offer it while the saved file is on disk.
     #[test]
@@ -495,19 +603,40 @@ mod tests {
         assert_eq!(copies(&recovery), Vec::<String>::new());
     }
 
-    /// An app with a graphic of the one library in the folder `libraries` open to edit, which has a change that
-    /// only its recovery copy holds.
-    fn app_with_changed_graphic(recovery: &Path, libraries: &Path) -> Session {
+    /// An app with one library, which is in the folder `libraries` and has a graphic for each of `linked`. The
+    /// graphics whose entry is `true` have a linked file. The ids of the graphics.
+    fn app_with_graphics<const N: usize>(recovery: &Path, libraries: &Path, linked: [bool; N]) -> (Session, [Value; N]) {
         let mut s = app(recovery);
         s.libraries.set_dir(Some(libraries.to_str().unwrap().to_string()));
         run(&mut s, "library.create", json!({"name": "Brand"}));
         run(&mut s, "file.new", json!({"width": 50, "height": 50}));
-        let shape = run(&mut s, "shape.rectangle", json!({"x": 0, "y": 0, "width": 20, "height": 20}))["id"].clone();
-        let graphic = run(&mut s, "library.add", json!({"kind": "graphic", "ids": [shape]}))["id"].clone();
+        let mut width = 20;
+        let graphics = linked.map(|linked| {
+            // A library has no two graphics with the same art.
+            width += 1;
+            let shape = run(&mut s, "shape.rectangle", json!({"x": 0, "y": 0, "width": width, "height": 20}))["id"].clone();
+            let graphic = run(&mut s, "library.add", json!({"kind": "graphic", "ids": [shape]}))["id"].clone();
+            if linked {
+                run(&mut s, "library.use", json!({"kind": "graphic", "item": graphic, "place": "linked"}));
+            }
+            graphic
+        });
         run(&mut s, "file.close", json!({}));
-        run(&mut s, "library.editGraphic", json!({"item": graphic}));
-        draw(&mut s);
-        run(&mut s, "file.recovery.save", json!({}));
+        (s, graphics)
+    }
+
+    /// Opens the library graphic `graphic` to edit and makes a change that only its recovery copy holds.
+    fn change_graphic(s: &mut Session, graphic: &Value) {
+        run(s, "library.editGraphic", json!({"item": graphic}));
+        draw(s);
+        run(s, "file.recovery.save", json!({}));
+    }
+
+    /// An app with a graphic of the one library in the folder `libraries` open to edit, which has a change that
+    /// only its recovery copy holds.
+    fn app_with_changed_graphic(recovery: &Path, libraries: &Path) -> Session {
+        let (mut s, [graphic]) = app_with_graphics(recovery, libraries, [false]);
+        change_graphic(&mut s, &graphic);
         s
     }
 
@@ -551,6 +680,55 @@ mod tests {
             folder.answer(true);
             heartbeat(&mut s);
             assert_eq!(copies(&recovery), if fails { copy } else { vec![] }, "fails: {fails}");
+        }
+    }
+
+    /// A save of a graphic writes its linked file as well, into a folder of its own. The next launch offers the
+    /// kept copy when that file is the older one again, although the library is as it was saved.
+    #[test]
+    fn a_copy_kept_for_a_graphic_is_offered_when_its_older_linked_file_is_back() {
+        for older_is_back in [false, true] {
+            let (recovery, libraries) = (TempDir::new("kept-linked"), TempDir::new("kept-linked-files"));
+            let (mut s, [graphic]) = app_with_graphics(&recovery, &libraries, [true]);
+            change_graphic(&mut s, &graphic);
+            let links = libraries.join("Linked Graphics");
+            let linked = std::fs::read_dir(&links).unwrap().next().unwrap().unwrap().path();
+            let (copy, older) = (copies(&recovery), std::fs::read(&linked).unwrap());
+            let _folder = HeldFolder::new(&links).unwrap();
+            run(&mut s, "document.save", json!({}));
+            assert_ne!(std::fs::read(&linked).unwrap(), older, "the save wrote the linked file");
+            drop(s);
+            if older_is_back {
+                std::fs::write(&linked, older).unwrap();
+            }
+            assert_eq!(listed(&mut app(&recovery)), if older_is_back { copy } else { vec![] }, "the older file is back: {older_is_back}");
+        }
+    }
+
+    /// The copy of a graphic waits for the folder of its linked file, also after the next save of the library: of
+    /// another graphic, or of this one with a change that leaves the linked file as it is.
+    #[test]
+    fn a_copy_stays_until_the_folder_of_the_linked_file_has_been_flushed() {
+        for another in [false, true] {
+            let (recovery, libraries) = (TempDir::new("kept-links"), TempDir::new("kept-links-files"));
+            let (mut s, [graphic, other]) = app_with_graphics(&recovery, &libraries, [true, false]);
+            change_graphic(&mut s, &graphic);
+            let copy = copies(&recovery);
+            let links = HeldFolder::new(&libraries.join("Linked Graphics")).unwrap();
+            let library = HeldFolder::new(&libraries).unwrap();
+            library.answer(true);
+            run(&mut s, "document.save", json!({}));
+            if another {
+                change_graphic(&mut s, &other);
+            } else {
+                // A graphic does not keep the ruler units.
+                run(&mut s, "document.setUnits", json!({"units": "pixels"}));
+            }
+            run(&mut s, "document.save", json!({}));
+            assert_eq!((copies(&recovery), copy.len()), (copy, 1), "another graphic: {another}: the folder has not answered");
+            links.answer(true);
+            heartbeat(&mut s);
+            assert_eq!(copies(&recovery), Vec::<String>::new(), "another graphic: {another}: the folder has answered");
         }
     }
 }
