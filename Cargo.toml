@@ -285,6 +285,10 @@ opt-level = "s"
 inherits = "release"
 codegen-units = 16
 
+[patch."https://github.com/storytold/craft-libs"]
+craft-geom = { path = "/home/ubuntu/lanes/rob-mini-w3rcl-heavy-effects-try/crates/geom" }
+craft-pathops = { path = "/home/ubuntu/lanes/rob-mini-w3rcl-heavy-effects-try/crates/pathops" }
+
 [patch.crates-io]
 # kurbo 0.13.1 with craft-libs' fixes (vendor/kurbo): a point's winding is right beside a cubic that is almost a
 # quadratic, and the stroker skips zero tangents.
@@ -295,7 +299,7 @@ hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "96cff4a4
 hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "96cff4a41b5dfd3f0704814b722b4bb439c2b79e" }
 hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "96cff4a41b5dfd3f0704814b722b4bb439c2b79e" }
 krilla = { git = "https://github.com/storytold/craft-libs", rev = "96cff4a41b5dfd3f0704814b722b4bb439c2b79e" }
-linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "96cff4a41b5dfd3f0704814b722b4bb439c2b79e" }
+linesweeper = { path = "/home/ubuntu/lanes/rob-mini-w3rcl-heavy-effects-try/vendor/linesweeper" }
 # skrifa 0.44 (epaint, glifo, usvg) with the automatic hinter's long blue-zone exit (craft-libs vendor/skrifa).
 skrifa = { git = "https://github.com/storytold/craft-libs", rev = "96cff4a41b5dfd3f0704814b722b4bb439c2b79e" }
 # usvg 0.48.1 (craft-svg, resvg, vectorcraft-svg) that lists a drawing's gradients, patterns, clip paths, masks and
