@@ -1184,7 +1184,7 @@ fn refreshing_fonts_resamples_a_pattern_painted_by_a_live_effect() {
     let path = shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 70.0));
     let paint = Paint::Pattern { pattern: "Effect Tile".into(), xf: Affine::IDENTITY };
     let output = json!({"objects":[{"path":path,"fills":[paint]}]}).to_string();
-    let manifest = format!(r#"{{"id":"{PLUGIN}","name":"Backdrop Paint","version":"1","kind":"effect","api":3,"paintOutput":true,"params":{{}}}}"#);
+    let manifest = format!(r#"{{"id":"{PLUGIN}","name":"Backdrop Paint","version":"1","kind":"effect","api":3,"inputScope":"document","paintOutput":true,"params":{{}}}}"#);
     let module = wat::parse_str(vectorcraft_plugins::wat::returning(&manifest, &output)).unwrap();
     vectorcraft_plugins::registry::install_bytes(&module).unwrap();
 

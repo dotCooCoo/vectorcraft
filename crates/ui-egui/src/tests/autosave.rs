@@ -350,9 +350,6 @@ fn a_drag_in_progress_holds_a_round() {
 /// Saving would keep the typing to lay the type out in the changed fonts, and so end it.
 #[test]
 fn typing_while_the_fonts_changed_holds_a_round() {
-    if !crate::testing::in_own_process("tests::autosave::typing_while_the_fonts_changed_holds_a_round") {
-        return;
-    }
     round_waits_for(
         "typing",
         |app| {

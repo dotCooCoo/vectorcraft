@@ -1612,7 +1612,6 @@ fn send(app: &mut VectorcraftApp, kinds: &[vectorcraft_tools::PointerKind], at: 
 /// The box outlined once the pointer has moved to `at`. A tool that snaps answers from the snap of that move, which
 /// holds only while the fonts stay the same, so the first scan of the installed fonts has to end before the move.
 fn outline_box_after_move(app: &mut VectorcraftApp, at: Point) -> Option<craft_geom::Rect> {
-    vectorcraft_text::FontDb::global().wait_for_installed();
     send(app, &[vectorcraft_tools::PointerKind::Move], at);
     outline_box(app, at, NO_KEYS)
 }
