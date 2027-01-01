@@ -48,7 +48,7 @@ pub fn since(root: &Path, base: &str) -> Result<Vec<ChangedTests>, String> {
 
 /// The tests in the file `path` with the text `src` that a change of `lines` adds or edits. Without
 /// `lines` the file is new.
-fn in_file(path: &str, src: &str, lines: Option<&BTreeSet<usize>>) -> Vec<String> {
+pub fn in_file(path: &str, src: &str, lines: Option<&BTreeSet<usize>>) -> Vec<String> {
     let file = File::new(path, src);
     let code = mask_parts(src, true, false);
     let code: Vec<&[u8]> = code.split(|&c| c == b'\n').collect();

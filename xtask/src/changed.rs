@@ -1116,6 +1116,65 @@ mod tests {
         assert!(!root.join("x").exists());
     }
 
+    /// Plans the changes whose files and lines are in try-lines.txt.
+    #[test]
+    fn try_real_changes() {
+        let meta = crate::metadata().unwrap();
+        let data = std::fs::read_to_string(crate::root().join("try-lines.txt")).unwrap();
+        for name in ["l17196", "l17209", "l17261"] {
+            let (mut files, mut tests) = (Vec::new(), Vec::new());
+            for line in data.lines().filter(|l| l.starts_with(name)) {
+                let mut words = line.split(' ').skip(1);
+                let (file, ranges) = (words.next().unwrap(), words.next().unwrap_or_default());
+                files.push(file.to_owned());
+                if !file.ends_with(".rs") {
+                    continue;
+                }
+                let ends = |r: &str| r.split_once('-').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap()));
+                let lines: BTreeSet<usize> = ranges.split(',').filter_map(ends).flat_map(|(a, b)| a..=b).collect();
+                let src = std::fs::read_to_string(crate::root().join(file)).unwrap();
+                let names = changed_tests::in_file(file, &src, Some(&lines));
+                if !names.is_empty() {
+                    eprintln!("TRY {name} tests: {file} {}: {}", names.len(), names.join(" "));
+                    tests.push(ChangedTests { file: file.to_owned(), names });
+                }
+            }
+            let mut change = Change { files, tests, since_cache: None };
+            for (entry, since_cache) in [("new entry", vec![]), ("older entry", vec!["crates/doc/src/lib.rs".to_owned()])] {
+                change.since_cache = Some(since_cache);
+                match plan(&change, &meta).unwrap() {
+                    Plan::Tests(chosen) => {
+                        for line in chosen.lines() {
+                            eprintln!("TRY {name}, {entry}: {line}");
+                        }
+                        let lengths = filters(&chosen.crates).map(|f| f.map_or(0, |f| f.len()));
+                        eprintln!("TRY {name}, {entry}: filters of {lengths:?} characters");
+                    }
+                    other => eprintln!("TRY {name}, {entry}: {other:?}"),
+                }
+            }
+        }
+    }
+
+    /// Runs the tests of this crate as the command does: only two changed ones, then two before the others.
+    #[test]
+    fn try_a_whole_run() {
+        // The second run has this test too.
+        let lock = crate::root().join("target-try-running");
+        if std::fs::File::create_new(&lock).is_err() {
+            return;
+        }
+        let meta = crate::metadata().unwrap();
+        let member = shards::members(&meta).unwrap().into_iter().find(|m| m.name == "xtask").unwrap();
+        for whole in [false, true] {
+            let changed = vec!["large_numbers_have_separators".to_owned(), "other_words_are_refused".to_owned()];
+            let crates = vec![Tested { member: member.clone(), whole, changed }];
+            let ended = test(&Chosen { crates, ..Chosen::default() }, &meta, None);
+            eprintln!("TRY a run, whole {whole}: {ended:?}");
+        }
+        std::fs::remove_file(&lock).unwrap();
+    }
+
     #[test]
     fn other_words_are_refused() {
         let cases: [&[&str]; 3] = [&[], &["main", "tests"], &["main", "list", "x"]];
