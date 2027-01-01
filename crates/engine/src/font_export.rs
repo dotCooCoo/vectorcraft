@@ -2733,6 +2733,17 @@ fn type_boxes(doc: &Document, node: &Node, text: &TextObject, layout: Rect, grou
 pub(crate) fn outline_sources<'a, T>(
     doc: &'a Document,
     symbols: &'a SymbolBoxes<'_>,
+    visit_container: impl FnMut(&'a Node) + 'a,
+    map: impl FnMut(OutlineSource<'a>, &[&Appearance]) -> T + 'a,
+) -> impl Iterator<Item = T> + 'a {
+    outline_sources_among(doc, symbols, |_| true, visit_container, map)
+}
+
+/// The [`outline_sources`] among the objects that `reads` accepts. The other objects are not measured.
+fn outline_sources_among<'a, T>(
+    doc: &'a Document,
+    symbols: &'a SymbolBoxes<'_>,
+    reads: impl Fn(&Node) -> bool + 'a,
     mut visit_container: impl FnMut(&'a Node) + 'a,
     mut map: impl FnMut(OutlineSource<'a>, &[&Appearance]) -> T + 'a,
 ) -> impl Iterator<Item = T> + 'a {
@@ -2758,6 +2769,9 @@ pub(crate) fn outline_sources<'a, T>(
                 }
                 let paints = group_paint || paints_letters_inside(&node.appearance);
                 stack.extend(node.drawn_children().map(|child| (child, clipped || paints, paints, strokes.len())));
+                continue;
+            }
+            if !reads(node) {
                 continue;
             }
             let Some(bounds) = node.geometric_bounds_with(symbols) else { continue };
@@ -3309,6 +3323,27 @@ pub(crate) fn check_named_margins(doc: &Document, baseline: u16, margin: u16) ->
         }
     }
     Ok(())
+}
+
+/// The glyph artboards, those with a `glyph:` name included, that hold type or other artwork that is not a path, such as
+/// a symbol. An export reports such artwork or leaves its glyph out, and it can move to another artboard when type is laid
+/// out again. This is quick for the drawing of a whole font: no path is measured, and each artboard is compared only with
+/// the artwork between its left and right edges.
+pub(crate) fn glyph_artboards_with_other_art(doc: &Document, sequence: &str) -> Result<BTreeSet<usize>, String> {
+    let doc = &*doc.without_edit_modes();
+    let mapped = glyph_artboards(doc, sequence)?.into_iter().map(|(_, index)| index);
+    let mut glyphs: BTreeSet<usize> = mapped.chain(named_glyph_artboards(doc)?.into_values()).collect();
+    let is_other = |node: &Node| !matches!(node.kind, NodeKind::Path { .. } | NodeKind::Compound { .. });
+    let symbols = doc.symbol_boxes();
+    let centers = outline_sources_among(doc, &symbols, is_other, |_| {}, |source, _| source.bounds.center());
+    let mut centers: Vec<_> = centers.filter(|center| center.is_finite()).collect();
+    centers.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
+    glyphs.retain(|&index| {
+        let rect = doc.artboards[index].rect;
+        let from = centers.partition_point(|center| center.x < rect.x0);
+        centers[from..].iter().take_while(|center| center.x < rect.x1).any(|&center| rect.contains(center))
+    });
+    Ok(glyphs)
 }
 
 /// The box that takes the place of a glyph that is not drawn yet on the artboard `rect`, in font units: about as high as

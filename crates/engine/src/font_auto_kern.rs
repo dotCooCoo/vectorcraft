@@ -59,6 +59,18 @@ pub struct AutoKerning {
     pub by_hand: usize,
     /// How many pairs did not fit in the font.
     pub left_out: usize,
+    /// The glyph artboards that held type or other artwork that is not a path ([`AutoKerning::fits_layout`]).
+    other_art: BTreeSet<usize>,
+}
+
+impl AutoKerning {
+    /// Whether the run still fits `doc`, the drawing that it read, after its type was laid out again in other fonts: type,
+    /// or a symbol that holds some, can have moved onto a glyph artboard or off one. Type on the artboard of a character
+    /// stops a run, and a named glyph with type there keeps its margin unchecked.
+    pub fn fits_layout(&self, doc: &Document) -> bool {
+        let sequence = self.settings["sequence"].as_str().unwrap_or_default();
+        crate::font_export::glyph_artboards_with_other_art(doc, sequence).is_ok_and(|art| art == self.other_art)
+    }
 }
 
 /// Fits a margin of `margin` units (the saved one when `None`) and kerns all mapped characters of the font settings
@@ -100,7 +112,7 @@ pub fn auto_space_and_kern(doc: &Document, saved: &Value, margin: Option<u16>, r
     let settings = serde_json::to_value(&settings).map_err(|e| bad(COMMAND, e.to_string()))?;
     // Work canceled after the last pairs were compared saves nothing either.
     cancel::check()?;
-    Ok(AutoKerning { settings, pairs: pairs.len(), by_hand: kept.by_hand.len(), left_out })
+    Ok(AutoKerning { settings, pairs: pairs.len(), by_hand: kept.by_hand.len(), left_out, other_art: font.other_art })
 }
 
 /// `document.autoSpaceAndKern`: saves what [`auto_space_and_kern`] makes of the saved font settings.
@@ -201,6 +213,8 @@ struct Font {
     letters: Letters,
     kerned: Vec<char>,
     italic_angle: i8,
+    /// The glyph artboards with artwork that is not a path ([`crate::font_export::glyph_artboards_with_other_art`]).
+    other_art: BTreeSet<usize>,
 }
 
 impl Font {
@@ -209,10 +223,11 @@ impl Font {
         let mapped: String = crate::font_export::glyph_artboards(doc, &settings.sequence)?.into_iter().map(|(ch, _)| ch).collect();
         // The kerning reads no named glyph, but the margin is saved for them too.
         crate::font_export::check_named_margins(doc, settings.baseline, settings.margin)?;
+        let other_art = crate::font_export::glyph_artboards_with_other_art(doc, &settings.sequence)?;
         if mapped.is_empty() {
             // A font of glyphs that have only a name gets the margin and no pairs, so nothing reads its outlines.
             let letters = crate::font_export::validated_draft_letters(doc, &settings.sequence, settings.baseline, true, features)?;
-            return Ok(Self { letters, kerned: Vec::new(), italic_angle: features.italic_angle });
+            return Ok(Self { letters, kerned: Vec::new(), italic_angle: features.italic_angle, other_art });
         }
         let use_for = OutlineUse::Kerning(&mapped);
         let mut letters = crate::font_export::collect_outlines(doc, &settings.sequence, settings.baseline, true, settings.margin, use_for, features)?;
@@ -228,7 +243,7 @@ impl Font {
             .filter(|&ch| takes_kerning(ch) && !masters.contains(&ch) && !anchors.is_mark(ch))
             .filter(|ch| letters.get(ch).is_some_and(|(outline, advance)| *advance > 0 && !outline.is_empty()))
             .collect();
-        Ok(Self { kerned, italic_angle: features.italic_angle, letters })
+        Ok(Self { kerned, italic_angle: features.italic_angle, letters, other_art })
     }
 }
 
@@ -482,7 +497,8 @@ mod tests {
     use super::*;
     use crate::{EngineError, Session};
     use craft_geom::{PathData, Rect};
-    use vectorcraft_doc::{Appearance, Node};
+    use vectorcraft_color::Paint;
+    use vectorcraft_doc::{Appearance, CharStyle, Node, NodeKind, TextObject};
 
     const TRIANGLE: &[(f64, f64)] = &[(0., 800.), (300., 100.), (600., 800.)];
     const WEDGE: &[(f64, f64)] = &[(0., 100.), (600., 100.), (300., 800.)];
@@ -693,6 +709,38 @@ mod tests {
         // The bar fits with a smaller margin, and the open path on the other artboard can be closed later.
         run(&mut session, json!({"family": "Proof", "margin": 60}));
         assert!(kern_of(&session, "AV").is_some());
+    }
+
+    /// Type laid out again in other fonts can move. A run fits the new layout unless type came onto a glyph artboard, that
+    /// of a named glyph included, or left one.
+    #[test]
+    fn a_run_fits_a_new_layout_while_the_same_glyph_artboards_hold_type() {
+        let glyphs = session(&[('A', TRIANGLE), ('V', WEDGE), ('B', &[]), ('C', &[])]);
+        let mut doc = (*glyphs.active().unwrap().doc).clone();
+        doc.artboards[2].name = "glyph:sketch".into();
+        doc.artboards[3].name = "Notes".into();
+        // Without paint, type is where the middle of its layout box is.
+        let with_type_at = |places: &[f64]| {
+            let mut doc = doc.clone();
+            let layer = doc.layers[0].id;
+            for &x in places {
+                let mut text = TextObject::point((x, 500.).into(), "Type", CharStyle { fill: Paint::None, ..Default::default() });
+                text.cached_bounds = Some(Rect::new(-10., -10., 10., 10.));
+                let node = Node::new(doc.alloc_id(), NodeKind::Text(Box::new(text)));
+                doc.insert(Some(layer), 0, node).unwrap();
+            }
+            doc
+        };
+        // A is at 0 to 600, V at 700 to 1300, the named glyph at 1400 to 2000 and the notes at 2100 to 2700.
+        for (before, after, fits) in
+            [(650., 675., true), (650., 300., false), (650., 1700., false), (1700., 1800., true), (1700., 650., false), (650., 2400., true)]
+        {
+            let made = auto_space_and_kern(&with_type_at(&[before]), &json!({"family": "Proof"}), None, false).unwrap();
+            assert_eq!(made.fits_layout(&with_type_at(&[after])), fits, "from {before} to {after}");
+        }
+        // Lines of type in any order, on artboards and between them.
+        let several = with_type_at(&[1700., 300., 1350., 650., 500.]);
+        assert_eq!(crate::font_export::glyph_artboards_with_other_art(&several, ""), Ok(BTreeSet::from([0, 2])));
     }
 
     #[test]

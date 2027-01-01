@@ -1582,7 +1582,7 @@ fn a_script_reads_the_selected_word_after_it_flows_to_the_next_frame() {
 fn install_type_filter(s: &mut Session, id: &str, scope: &str) {
     use vectorcraft_plugins::wat as tpl;
     let manifest = format!(
-        r#"{{"id":"{id}","name":"Test {id}","kind":"filter","api":2,"permissions":["doc.read","doc.write"],"inputs":["type"],"inputScope":"{scope}"}}"#
+        r#"{{"id":"{id}","name":"Test {id}","kind":"filter","api":7,"permissions":["doc.read","doc.write"],"inputs":["type"],"inputScope":"{scope}"}}"#
     );
     let wasm = wat::parse_str(tpl::module(&manifest, tpl::ECHO, "", 1)).unwrap();
     s.allow_plugin_grants_from_requests();
@@ -1698,7 +1698,46 @@ fn a_waiting_filter_on_a_graph_takes_its_redrawn_art() {
     assert!(vectorcraft_plugins::registry::remove(FILTER));
 }
 
-/// A scoped filter cannot start if layout moves its Type tool caret onto another layer.
+/// A filter on the whole document reads the same objects whatever layer the Type tool's caret is on. So it starts also
+/// when its own layout moves the caret to another layer, and when a frame laid the type out while the filter waited.
+#[test]
+fn a_waiting_filter_on_the_document_starts_when_the_caret_moves_to_another_layer() {
+    let _serial = serial();
+    const FILTER: &str = "test.engine.relayout.document";
+    for (family, in_a_frame) in [("Relayout Filter Document Sans", false), ("Relayout Filter Waiting Sans", true)] {
+        let mut s = Session::new();
+        s.prefs.placeholder_text = false;
+        s.execute("file.new", &json!({"width": 800, "height": 600})).unwrap();
+        install_type_filter(&mut s, FILTER, "document");
+        let p = json!({"x": 10, "y": 10, "text": "word ".repeat(80), "font": family, "size": 12, "area": {"width": 150, "height": 60}});
+        let a = id_of(&s.execute("text.create", &p).unwrap());
+        s.execute("layer.new", &json!({"top": true})).unwrap();
+        let p = json!({"x": 300, "y": 10, "text": "", "area": {"width": 150, "height": 400}});
+        let b = id_of(&s.execute("text.create", &p).unwrap());
+        let last_layer = s.doc().unwrap().current_layer();
+        s.execute("text.thread.add", &json!({"from": a, "to": b})).unwrap();
+        s.execute("select.set", &json!({"ids": [a]})).unwrap();
+        assert_ne!(s.doc().unwrap().current_layer(), last_layer, "{family}");
+        s.select_tool("type", ViewInfo::default()).unwrap();
+        let end = text(&s, a).plain_text().len();
+        s.set_tool_option("textSelection", &json!({"editing": a, "start": end, "end": end}));
+        let mut waiting = WaitingRun::new(&s, json!({"id": FILTER})).unwrap();
+
+        install(&mut Session::new(), family);
+        if in_a_frame {
+            s.poll_fonts();
+            assert!(waiting.current(&s), "{family}: the wait goes on");
+        }
+        assert_eq!(waiting.prepare(&mut s).unwrap(), Ready::Now, "{family}");
+        assert_eq!(s.doc().unwrap().current_layer(), last_layer, "{family}: the caret moved");
+        let run = waiting.into_run();
+        assert!(run.current(&s), "{family}: its output applies on the layer that the caret is on now");
+        assert_eq!(run.inputs(), [NodeId(a), NodeId(b)], "{family}");
+        assert!(vectorcraft_plugins::registry::remove(FILTER));
+    }
+}
+
+/// A filter on the active layer cannot start if layout moves its Type tool caret onto another layer.
 #[test]
 fn a_waiting_filter_stops_when_the_caret_moves_to_another_layer() {
     use vectorcraft_engine::cmd::plugin::FilterRun;

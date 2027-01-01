@@ -65,6 +65,7 @@
 //! takes its `.vcplugin` manifest and reads the `.js` file the manifest names beside it, and the
 //! plug-in store keeps the two as one module.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
@@ -222,6 +223,16 @@ const RECORDED_DECLARED_SCOPE: &str = "_pluginDeclaredInputScope";
 /// The files were for that run only, so the step fails when it runs again instead of running
 /// without them.
 const RECORDED_PICKED_FILES: &str = "_pluginPickedFiles";
+
+/// `plugin.run`'s params `p` with [`RESOLVED_SELECTION_IDS`] as their `ids`, when they ask for the
+/// selection and name the objects it was resolved to.
+fn with_resolved_selection(p: &Value) -> Cow<'_, Value> {
+    let for_selection = p.get("ids").is_none() && p.get("params").is_some() && p.get("useSelection") == Some(&Value::Bool(true));
+    let Some(ids) = p.get(RESOLVED_SELECTION_IDS).filter(|_| for_selection) else { return Cow::Borrowed(p) };
+    let mut resolved = p.clone();
+    resolved["ids"] = ids.clone();
+    Cow::Owned(resolved)
+}
 
 /// The plug-in's own parameters from command params: `params` if given, else the top-level keys
 /// minus the ones the command itself uses.
@@ -554,11 +565,18 @@ impl FilterRun {
         registry::get(self.plugin.id()).is_some_and(|p| p.serial() == self.plugin.serial())
     }
 
-    /// Does `st`, the document it was made from, still have what its input was chosen by that can
-    /// change without a new revision: the isolated object with the container new objects go in, the
-    /// current layer, and the new art that stays editable on locked artboards?
+    /// Does `st`, the document it was made from, still have what can change without a new revision:
+    /// what its input was chosen by ([`FilterRun::same_input_scope`]), and the container that a scoped
+    /// run puts new objects in?
     fn same_scope(&self, st: &crate::DocState) -> bool {
-        (!self.has_scoped_input() || (st.isolation == self.isolation && st.insertion_parent() == self.parent))
+        self.same_input_scope(st) && (!self.has_scoped_input() || st.insertion_parent() == self.parent)
+    }
+
+    /// Does `st` still have what its input was chosen by that can change without a new revision: the
+    /// isolated object, the current layer for a run on the active layer, and the new art that stays
+    /// editable on locked artboards?
+    fn same_input_scope(&self, st: &crate::DocState) -> bool {
+        (!self.has_scoped_input() || st.isolation == self.isolation)
             && (self.scope != InputScope::ActiveLayer || st.current_layer() == self.active_layer)
             && self.locked_new_art.iter().all(|id| st.selection.new_art.contains(id))
     }
@@ -595,16 +613,20 @@ impl FilterRun {
     /// [`FilterRun::prepare_for`] command `c` (`plugin.run` or a plug-in command) of a filter that
     /// calls commands, which runs away from the session (the web build's plug-in worker) while the
     /// session makes its command calls ([`Session::plugin_call`]). The edit in progress is kept
-    /// first, as `c` keeps it. The session then holds the run's undo step open and refuses every
-    /// command but queries and `c` ([`EngineError::PluginBusy`]) until `c` applies the output handed
-    /// in for it ([`Session::hand_in_plugin_calls`]) or [`Session::end_plugin_calls`] ends it → what
-    /// running it takes.
+    /// first, as `c` keeps it. `plugin.run` asked for on the selection is given the objects it was
+    /// resolved to ([`RESOLVED_SELECTION_IDS`]), not those selected now. The session then holds the
+    /// run's undo step open and refuses every command but queries and `c`
+    /// ([`EngineError::PluginBusy`]) until `c` applies the output handed in for it
+    /// ([`Session::hand_in_plugin_calls`]) or [`Session::end_plugin_calls`] ends it → what running it
+    /// takes.
     pub fn begin_calls(s: &mut Session, c: &str, p: &Value) -> Result<FilterJob> {
         if s.plugin_calls_open() {
             return Err(EngineError::PluginBusy);
         }
-        let r = FilterRun::prepare_for(s, c, p)?;
-        let r = if super::plugin_call::settle(s)? { FilterRun::prepare_for(s, c, p)? } else { r };
+        // A plug-in command has no `useSelection` of its own.
+        let asked = if c == "plugin.run" { with_resolved_selection(p) } else { Cow::Borrowed(p) };
+        let r = FilterRun::prepare_for(s, c, &asked)?;
+        let r = if super::plugin_call::settle(s)? { FilterRun::prepare_for(s, c, &asked)? } else { r };
         let tx = super::plugin_call::Transaction::begin(s, &r.label())?;
         let may = r.plugin.manifest().permissions();
         let calls = super::plugin_call::Calls::of(s, may.contains(&Permission::DocRead), may.contains(&Permission::DocWrite));
@@ -842,19 +864,8 @@ fn run_filter(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(r) = end_held(s, "plugin.run", p, &mut handed) {
         return r;
     }
-    let mut resolved_params;
-    let p = if (handed.is_some() || super::is_reading_saved_step())
-        && p.get("ids").is_none()
-        && p.get("params").is_some()
-        && p.get("useSelection").and_then(Value::as_bool) == Some(true)
-        && let Some(ids) = p.get(RESOLVED_SELECTION_IDS)
-    {
-        resolved_params = p.clone();
-        resolved_params["ids"] = ids.clone();
-        &resolved_params
-    } else {
-        p
-    };
+    let resolved = if handed.is_some() || super::is_reading_saved_step() { with_resolved_selection(p) } else { Cow::Borrowed(p) };
+    let p = &*resolved;
     let r = FilterRun::prepare(s, p)?;
     // One that calls commands runs here, where it can make them, on the document with any edit in
     // progress committed.

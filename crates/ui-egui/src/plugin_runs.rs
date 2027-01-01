@@ -27,7 +27,10 @@
 //! the input, the parameters and the limits, and reads the replies each frame ([`poll`]) from a
 //! bounded inbox ([`Inbox`]). Cancel terminates the worker at once, and so does a run past its
 //! time budget ([`GRACE_MS`] after the worker should have ended it) and a run whose document or
-//! plug-in changes meanwhile. A filter that calls commands runs there too: the session holds its
+//! plug-in changes meanwhile. Type laid out in earlier fonts is laid out again before a filter starts.
+//! When that moves the Type tool's caret to another frame, the filter keeps the objects it was started
+//! on, and one that reads the active layer does not start if the layer is another one then
+//! ([`WaitingRun::follow_layout`]). A filter that calls commands runs there too: the session holds its
 //! undo step and refuses other edits while it runs ([`FilterRun::begin_calls`]), the page makes
 //! each command call the worker sends and posts the answer, and the progress window shows at once,
 //! with Cancel only. Without [`Workers`] a filter runs at once on the page, as before.
@@ -425,15 +428,19 @@ fn start_in_worker(app: &mut VectorcraftApp, c: &str, p: Value) -> Result<Value,
     vectorcraft_plugins::safe_mode::check().map_err(|e| e.to_string())?;
     // Bad parameters fail first; then the edit in progress is its own undo step, so the run applies
     // as one of its own, given the document with that edit.
-    let run = FilterRun::prepare_for(&app.session, c, &p).map_err(|e| e.to_string())?;
-    let settled = app.session.settle_for_plugin_run().map_err(|e| e.to_string())?;
+    let mut waiting = WaitingRun::new_for(&app.session, c, p.clone()).map_err(|e| e.to_string())?;
+    if app.session.settle_for_plugin_run().map_err(|e| e.to_string())? {
+        waiting = WaitingRun::new_for(&app.session, c, p.clone()).map_err(|e| e.to_string())?;
+    }
+    // Laying the type out can move the Type tool's caret, and with it the selection, to another frame.
     app.session.finish_fonts().map_err(|e| e.to_string())?;
-    let run = match settled || !run.current(&app.session) {
-        true => FilterRun::prepare_for(&app.session, c, &p).map_err(|e| e.to_string())?,
-        false => run,
-    };
+    let applies = waiting.follow_layout(&mut app.session).map_err(|e| e.to_string())?;
+    let run = waiting.into_run();
     let calls = run.calls();
     let (who, params) = named(c, &run, p);
+    if !applies {
+        return Err(document_or_plugin_changed(&who));
+    }
     let (job, run) = match calls {
         true => (FilterRun::begin_calls(&mut app.session, c, &params).map_err(|e| e.to_string())?, None),
         false => (run.job(), Some(run)),

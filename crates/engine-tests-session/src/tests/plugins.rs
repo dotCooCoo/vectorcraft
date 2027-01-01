@@ -4770,6 +4770,52 @@ fn a_held_run_applies_only_with_the_params_it_was_started_with() {
     run(&mut s, "plugin.remove", json!({"id": id}));
 }
 
+/// A run that holds the documents and was asked for on the selection is given the objects that the
+/// selection was resolved to then, not those selected when it begins.
+#[test]
+fn a_held_run_is_given_the_objects_its_selection_was_resolved_to() {
+    use cmd::plugin::{FilterRun, RESOLVED_SELECTION_IDS};
+    let id = "test.engine.heldselection";
+    let mut s = session();
+    install_select_all_then_remove(&mut s, id);
+    let (a, b) = (rect(&mut s, 10.0, "#ff0000"), rect(&mut s, 40.0, "#00ff00"));
+    run(&mut s, "select.set", json!({"ids": [b.0]}));
+    let mut params = json!({"id": id, "params": {}, "useSelection": true});
+    params[RESOLVED_SELECTION_IDS] = json!([a.0]);
+    let job = FilterRun::begin_calls(&mut s, "plugin.run", &params).unwrap();
+    let output = run_job_away(&mut s, &job);
+    s.hand_in_plugin_calls(output);
+    run(&mut s, "plugin.run", params);
+    assert!(!s.plugin_calls_open());
+    assert!(s.doc().unwrap().doc.node(a).is_none() && s.doc().unwrap().doc.node(b).is_some(), "it removes the objects it was given");
+    run(&mut s, "plugin.remove", json!({"id": id}));
+}
+
+/// Only `plugin.run` takes `useSelection`. A held run of a plug-in command reads the scope that its
+/// plug-in declares, also when the params name the objects of a selection.
+#[test]
+fn a_held_plugin_command_run_reads_its_declared_scope() {
+    use cmd::plugin::{FilterRun, RESOLVED_SELECTION_IDS};
+    let id = "test.engine.heldscope";
+    let mut s = session();
+    let grant = json!(["doc.read", "doc.write", "commands"]);
+    let manifest = json!({
+        "id": id, "name": "Held Scope Test", "kind": "filter", "api": 7, "permissions": grant, "inputScope": "document",
+        "commandAllowlist": ["select.all"], "commands": [{"id": "same", "label": "Same"}],
+    });
+    let wasm = wat::parse_str(tpl::returning(&manifest.to_string(), r#"{"objects":[]}"#)).unwrap();
+    run(&mut s, "plugin.install", json!({"dataBase64": vectorcraft_format::base64_encode(&wasm), "grant": grant, "replace": true}));
+    let (a, b) = (rect(&mut s, 10.0, "#ff0000"), rect(&mut s, 40.0, "#00ff00"));
+    let mut params = json!({"params": {}, "useSelection": true});
+    params[RESOLVED_SELECTION_IDS] = json!([a.0]);
+    let job = FilterRun::begin_calls(&mut s, &format!("plugin.{id}.same"), &params).unwrap();
+    let input: Value = serde_json::from_slice(&job.input).unwrap();
+    let given: Vec<_> = input["objects"].as_array().unwrap().iter().map(|object| object["id"].as_u64()).collect();
+    assert_eq!(given, [Some(a.0), Some(b.0)]);
+    s.end_plugin_calls();
+    run(&mut s, "plugin.remove", json!({"id": id}));
+}
+
 /// A clipboard import and a copy of Repeater geometry are refused while a run holds the documents:
 /// the run's end would put back the clipboard it started with.
 #[test]

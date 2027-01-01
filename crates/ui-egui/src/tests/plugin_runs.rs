@@ -174,7 +174,6 @@ fn open_type(app: &mut VectorcraftApp, family: &str) -> vectorcraft_doc::NodeId 
 
 /// A heavy filter `id` that is given type and returns the object `text` with a path beside it. The path's
 /// name says whether the input had the bounds `b`.
-#[cfg(not(target_arch = "wasm32"))]
 fn telling_bounds(id: &str, text: vectorcraft_doc::NodeId, b: craft_geom::Rect) -> Vec<u8> {
     let manifest = format!(
         r#"{{"id":"{id}","name":"Test {id}","kind":"filter","budget":"heavy","api":2,"permissions":["doc.read","doc.write"],"inputs":["type"]}}"#
@@ -351,45 +350,119 @@ fn a_filter_that_waits_ends_with_cancel_or_a_change() {
     }
 }
 
-/// A filter on the active layer does not start when laying type out in new fonts moves the Type tool's caret
-/// to another layer.
-#[test]
-fn a_filter_does_not_start_once_its_caret_moved_to_another_layer() {
+/// The font of [`caret_in_threaded_frames`], which [`add_thread_font`] adds.
+const THREAD_FONT: &str = "Filter Caret Sans";
+
+/// Makes an area type frame whose text goes on in an empty frame on another layer, selects it and puts the Type tool's
+/// caret at the end of its text → both frames. The type is not laid out in its own font until [`add_thread_font`]. That
+/// moves the end of the text, and with it the caret and the selection, to the second frame.
+fn caret_in_threaded_frames(app: &mut VectorcraftApp) -> [vectorcraft_doc::NodeId; 2] {
     use vectorcraft_doc::{NodeId, NodeKind};
-    use vectorcraft_text::{FontDb, test_fonts};
-    const FAMILY: &str = "Filter Caret Sans";
-    let id = "test.ui.heavy.caretlayer";
-    let mut app = app();
     app.session.prefs.placeholder_text = false;
-    let jobs = hold_jobs(&mut app);
-    let manifest = format!(
-        r#"{{"id":"{id}","name":"Test {id}","kind":"filter","budget":"heavy","api":2,"permissions":["doc.read","doc.write"],"inputs":["type"],"inputScope":"activeLayer"}}"#
-    );
-    let wasm = vectorcraft_format::base64_encode(&wat::parse_str(tpl::returning(&manifest, r#"{"objects":[]}"#)).unwrap());
-    app.run("plugin.install", json!({"dataBase64": wasm, "allowHeavy": true, "grant": ["doc.read", "doc.write"]})).unwrap();
     let frame = |app: &mut VectorcraftApp, x: u32, height: u32, text: &str| {
-        let p = json!({"x": x, "y": 10, "text": text, "font": FAMILY, "size": 12, "area": {"width": 150, "height": height}});
+        let p = json!({"x": x, "y": 10, "text": text, "font": THREAD_FONT, "size": 12, "area": {"width": 150, "height": height}});
         NodeId(app.run("text.create", p).unwrap()["id"].as_u64().unwrap())
     };
-    let first = frame(&mut app, 10, 60, &"word ".repeat(80));
+    let first = frame(app, 10, 60, &"word ".repeat(80));
     app.run("layer.new", json!({"top": true})).unwrap();
-    let last = frame(&mut app, 300, 400, "");
+    let last = frame(app, 300, 400, "");
     app.run("text.thread.add", json!({"from": first.0, "to": last.0})).unwrap();
     app.run("select.set", json!({"ids": [first.0]})).unwrap();
     app.select_tool("type");
     let NodeKind::Text(shown) = &app.session.doc().unwrap().doc.node(first).unwrap().kind else { panic!("text.create must make type") };
     let end = shown.plain_text().len();
     app.session.set_tool_option("textSelection", &json!({"editing": first.0, "start": end, "end": end}));
+    [first, last]
+}
 
-    // The new font's glyphs are wider, so the end of the first frame's text flows to the next frame.
-    let names = (FAMILY, "Regular", "Version 1.000", "FilterCaretSans-Regular");
+/// Adds the font of [`caret_in_threaded_frames`], whose glyphs are wider than those that stood in for it. The fonts are
+/// the whole process's, and every document is laid out again: a caller runs in a process of its own
+/// ([`crate::testing::in_own_process`]).
+fn add_thread_font() {
+    use vectorcraft_text::{FontDb, test_fonts};
+    let names = (THREAD_FONT, "Regular", "Version 1.000", "FilterCaretSans-Regular");
     assert_eq!(FontDb::global().add_font(test_fonts::named_copy(true, names).unwrap()), 1);
     Session::new().execute("text.rescanFonts", &json!({})).unwrap();
-    let refused = plugin_runs::start(&mut app, json!({"id": id})).unwrap_err();
-    assert_eq!(refused, format!("“Test {id}” stopped: the document or the plug-in changed meanwhile: run it again"));
-    assert_eq!(app.session.tool_options()["editing"], last.0);
-    assert_eq!((app.plugin_runs.running.len(), jobs.waiting()), (0, 0));
+}
+
+/// A filter on the active layer does not start, on the web either, when laying type out in new fonts moves the Type
+/// tool's caret to another layer.
+#[test]
+fn a_filter_does_not_start_once_its_caret_moved_to_another_layer() {
+    if !crate::testing::in_own_process("tests::plugin_runs::a_filter_does_not_start_once_its_caret_moved_to_another_layer") {
+        return;
+    }
+    let id = "test.ui.heavy.caretlayer";
+    let (mut web, workers) = web_app();
+    let mut desktop = app();
+    let jobs = hold_jobs(&mut desktop);
+    let manifest = format!(
+        r#"{{"id":"{id}","name":"Test {id}","kind":"filter","budget":"heavy","api":7,"permissions":["doc.read","doc.write"],"inputs":["type"],"inputScope":"activeLayer"}}"#
+    );
+    let wasm = vectorcraft_format::base64_encode(&wat::parse_str(tpl::returning(&manifest, r#"{"objects":[]}"#)).unwrap());
+    desktop.run("plugin.install", json!({"dataBase64": wasm, "allowHeavy": true, "grant": ["doc.read", "doc.write"]})).unwrap();
+    let (desktop_frames, web_frames) = (caret_in_threaded_frames(&mut desktop), caret_in_threaded_frames(&mut web));
+
+    add_thread_font();
+    for (app, [_, last]) in [(&mut desktop, desktop_frames), (&mut web, web_frames)] {
+        let refused = plugin_runs::start(app, json!({"id": id})).unwrap_err();
+        assert_eq!(refused, format!("“Test {id}” stopped: the document or the plug-in changed meanwhile: run it again"));
+        assert_eq!(app.session.tool_options()["editing"], last.0);
+        assert!(app.plugin_runs.running.is_empty());
+    }
+    assert_eq!((jobs.waiting(), workers.started.borrow().len()), (0, 0), "neither a thread nor a worker started");
     assert!(registry::remove(id));
+}
+
+/// On the web, a filter started on the selected frame is given that frame also when laying type out in new fonts moves
+/// the Type tool's caret, and with it the selection, to the next frame. So are a filter that calls commands and a plug-in
+/// command. A filter on the whole document starts too, and is given both frames.
+#[test]
+fn on_the_web_a_filter_keeps_its_frame_when_its_caret_moves_to_the_next() {
+    use vectorcraft_plugins::worker::ToWorker;
+    if !crate::testing::in_own_process("tests::plugin_runs::on_the_web_a_filter_keeps_its_frame_when_its_caret_moves_to_the_next") {
+        return;
+    }
+    let caret_app = |id: &str, more: &str, grant: &[&str]| {
+        let (mut app, fake) = web_app();
+        let manifest =
+            format!(r#"{{"id":"{id}","name":"Test {id}","kind":"filter","api":7,"permissions":{},"inputs":["type"]{more}}}"#, json!(grant));
+        let wasm = vectorcraft_format::base64_encode(&wat::parse_str(tpl::returning(&manifest, r#"{"objects":[]}"#)).unwrap());
+        app.run("plugin.install", json!({"dataBase64": wasm, "grant": grant})).unwrap();
+        let frames = caret_in_threaded_frames(&mut app);
+        (app, fake, frames)
+    };
+    let (plain, calling, owner) = ("test.ui.web.caretframe", "test.ui.web.caretcalls", "test.ui.web.caretcommand");
+    let whole = "test.ui.web.caretdocument";
+    let may = ["doc.read", "doc.write", "commands"];
+    let on_whole = caret_app(whole, r#","inputScope":"document""#, &may[..2]);
+    let on_plain = caret_app(plain, "", &may[..2]);
+    let on_calling = caret_app(calling, r#","commandAllowlist":["select.all"]"#, &may);
+    let on_owner = caret_app(owner, r#","commands":[{"id":"same","label":"Same"}]"#, &may[..2]);
+
+    add_thread_font();
+    let selection = json!({"id": calling, "params": {}, "useSelection": true});
+    let command = format!("plugin.{owner}.same");
+    for (id, (mut app, fake, [first, last]), command, params) in [
+        (plain, on_plain, "plugin.run", json!({"id": plain})),
+        (calling, on_calling, "plugin.run", selection),
+        (owner, on_owner, command.as_str(), json!({})),
+        (whole, on_whole, "plugin.run", json!({"id": whole})),
+    ] {
+        let direct = command == "plugin.run";
+        let started = if direct { plugin_runs::start(&mut app, params) } else { plugin_runs::start_command(&mut app, command, params) };
+        assert_eq!(started.unwrap()["background"], true, "{id}");
+        assert_eq!(app.session.doc().unwrap().selection.objects, [last], "{id}: the caret moved");
+        fake.ready(0);
+        plugin_runs::poll(&mut app);
+        let sent = fake.worker(0).sent.borrow().first().cloned().unwrap();
+        let Some(ToWorker::Run { input, .. }) = ToWorker::decode(&sent) else { panic!("the page must post the run") };
+        let input: serde_json::Value = serde_json::from_slice(&input).unwrap();
+        let given: Vec<_> = input["objects"].as_array().unwrap().iter().map(|object| object["id"].as_u64()).collect();
+        let asked = if id == whole { vec![Some(first.0), Some(last.0)] } else { vec![Some(first.0)] };
+        assert_eq!(given, asked, "{id}: {}", app.ui.status);
+        assert!(registry::remove(id));
+    }
 }
 
 /// If the measured input exceeds the memory budget, the waiting run reports the error without
@@ -453,17 +526,26 @@ fn a_waiting_filter_reports_a_preparation_error_after_layout() {
     assert!(registry::remove(id));
 }
 
-/// The worker is given type laid out in the fonts the next frame draws with.
+/// The worker is given type laid out in the fonts the next frame draws with, not with the bounds that it had in earlier
+/// ones.
 #[test]
 fn on_the_web_a_filter_started_before_font_layout_applies_after_it() {
-    let (mut app, fake) = web_app();
     let id = "test.ui.web.fontlayout";
-    install_light(&mut app, id, false, "{}", "");
-    app.run("text.create", json!({"x": 20, "y": 120, "text": "Type"})).unwrap();
+    let bounds = |app: &VectorcraftApp, text| app.session.doc().unwrap().doc.bounds_of(&[text], false).unwrap();
+    let mut laid_out = app();
+    let text = crate::testing::add_stand_in_type(&mut laid_out, 20.0, 120.0);
+    crate::testing::lay_type_out_again(&mut laid_out);
+    let now = bounds(&laid_out, text);
+
+    let (mut app, fake) = web_app();
+    let wasm = vectorcraft_format::base64_encode(&telling_bounds(id, text, now));
+    app.run("plugin.install", json!({"dataBase64": wasm, "allowHeavy": true, "grant": ["doc.read", "doc.write"]})).unwrap();
+    assert_eq!(crate::testing::add_stand_in_type(&mut app, 20.0, 120.0), text);
+    assert!(bounds(&app, text).width() < now.width(), "a font stood in for its own");
     let undo = app.session.doc().unwrap().history.undo.len();
     app.session.doc().unwrap().doc.type_measured.set(u64::MAX);
 
-    plugin_runs::start(&mut app, json!({"id": id})).unwrap();
+    plugin_runs::start(&mut app, json!({"id": id, "ids": [text.0]})).unwrap();
     app.session.poll_fonts();
     fake.ready(0);
     plugin_runs::poll(&mut app);
@@ -471,7 +553,10 @@ fn on_the_web_a_filter_started_before_font_layout_applies_after_it() {
     plugin_runs::poll(&mut app);
 
     assert!(app.plugin_runs.running.is_empty());
-    assert_eq!(app.session.doc().unwrap().history.undo.len(), undo + 1, "{}", app.ui.status);
+    let st = app.session.doc().unwrap();
+    assert_eq!(st.history.undo.len(), undo + 1, "{}", app.ui.status);
+    let made: Vec<_> = st.selection.objects.iter().filter_map(|id| st.doc.node(*id)?.name.clone()).collect();
+    assert_eq!(made, ["These bounds"], "the worker was given the bounds that the type has now");
     assert!(registry::remove(id));
 }
 

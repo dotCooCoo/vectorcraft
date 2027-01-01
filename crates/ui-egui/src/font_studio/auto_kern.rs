@@ -20,9 +20,10 @@ const FREE: [&str; 3] = ["family", "sample", "characterSets"];
 struct Running {
     /// The identity of the job.
     ticket: Arc<()>,
-    /// The drawing the job reads, and its revision.
+    /// The drawing the job reads, its revision, and how often its type was laid out again before ([`layouts`]).
     doc: Arc<vectorcraft_doc::Document>,
     revision: u64,
+    layouts: u64,
     /// The font settings the job reads.
     settings: Value,
     progress: Arc<Progress>,
@@ -122,7 +123,15 @@ pub(super) fn start(studio: &mut Studio, app: &mut VectorcraftApp) -> Result<(),
     let job = settings.clone();
     let state = app.session.active().ok_or("Open a document first.")?;
     let (uid, doc) = (state.uid, state.doc.clone());
-    let running = Running { ticket: Arc::new(()), doc: doc.clone(), revision: state.revision, settings, progress: Progress::new(), result: None };
+    let running = Running {
+        ticket: Arc::new(()),
+        doc: doc.clone(),
+        revision: state.revision,
+        layouts: layouts(state),
+        settings,
+        progress: Progress::new(),
+        result: None,
+    };
     let (ticket, lost_ticket, shown) = (running.ticket.clone(), running.ticket.clone(), running.progress.clone());
     studio.auto_kern.running = Some(running);
     let lost = Box::new(move |app: &mut VectorcraftApp| {
@@ -162,11 +171,17 @@ fn finish(app: &mut VectorcraftApp, uid: u64, ticket: &Arc<()>, result: Result<A
     }
 }
 
-/// Whether `state` still has the drawing that the job reads. [`vectorcraft_engine::DocState::same_content`]
-/// treats laying type out in other fonts and updating dates on save as unchanged. Kerning reads only paths.
-/// Type on a glyph artboard causes an error or leaves the glyph out, regardless of its layout.
-fn same_drawing(state: &vectorcraft_engine::DocState, running: &Running) -> bool {
-    state.revision == running.revision || state.same_content(&running.doc)
+/// How many revisions of `state` only laid its type out again. Letters can move without a change of the document then.
+fn layouts(state: &vectorcraft_engine::DocState) -> u64 {
+    state.revision - state.revision_but_for_type()
+}
+
+/// Whether `made`, the result of `running`, still fits the drawing of `state`.
+/// [`vectorcraft_engine::DocState::same_content`] treats laying type out in other fonts and updating dates on save as
+/// unchanged. Kerning reads only paths, but type on a glyph artboard stops the job or leaves the glyph out. So type that
+/// was laid out again must be on the same glyph artboards as before ([`AutoKerning::fits_layout`]).
+fn same_drawing(state: &vectorcraft_engine::DocState, running: &Running, made: &AutoKerning) -> bool {
+    state.revision == running.revision || (state.same_content(&running.doc) && (layouts(state) == running.layouts || made.fits_layout(&state.doc)))
 }
 
 /// Saves the result of a finished job as one undo step, unless the drawing or the font changed since it started. The
@@ -185,7 +200,7 @@ pub(super) fn save_result(studio: &mut Studio, app: &mut VectorcraftApp, ctx: &e
     let Some(result) = running.result.take() else { return };
     let saved = result.and_then(|made| {
         let mut settings = studio.settings_value()?;
-        let unchanged = app.session.active().is_some_and(|state| same_drawing(state, &running));
+        let unchanged = app.session.active().is_some_and(|state| same_drawing(state, &running, &made));
         if !unchanged || !same_font(&settings, &running.settings) {
             return Err(CHANGED.into());
         }
@@ -210,7 +225,7 @@ pub(super) fn save_result(studio: &mut Studio, app: &mut VectorcraftApp, ctx: &e
 mod tests {
     use craft::host::ManualJobs;
     use craft_geom::{BezPath, PathData, Rect};
-    use vectorcraft_doc::{Appearance, Document, Node};
+    use vectorcraft_doc::{Appearance, Document, Node, NodeKind};
 
     use super::super::tests::{canvas_point_beside_create_font, clean_glyph_panel, font_action, open_tab};
     use super::*;
@@ -473,6 +488,68 @@ mod tests {
         crate::testing::lay_type_out_again(&mut panel.app());
         finish_jobs(&mut panel, &jobs);
         assert!(saved_pairs(&panel).contains("AV -"), "{}", studio(&panel).error);
+    }
+
+    #[test]
+    fn a_change_of_the_selection_during_a_run_keeps_its_result() {
+        let jobs = Arc::new(ManualJobs::new());
+        let mut panel = kerning_tab(&jobs);
+        panel.click(LABEL);
+        panel.frame();
+        let revision = |panel: &Panel| panel.app().session.active().unwrap().revision;
+        let before = revision(&panel);
+        panel.app().run("select.all", serde_json::json!({})).unwrap();
+        assert!(revision(&panel) > before, "the selection changed");
+        finish_jobs(&mut panel, &jobs);
+        assert!(saved_pairs(&panel).contains("AV -"), "{}", studio(&panel).error);
+    }
+
+    /// Other fonts can move the letters of type and leave the document as it is, so a new layout is checked then too. A
+    /// change of only the selection is not.
+    #[test]
+    fn a_new_layout_is_checked_when_the_document_is_the_same() {
+        let jobs = Arc::new(ManualJobs::new());
+        let mut app = app_with_letters(&jobs);
+        let settings = serde_json::json!({"family": "Proof"});
+        let made = auto_space_and_kern(&app.session.active().unwrap().doc, &settings, None, false).unwrap();
+        // The run read a layout without type on the artboard of H.
+        crate::testing::add_stand_in_type(&mut app, 900., 500.);
+        let state = app.session.active().unwrap();
+        for (laid_out_again, same) in [(0, true), (1, false)] {
+            let running = Running {
+                ticket: Arc::new(()),
+                doc: state.doc.clone(),
+                revision: state.revision + 1,
+                layouts: layouts(state) + laid_out_again,
+                settings: settings.clone(),
+                progress: Progress::new(),
+                result: None,
+            };
+            assert_eq!(same_drawing(state, &running, &made), same, "laid out again: {laid_out_again}");
+        }
+    }
+
+    /// A glyph with type on its artboard cannot be kerned, so type that a font scan moves there drops the result.
+    #[test]
+    fn a_font_scan_that_moves_type_onto_a_glyph_drops_the_result() {
+        let jobs = Arc::new(ManualJobs::new());
+        let mut panel = kerning_tab(&jobs);
+        let id = crate::testing::add_stand_in_type(&mut panel.app(), 690., 500.);
+        {
+            // Without paint, type is where the middle of its layout box is.
+            let mut app = panel.app();
+            let doc = Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+            let Some(NodeKind::Text(text)) = doc.node_mut(id).map(|node| &mut node.kind) else { panic!("no type was made") };
+            text.runs.iter_mut().for_each(|run| run.style.fill = vectorcraft_color::Paint::None);
+        }
+        let middle = |panel: &Panel| panel.app().session.active().unwrap().doc.bounds_of(&[id], false).unwrap().center().x;
+        panel.click(LABEL);
+        panel.frame();
+        assert!(middle(&panel) < 700., "between the artboards of A and H");
+        crate::testing::lay_type_out_again(&mut panel.app());
+        assert!(middle(&panel) > 700., "on the artboard of H");
+        finish_jobs(&mut panel, &jobs);
+        assert_eq!((saved_pairs(&panel).as_str(), studio(&panel).error.as_str()), ("", CHANGED));
     }
 
     #[test]
