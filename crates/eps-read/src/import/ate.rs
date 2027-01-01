@@ -1343,7 +1343,7 @@ impl Texts {
                     let inherits_weight = if own_data {
                         self.own_style_leaves_weight(hidden)
                     } else {
-                        let under = if name == NORMAL_PARA_STYLE { under.character } else { under.normal };
+                        let under = under.character;
                         under.is_some_and(|under| same_scale(under, style.stroke_width * own_scale))
                     };
                     def.char_attrs = set_char_attrs(style, &characters, scale * own_scale, scale, false, inherits_weight, notes).unwrap_or_default();
