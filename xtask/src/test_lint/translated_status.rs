@@ -591,11 +591,20 @@ fn replaces_error(file: &File, m: &[u8], (from, to): Span) -> bool {
     let block = m.get(from) == Some(&b'{') && matching(m, from) == to.checked_sub(1);
     let leaves = || m[from..to].contains(&b'?') || [&b"let"[..], b"return"].iter().any(|word| !words(m, word, from, to).is_empty());
     let stores = |at: usize| (statement_start(m, from, at)..statement_end(m, at)).any(|at| is_assignment(m, at));
+    // By place, because the name can be in a format string: `app.refusal(id, format!("{why}"))`.
+    let kept = |at: usize| {
+        calls_at(m, from, at).into_iter().any(|(call, name, method)| {
+            method && KEEPING.contains(&name.as_str()) && arguments(m, call).iter().any(|&(start, end)| (start..end).contains(&at))
+        })
+    };
     block && !leaves() && !passes_error(m, &name, (from, to)) && {
         let tail = block_tail_start(m, from + 1, to - 1);
-        uses.into_iter().all(|at| at < tail && !stores(at))
+        uses.into_iter().all(|at| at < tail && !stores(at) && !kept(at))
     }
 }
+
+/// The methods that keep an argument for later or give it to the dialog, as in `reason.replace(why)`.
+const KEEPING: &[&str] = &["extend", "get_or_insert", "insert", "push", "push_str", "refusal", "replace", "send", "set"];
 
 /// Whether the `Result` at `from..end` is the whole value of a `let` with one name, and each use of that local leaves the
 /// error out: `let result = check(app); let ready = result.is_ok();`.
@@ -1112,6 +1121,10 @@ mod tests {
             ("|why| { if app.shows() { return why; } \"Busy\".to_owned() }", true),
             ("|why| { text = why; text.clone() }", true),
             ("|why| { app.refusal(id, why); \"Busy\".to_owned() }", true),
+            ("|why| { app.refusal(id, format!(\"{why}\")); \"Busy\".to_owned() }", true),
+            ("|why| { app.show(format!(\"{why}\")); \"Busy\".to_owned() }", false),
+            ("|why| { reason.replace(why); reason.take().unwrap() }", true),
+            ("|why| { reasons.push(why.clone()); reasons.join(\" \") }", true),
         ] {
             let src = format!(
                 "fn open(app: &mut App) {{ open_held(app, dialog, |app, name| check(app).map_err({closure})); }}\nfn check(app: &App) -> Result<(), String> {{ Err(tl!(\"Busy\").into()) }}"
