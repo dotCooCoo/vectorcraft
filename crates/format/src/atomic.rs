@@ -29,6 +29,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(unix)]
 use crate::folder_flush::{FLUSH_WAIT, flush_folder};
 use crate::unfinished::host_hash;
+#[cfg(unix)]
+use crate::unflushed::noting_lost;
 #[cfg(windows)]
 pub use crate::windows_replace::keep_permissions;
 #[cfg(windows)]
@@ -329,8 +331,9 @@ fn write_checked_in(
     };
     let synced = || {
         // A second handle to the same open folder: a flush that does not answer in time keeps it.
-        let flushed = dir.try_clone().map(File::from).and_then(|dir| {
-            flush_folder((&dir.metadata()?).into(), FLUSH_WAIT, move || {
+        let folder = dir.try_clone().map(File::from).and_then(|dir| Ok((dir.metadata()?, dir)));
+        let flushed = noting_lost(folder).and_then(|(metadata, dir)| {
+            flush_folder((&metadata).into(), FLUSH_WAIT, move || {
                 // Opened for reading here: the folder handle above may allow name lookups only.
                 Ok(File::from(rustix::fs::openat(&dir, ".", OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?))
             })
@@ -1194,7 +1197,7 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
 /// `false` when it has not answered in time.
 #[cfg(unix)]
 pub fn parent_flushed(path: &Path) -> io::Result<bool> {
-    flush_parent(&resolve_link(path)?.target, FLUSH_WAIT)
+    flush_parent(&noting_lost(resolve_link(path))?.target, FLUSH_WAIT)
 }
 
 /// Writes flush no directory here, so there is none to wait for.
@@ -1207,7 +1210,7 @@ pub fn parent_flushed(_: &Path) -> io::Result<bool> {
 /// `false` unless the directory has answered already. [`crate::noting_unflushed`] tells when it has.
 #[cfg(unix)]
 pub fn start_parent_flush(path: &Path) -> io::Result<bool> {
-    flush_parent(&resolve_link(path)?.target, std::time::Duration::ZERO)
+    flush_parent(&noting_lost(resolve_link(path))?.target, std::time::Duration::ZERO)
 }
 
 /// Writes flush no directory here, so there is none to flush.
@@ -1226,7 +1229,7 @@ fn flush_parent(path: &Path, wait: std::time::Duration) -> io::Result<bool> {
     let folder = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new(".")).to_path_buf();
     // Looked up by its path only, as the write into it just did: opening it is what may not answer.
     // A relative path is not made absolute here: on macOS, `getcwd` opens the working directory.
-    let id = (&std::fs::metadata(&folder)?).into();
+    let id = (&noting_lost(std::fs::metadata(&folder))?).into();
     flush_folder(id, wait, move || File::open(&folder))
 }
 

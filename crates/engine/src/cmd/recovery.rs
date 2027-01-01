@@ -1630,18 +1630,24 @@ impl RecoveryJob {
         if self.superseded() {
             return;
         }
+        let moved = self.store.in_folder() && store(s).is_none_or(|now| now.location() != self.store.location());
+        // The job can have written over a copy that was kept for a save since it was made. The flush for that
+        // save must not remove the newer work. A document without unsaved work needs no copy in a folder from
+        // before, so there it still goes with the flush.
+        if !moved || s.document_mut(self.uid).is_some_and(|st| st.has_unsaved_work()) {
+            kept::take_back(s, self.store.as_ref(), &self.file);
+        }
         // If a valid write finished just before the folder changed, don't delete that old-root
         // copy when the completion arrives. The live document will be copied to the new root.
-        if self.store.in_folder() && store(s).is_none_or(|now| now.location() != self.store.location()) {
+        if moved {
             return;
         }
         let snapshot = self.save.snapshot().clone();
         let copy = RecoveryCopy { file: self.file.clone(), doc: snapshot };
         let area = self.file.split_once('/').map(|(a, _)| a);
         let current = s.recovery.own.as_ref().is_some_and(|o| o.store.location() == self.store.location() && Some(o.area.as_str()) == area);
-        // The job can have written over a copy that was kept since it was made. It is done with it now.
+        // The job is done with its copy now.
         drop(self.slot);
-        kept::take_back(s, self.store.as_ref(), &self.file);
         match s.document_mut(self.uid).filter(|st| st.has_unsaved_work()) {
             Some(st) if current => {
                 st.recovery = Some(copy);
