@@ -324,6 +324,16 @@ fn the_group_of_a_hidden_or_locked_knockout_layer_arrives_as_other_objects_do() 
     }
 }
 
+#[test]
+fn trial_look() {
+    a_linked_layer_arrives_as_one_group_with_its_link();
+}
+
+#[test]
+fn trial_clear() {
+    a_linked_layer_arrives_as_one_group_with_its_link();
+}
+
 /// The objects of a layer that links to a URL arrive in one group with the link, pasted or placed, also
 /// when the layer knocks out. Those of the layer below it have no link.
 #[test]

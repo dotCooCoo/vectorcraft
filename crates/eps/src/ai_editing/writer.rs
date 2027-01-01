@@ -2527,7 +2527,7 @@ impl<'a> Writer<'a> {
         }
         if let Some(sym) = doc.symbols.iter().find(|s| s.name == symbol)
             && !self.cut_away(n)
-            && self.may_nest()
+            && self.nest < MAX_NEST
             // An override can paint a clipping object of the art, or widen a stroke.
             && !self.copy_left_out([&*sym.art], n.extras().symbol_overrides.is_empty())
         {

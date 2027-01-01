@@ -455,7 +455,7 @@ pub fn tool_definitions() -> Vec<Value> {
                     "options": {"type": "object", "description": "More format options, passed through (see run_command document.formats), e.g. {\"quality\": 80} for jpg or {\"advanced\": {\"outlineText\": true}} for PDF text as outlines (default false: live text)"},
                     "acknowledgeLoss": {
                         "description": "true writes over a file the document was read from although reading it left things out, which are then lost for good (default false: such an export is refused)",
-                        "anyOf": [{"type": "boolean"}, {"type": "null"}]
+                        "anyOf": [{"type": "boolean"}]
                     },
                 }),
                 &[],
