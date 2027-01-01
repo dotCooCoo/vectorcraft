@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use craft::quit::CloseAnswer;
-use craft::ui::dialog::{HostedUnsavedChangesDialog, PromptChoice};
+use craft::ui::dialog::{HeldOk, HostedUnsavedChangesDialog, PromptChoice};
 use serde_json::{Value, json};
 use vectorcraft_engine::Session;
 use vectorcraft_engine::file_access::{AutomationRoots, confine};
@@ -297,15 +297,18 @@ fn an_import_of_a_file_being_reopened_leaves_the_closed_tab_for_its_read() {
     }
 }
 
-/// Confirms the open dialogs, then runs the frame's pump.
+/// Presses OK on the open dialog and lets the host act on it. Import options hold their OK until the host has accepted
+/// it, and close after that.
 fn confirm_dialogs(app: &mut VectorcraftApp) {
-    let ctx = app.ui_ctx.clone().unwrap();
-    app.dialogs().unwrap().with(|h| {
-        for d in h.open_dialogs() {
-            assert!(h.confirm_by_id(&ctx, d.id));
-        }
-    });
+    let (ctx, windows) = (app.ui_ctx.clone().unwrap(), app.dialogs().unwrap());
+    let id = windows.with(|h| h.open_dialogs()).pop().expect("a dialog is open").id;
+    let closed = windows.with(|h| h.confirm_by_id(&ctx, id));
     crate::dialogs::host::pump(app, &ctx);
+    if !closed {
+        assert!(matches!(windows.with(|h| h.held_state(id)), Some(HeldOk::Accepted)), "{}", app.ui.status);
+        windows.with(|h| h.confirm_by_id(&ctx, id));
+    }
+    assert!(windows.with(|h| h.open_dialogs()).is_empty(), "nothing else asks");
 }
 
 /// A PDF with two pages, which asks for the pages to open.
