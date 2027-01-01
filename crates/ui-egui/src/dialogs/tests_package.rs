@@ -78,7 +78,7 @@ fn package_is_written_in_the_background_as_it_is_at_once() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| root.join(f.as_str().unwrap()))
+        .map(|f| f.as_str().unwrap().split('/').fold(root.clone(), |path, part| path.join(part)))
         .map(|p| (p.to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
         .collect();
     assert_eq!(want.len(), 3, "the document, its linked file and the report: {at_once}");

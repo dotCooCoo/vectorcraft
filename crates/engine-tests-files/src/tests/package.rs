@@ -291,7 +291,7 @@ fn a_prepared_package_writes_what_file_package_writes() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| root.join(f.as_str().unwrap()))
+        .map(|f| f.as_str().unwrap().split('/').fold(root.clone(), |path, part| path.join(part)))
         .map(|f| (f.to_string_lossy().into_owned(), std::fs::read(&f).unwrap()))
         .collect();
     assert_eq!(on_disk.len(), 4, "{want}");
