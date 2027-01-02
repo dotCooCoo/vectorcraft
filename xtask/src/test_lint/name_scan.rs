@@ -133,34 +133,30 @@ pub(super) fn searched(m: &[u8], at: usize) -> Option<String> {
 
 /// Whether the value `m[at..end]`, in a closure of the chain `m`, tells how often something is done: it is in the end of
 /// a range (`0..list.len()`), or in the argument of `take` or `repeat_n`. A `take` of the chain itself only leaves out
-/// entries, and the `min` of the value and a constant is a fixed number. A slice up to the value (`kept[..list.len()]`) has
-/// that many entries, and `kept[list.len()]` is only one. A block gives on the value of its last expression, and a local
-/// of the block the one of its `let`. `followed` has the place of each `let` whose local was looked at.
+/// entries, and the `min` of the value and a constant is a fixed number. A block gives on the value of its last expression,
+/// and a local of the block the one of its `let`. A slice up to the value has a use of its own ([`use_of_slice`]).
+/// `followed` has the place of each `let` whose local was looked at.
 fn counts_turns(m: &[u8], (mut at, mut end): Span, followed: &mut BTreeSet<usize>) -> bool {
-    let mut is_slice = false;
+    let mut is_iter = false;
     while let Some(open) = enclosing_open(m, at) {
         if has_fixed_limit(m, open, end) {
             return false;
         }
+        let Some(close) = matching(m, open) else { return false };
+        if m[open] == b'[' {
+            let Some(method) = use_of_slice(m, (open, close), at) else { return false };
+            is_iter = method == ".iter()";
+            (at, end) = (open, close + 1 + method.len());
+            continue;
+        }
         let own = |&i: &usize| enclosing_open(m, i) == Some(open);
         let ends = |i: &usize| matches!(m[*i], b',' | b';' | b'|') || m[..=*i].ends_with(b"=>");
         let from = (open + 1..at).rev().find(|i| ends(i) && own(i)).unwrap_or(open);
-        let ends_range = (from..at).any(|i| m[i..at].starts_with(b"..") && own(&i));
-        let Some(close) = matching(m, open) else { return false };
-        if m[open] == b'[' {
-            if !ends_range {
-                return false;
-            }
-            // The length of the slice is the value again.
-            let length = if m[close + 1..].starts_with(b".len()") { ".len()".len() } else { 0 };
-            is_slice = length == 0;
-            (at, end) = (open, close + 1 + length);
-            continue;
-        }
         let in_closure = m[from] == b'|' || enclosing_open(m, open).is_some();
         let head = &m[..open];
         let word = head.len() - head.iter().rev().take_while(|&&c| is_ident(c)).count();
-        if in_closure && (is_slice || ends_range || matches!(&head[word..], b"take" | b"repeat_n")) {
+        let ends_range = || (from..at).any(|i| m[i..at].starts_with(b"..") && own(&i));
+        if in_closure && (is_iter || matches!(&head[word..], b"take" | b"repeat_n") || ends_range()) {
             return true;
         }
         if m[from] == b'|' {
@@ -175,6 +171,16 @@ fn counts_turns(m: &[u8], (mut at, mut end): Span, followed: &mut BTreeSet<usize
         };
     }
     false
+}
+
+/// What is done with the slice `[..n]` in the brackets `open..close`, where `n` starts at `at`: `.iter()` goes through that
+/// many entries, and `.len()` is their number again. `None` for any other use, for an index, and for a slice that does not
+/// start at a constant (`[n - 8..n]`).
+fn use_of_slice(m: &[u8], (open, close): Span, at: usize) -> Option<&'static str> {
+    let range = std::str::from_utf8(&m[open + 1..at]).ok()?;
+    let start = range.strip_suffix("..=").or_else(|| range.strip_suffix(".."))?.trim();
+    let method = [".iter()", ".len()"].into_iter().find(|method| m[close + 1..].starts_with(method.as_bytes()));
+    method.filter(|_| start.is_empty() || constant(start))
 }
 
 /// Whether the value that ends at `end`, in the brackets from `open`, goes into a `min` with a constant:
@@ -281,6 +287,7 @@ mod tests {
             "for i in items {\n    if !out.iter().take(1).flat_map(|_| { let n = if all { out.len() } else { 1 }; 0..n }).any(|j| out[j].name == i.name) {\n        out.push(i);\n    }\n}",
             // A slice up to the length has as many entries.
             "for i in items {\n    if !out.iter().take(1).flat_map(|_| kept[..out.len()].iter()).any(|o| o.name == i.name) {\n        out.push(i);\n    }\n}",
+            "for i in items {\n    if !out.iter().take(1).flat_map(|_| 0..kept[1..out.len()].len()).any(|j| out[j].name == i.name) {\n        out.push(i);\n    }\n}",
             "for i in items {\n    if !out.iter().take(1).flat_map(|_| { let n = out.len(); let n = keys[..n].len(); 0..n }).any(|j| out[j].name == i.name) {\n        out.push(i);\n    }\n}",
             // A name compared without its case, and a loop that empties another list.
             "let mut paper: Vec<(i64, Def)> = vec![];\nfor i in items.iter().filter(|i| i.shown) {\n    let Some(name) = i.label() else { continue };\n    if !paper.iter().any(|(_, l)| l.name.eq_ignore_ascii_case(name)) {\n        paper.push((i.at, Def { name: name.to_string() }));\n    }\n}",
@@ -316,10 +323,13 @@ mod tests {
             "for i in items {\n    if !out.iter().take(8).take(out.len()).zip(0..out.len()).any(|(o, _)| o.name == i.name) {\n        out.push(i);\n    }\n}",
             "for i in items {\n    if !out.iter().take(8).filter(|o| (0..9).contains(&o.at) && o.at < out.len()).any(|o| o.name == i.name) {\n        out.push(i);\n    }\n}",
             "for i in items {\n    if !out.iter().take(8).filter(|_| !out.is_empty()).any(|o| o.name == i.name) {\n        out.push(i);\n    }\n}",
-            // One entry of another list, the length of a slice, and a slice that the few entries are paired with.
+            // One entry of another list, the length of a slice, a slice beside the few entries, and the last entries of a list.
+            "for i in items {\n    if !out.iter().take(8).zip(kept[..out.len()].iter()).any(|(o, _)| o.name == i.name) {\n        out.push(i);\n    }\n}",
+            "for i in items {\n    if !out.iter().take(1).flat_map(|_| kept[out.len() - 8..out.len()].iter()).any(|o| o.name == i.name) {\n        out.push(i);\n    }\n}",
             "for i in items {\n    if !out.iter().take(8).filter(|o| o.at < ats[out.len() - 1]).any(|o| o.name == i.name) {\n        out.push(i);\n    }\n}",
             "for i in items {\n    if !out.iter().take(8).filter(|o| o.at < ats[..out.len()].len()).any(|o| o.name == i.name) {\n        out.push(i);\n    }\n}",
-            "for i in items {\n    if !out.iter().take(8).zip(&kept[..out.len()]).any(|(o, _)| o.name == i.name) {\n        out.push(i);\n    }\n}",
+            "for i in items {\n    if !out.iter().take(1).flat_map(|_| 0..kept[out.len() - 8..out.len()].len()).any(|j| out[j].name == i.name) {\n        out.push(i);\n    }\n}",
+            "for i in items {\n    if !out.iter().take(8).filter(|_| kept[..out.len()].first().is_some()).any(|o| o.name == i.name) {\n        out.push(i);\n    }\n}",
             // The length in a block tells nothing about the turns.
             "for i in items {\n    if !out.iter().take(8).filter(|o| { o.at < out.len() }).any(|o| o.name == i.name) {\n        out.push(i);\n    }\n}",
             "for i in items {\n    if !out.iter().take(8).filter(|o| { let n = out.len(); o.at < n }).any(|o| o.name == i.name) {\n        out.push(i);\n    }\n}",
