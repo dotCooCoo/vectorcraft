@@ -5750,6 +5750,15 @@ mod tests {
                 }
                 covered
             });
+            for art in &sc.doc.patterns[0].art {
+                art.walk(&mut |n| {
+                    if let NodeKind::Path { path, rule, .. } = &n.kind {
+                        eprintln!("PROBE offset {offset} path {:?} {rule:?} {:?} items {:?}", n.id, path.to_bezpath().to_svg(), n.appearance.items);
+                    } else {
+                        eprintln!("PROBE offset {offset} other {:?} children {:?}", n.id, n.children().map(|c| c.len()));
+                    }
+                });
+            }
             assert_eq!(covered, [true, false, true], "an Offset Path around it: {offset}");
         }
     }
