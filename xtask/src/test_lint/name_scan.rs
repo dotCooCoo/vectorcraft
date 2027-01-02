@@ -22,7 +22,7 @@
 
 use std::collections::BTreeSet;
 
-use super::flow::{Span, arguments, block_expression, plain_let, receiver};
+use super::flow::{Span, arguments, binds, block_expression, plain_let, receiver};
 use super::loops::{constant, goes_on, is_word, loops, shipped};
 use super::{
     File, Hit, Rule, calls_at, contains, enclosing_open, find_all, is_ident, let_binding, matching, name_byte, norm, norm_words, skip_ws,
@@ -194,8 +194,8 @@ fn local_counts_turns(m: &[u8], (open, close): Span, (at, end): Span, followed: 
     let start = skip_ws(m, statement_start(m, open, at));
     let local = is_word(m, start, b"let").then(|| plain_let(m, start)).flatten().filter(|_| followed.insert(start));
     local.is_some_and(|(name, _)| {
-        // A later `let` of the name has a value of its own.
-        let is_use = |at: &usize| let_binding(&m[open..], name.as_bytes(), at - open) == Some(start - open);
+        // A later `let` of the name has a value of its own, and the name in its pattern is no use of this one.
+        let is_use = |&at: &usize| !binds(m, at) && let_binding(&m[open..], name.as_bytes(), at - open) == Some(start - open);
         let uses = words(m, name.as_bytes(), statement_end(m, end), close);
         uses.into_iter().filter(is_use).any(|at| counts_turns(m, (at, at + name.len()), followed))
     })
