@@ -1063,6 +1063,20 @@ fn read_failed(e: ClipboardError) -> String {
     }
 }
 
+/// The message Paste shows when files are copied and none of them is art it can read.
+pub(crate) const NO_ART_IN_FILES: &str = "none of the copied files can be pasted";
+
+/// Checks a paste that found nothing to take. `files` is a read of the list of copied files
+/// ([`URI_LIST`]): with files copied, or a list that can't be read, the internal clipboard is older
+/// than what the system clipboard holds, and the error keeps it from being pasted.
+fn nothing_in_files(files: Result<Option<Flavor>, ClipboardReadError>) -> Result<(), String> {
+    match files {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) => Err(NO_ART_IN_FILES.to_string()),
+        Err(error) => Err(read_failed(error.into_platform())),
+    }
+}
+
 /// [`engine_flavour`] for a read of what another app copied: a raw bitmap that can't be made a PNG
 /// can't be read ([`UNREADABLE`]); a type the engine has no name for is nothing to paste.
 fn pasted_flavour(f: Flavor) -> Result<Option<Flavour>, String> {
