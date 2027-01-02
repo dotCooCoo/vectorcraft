@@ -180,6 +180,37 @@ fn each_paragraph_opens_in_the_direction_of_its_letters() {
     }
 }
 
+/// Paragraphs that share a style and all run right to left open with one shared direction.
+#[test]
+fn paragraphs_that_run_the_same_way_share_a_direction() {
+    let text = format!("{HEBREW}\n{ARABIC}");
+    let doc = one_text(point_type(&text, None, Justify::Auto));
+    assert_eq!(export_ai_editing(&doc, &opts()).unwrap().warnings, Vec::<String>::new());
+    let back = only_text(&read_back(&doc));
+    assert_eq!(back.plain_text(), text);
+    assert!(back.paras.is_empty());
+    assert_eq!(sides(&back), [(RTL, Justify::Right); 2]);
+}
+
+/// An automatic paragraph takes its written direction from its first bidi part. A later part that
+/// takes a different direction from its own letters is reported when the written direction changes it.
+#[test]
+fn a_paragraph_with_bidi_parts_that_change_direction_is_reported() {
+    for (first, second, direction, reported) in [
+        (HEBREW, "Latin", None, true),
+        (HEBREW, "123", None, true),
+        (HEBREW, HEBREW, None, false),
+        (HEBREW, "", None, false),
+        ("Latin", HEBREW, None, false),
+        (HEBREW, "Latin", RTL, false),
+    ] {
+        let text = format!("{first}\u{2029}{second}");
+        let doc = one_text(point_type(&text, direction, Justify::Auto));
+        let want: &[&str] = if reported { &[writer::TYPE_ATTRIBUTES] } else { &[] };
+        assert_eq!(export_ai_editing(&doc, &opts()).unwrap().warnings, want, "{text:?}, {direction:?}");
+    }
+}
+
 /// Hebrew set left to right opens left to right with nothing reported, also where the document's Normal
 /// paragraph style is right to left. In data without the header comment on directions, the same number
 /// stands for no set direction.
@@ -212,6 +243,8 @@ fn a_type_path_with_paragraphs_of_both_directions_is_reported() {
         (format!("{HEBREW}\n{ARABIC}"), false),
         (format!("{HEBREW}\n"), false),
         (format!("Latin\n{HEBREW}"), false),
+        (format!("{HEBREW}\n{HEBREW}\u{2029}Latin"), true),
+        (format!("Latin\n{HEBREW}\u{2029}Latin"), false),
     ] {
         let warnings = export_ai_editing(&one_text(path_type(&text)), &opts()).unwrap().warnings;
         let want: &[&str] = if reported { &[writer::TYPE_ATTRIBUTES] } else { &[] };

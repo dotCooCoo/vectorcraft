@@ -662,30 +662,50 @@ fn runs_held(t: &TextObject) -> bool {
     })
 }
 
+/// Counts the story's bytes with one byte per forced line break and one for the final terminator.
+fn story_bytes(t: &TextObject) -> usize {
+    t.runs.iter().flat_map(|r| r.text.chars()).map(|c| if c == '\u{2028}' { 1 } else { c.len_utf8() }).sum::<usize>() + 1
+}
+
 /// Type `t` as its story holds it: with the word spacing its layout sets it in ([`block_spaced`]), and
 /// with right to left as the set direction of each paragraph without one whose letters run right to
 /// left. The text document has no automatic direction: other apps set a paragraph without the key
 /// left to right. Vertical type on a path starts at its start bracket in either direction, so a
 /// right-to-left paragraph of it that is aligned to the start of its direction (Auto) is aligned left.
 fn story_type(t: &TextObject) -> Cow<'_, TextObject> {
+    if t.runs.iter().map(|r| r.text.len()).sum::<usize>() >= crate::import::MAX_STORY && story_bytes(t) > crate::import::MAX_STORY {
+        return Cow::Borrowed(t);
+    }
     let t = block_spaced(t);
     let text = t.plain_text();
     let at_start = t.vertical && matches!(t.kind, TextKind::OnPath { .. });
-    let mut styles = t.paragraph_styles();
-    let mut changed = false;
-    for (style, line) in styles.iter_mut().zip(text.split('\n')) {
-        let aligned = at_start && style.justify == Justify::Auto;
-        if (style.direction.is_some() && !aligned) || !vectorcraft_text::paragraph_is_rtl(line, style.direction) {
-            continue;
-        }
+    let aligns_left = |style: &ParaStyle| at_start && style.justify == Justify::Auto;
+    let changes = |style: &ParaStyle, line: &str| {
+        (style.direction.is_none() || aligns_left(style)) && vectorcraft_text::paragraph_is_rtl(line, style.direction)
+    };
+    let apply = |style: &mut ParaStyle| {
         style.direction = Some(ParaDirection::RightToLeft);
-        if aligned {
+        if aligns_left(style) {
             style.justify = Justify::Left;
         }
-        changed = true;
-    }
-    if !changed {
+    };
+    let mut paragraphs = text.split('\n').enumerate();
+    let Some((first, _)) = paragraphs.find(|&(i, line)| changes(t.para_at(i), line)) else {
         return t;
+    };
+    if first == 0 && t.paras.len() <= 1 && paragraphs.all(|(_, line)| changes(t.para_at(0), line)) {
+        let mut set = t.into_owned();
+        if let Some(style) = set.paras.pop() {
+            set.para = style;
+        }
+        apply(&mut set.para);
+        return Cow::Owned(set);
+    }
+    let mut styles = t.paragraph_styles();
+    for (style, (i, line)) in styles.iter_mut().zip(text.split('\n').enumerate()).skip(first) {
+        if i == first || changes(style, line) {
+            apply(style);
+        }
     }
     let mut set = t.into_owned();
     set.set_paragraph_styles(styles);
@@ -1675,6 +1695,17 @@ fn drawn(mut s: CharStyle) -> CharStyle {
     }
 }
 
+/// Reports whether using the first bidi part's right-to-left direction for the whole paragraph changes a later part.
+fn turns_bidi_parts(text: &str) -> bool {
+    // These bidi class B characters start a new part inside a newline-delimited paragraph.
+    const BREAKS: [char; 6] = ['\r', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'];
+    let Some((first, rest)) = text.split_once(BREAKS) else {
+        return false;
+    };
+    let by_letters = |part: &str| vectorcraft_text::paragraph_is_rtl(part, None);
+    by_letters(first) && rest.split(BREAKS).any(|part| !part.is_empty() && !by_letters(part))
+}
+
 /// Has type `t` attributes the text document leaves out ([`TYPE_ATTRIBUTES`])? `fonts` holds the
 /// fonts already resolved; `scripts` are the proportions the text settings hold;
 /// `char_styles` and `para_styles` the styles written; `canvas_scale` is [`TextDoc::canvas_scale`].
@@ -1713,23 +1744,26 @@ fn loses(
     };
     let scale = story_scale(t);
     let by_letters = |text: &str| vectorcraft_text::paragraph_is_rtl(text, None);
+    let on_path = matches!(t.kind, TextKind::OnPath { .. });
     // What a paragraph loses by its text: a left-to-right direction reads back as none, except where
     // its letters run right to left. The text document has no Korean Line Break Anywhere: it reads
     // back off, which changes only the lines of a paragraph with Hangul in it.
     let text_lost = |(i, text): (usize, &str)| {
         let p = t.para_at(i);
         let hangul = |c| matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}' | '\u{FFA0}'..='\u{FFDC}');
-        (p.direction == Some(ParaDirection::LeftToRight) && !by_letters(text)) || (p.korean_line_break_anywhere && text.chars().any(hangul))
+        (p.direction == Some(ParaDirection::LeftToRight) && !by_letters(text))
+            || (p.direction.is_none() && (!on_path || i == 0) && turns_bidi_parts(text))
+            || (p.korean_line_break_anywhere && text.chars().any(hangul))
     };
     // Type on a path is laid out in its first paragraph's direction. Without one each paragraph goes
     // by its own letters, and the right-to-left direction the first is written with ([`story_type`])
     // turns those that run left to right.
     let path_turned = |text: &str| {
         let mut lines = text.split('\n');
-        matches!(t.kind, TextKind::OnPath { .. })
+        on_path
             && t.para_at(0).direction.is_none()
             && lines.next().is_some_and(by_letters)
-            && lines.any(|line| !line.is_empty() && !by_letters(line))
+            && lines.any(|line| !line.is_empty() && (!by_letters(line) || turns_bidi_parts(line)))
     };
     // Does paragraph style `p`, whatever its text, differ from what the text document holds of it?
     let para_lost = |p: &ParaStyle| {
@@ -2840,8 +2874,7 @@ impl TextDoc {
     /// in opacity masks and symbols the elements of the text object's path, which are counted
     /// wherever it is.
     fn bytes_with(&self, t: &TextObject, frames: &[&TextObject]) -> Option<usize> {
-        // The story as written: `\x03` (one byte) for a forced line break, and its last `\r`.
-        let len: usize = t.runs.iter().flat_map(|r| r.text.chars()).map(|c| if c == '\u{2028}' { 1 } else { c.len_utf8() }).sum::<usize>() + 1;
+        let len = story_bytes(t);
         let (mut path_segments, mut elements) = (0usize, 0usize);
         for path in frames.iter().filter_map(|t| shape(t)) {
             path_segments = path_segments.saturating_add(segments(&path).map_or(0, |s| s.len()));
