@@ -972,14 +972,15 @@ fn collect_and_write(
             if !replaced.is_empty() {
                 return Ok(replaces_reply(&replaced));
             }
-            ready.paths().try_for_each(|path| own.check(path))?;
-            let folders: BTreeSet<&str> = paths.iter().filter_map(|path| Path::new(path).parent()?.to_str()).collect();
-            let folders: Vec<&str> = folders.into_iter().collect();
-            ready.write(&folders, |path, bytes, ()| {
+            for (rel, bytes) in &entries {
+                let path = package_path(&root, rel);
+                if let Some(dir) = path.parent() {
+                    create_dir(&dir.to_string_lossy())?;
+                }
                 // Again right before the write: the path may lead to one of those files by now.
-                check(Path::new(path))?;
-                write(path, bytes).map(|()| true)
-            })?;
+                check(&path)?;
+                write(&path.to_string_lossy(), bytes)?;
+            }
             out["folder"] = json!(root.to_string_lossy());
         }
         None => {

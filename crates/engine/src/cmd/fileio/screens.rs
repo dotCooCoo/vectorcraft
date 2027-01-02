@@ -1247,6 +1247,11 @@ impl Output {
     ) -> Result<()> {
         match folder {
             Some(dir) if !keep => {
+                if let Some((sub, _)) = name.rsplit_once('/')
+                    && self.made.insert(fold(sub))
+                {
+                    create_dir(&format!("{dir}/{sub}"))?;
+                }
                 let path = format!("{dir}/{name}");
                 // A cancel that came while the file was encoded writes nothing more.
                 vectorcraft_doc::cancel::check()?;
@@ -2400,8 +2405,7 @@ fn encode_into(files: &FileSet, export: ScreenExport, writer: &mut dyn FnMut(&st
     let many_colors = share_pens(&mut rows, &items, base)?;
     let folder = o.folder.as_deref().filter(|f| !f.is_empty());
     if let Some(dir) = folder {
-        files.make_folder(dir)?;
-        files.prepare(&targets)?;
+        create_dir(dir)?;
     }
     let mut out = Output::sharing(o.zip);
     // The notes on the options, then the encoders' notes for every file, each once.
