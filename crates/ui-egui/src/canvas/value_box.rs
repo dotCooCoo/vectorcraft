@@ -190,6 +190,24 @@ fn delivered_paste(event: &Event) -> Option<PasteInput> {
 /// frame that starts with the Home screen over the document are kept, also when the frame closes it.
 pub(crate) fn note_keys(app: &mut VectorcraftApp, ctx: &egui::Context, raw: &egui::RawInput, mut modifiers: egui::Modifiers) {
     let host = WindowHost::of(ctx);
+    for event in &raw.events {
+        if let Event::Key { key: key @ (Key::A | Key::F10), pressed: true, modifiers, .. } = event {
+            let platform = crate::keymap::platform();
+            let chord = crate::keymap::chord_of_press(*key, *modifiers, platform);
+            let own = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::A).effective(platform);
+            let all = chord.and_then(|c| craft::ui::runtime::commands::keymap(ctx).map(|k| (k.holders(&c), k.lookup(&c, false, &craft::keymap::Active::NONE))));
+            eprintln!(
+                "PROBE note {key:?} {modifiers:?} platform {platform:?} chord {chord:?} own {own:?} holder {:?} all {all:?} window {} typing {} dialog {} home {} open {} selects {}",
+                chord.and_then(|c| craft::ui::runtime::commands::holder(ctx, &c)),
+                raw.viewport_id == host.key_window(),
+                host.typing(),
+                app.dialog_has_keys(),
+                crate::menus::home_covers_document(app),
+                app.session.tool_value_box_open(),
+                selects_text(ctx, *key, *modifiers),
+            );
+        }
+    }
     if raw.viewport_id != host.key_window() {
         app.canvas.value_keys.clear();
         return;
@@ -330,6 +348,7 @@ pub(super) fn feed(app: &mut VectorcraftApp, ui: &egui::Ui, canvas: egui::Id, ha
                 // The box does not take the command its key fires when it showed no value here, whatever the keys after
                 // it type ([`edit_command`]).
                 let taken = edit(app, ui.ctx(), &command, decimal, view).is_some();
+                eprintln!("PROBE fed {command} taken {taken} cell {:?}", active_cell(app, view).map(|c| (c.text, c.selected)));
                 for _ in 0..fires {
                     app.canvas.value_edits.push((arrival, command.clone(), taken));
                 }

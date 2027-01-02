@@ -1169,7 +1169,9 @@ fn cmd_a_selects_the_typed_value_whatever_shortcut_select_all_has() {
     let changed = [true, false].map(|pressed| Event::Key { key: Key::F10, physical_key: None, pressed, repeat: false, modifiers: all });
     for (press, digit, text) in [(chord(Key::A), Key::Num5, "5"), (changed.to_vec(), Key::Num7, "7")] {
         step(&mut app, &ctx, press);
+        eprintln!("PROBE after press {:?}", shown(&mut app).map(|c| (c[0].text.clone(), c[0].selected)));
         step(&mut app, &ctx, vec![]);
+        eprintln!("PROBE after frame {:?}", shown(&mut app).map(|c| (c[0].text.clone(), c[0].selected)));
         assert!(shown(&mut app).unwrap()[0].selected, "before {text}");
         assert_eq!(selected(&app), art, "before {text}");
         step(&mut app, &ctx, key(digit, text));
