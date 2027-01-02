@@ -27,9 +27,9 @@ use super::export_names::{check_reply, check_zip};
 use super::naming::{self, NameParts};
 use super::screens_last::first_folders;
 use super::{
-    ARTBOARD_PARAMS, ArtboardPick, FileSet, Format, LossySource, Note, ReplaceCheck, artboard_file_names_keeping_dots,
-    check_files_not_lossy_overwrite, check_replaceable, distinct_names_by, lossy_source, merge, note_texts, replaced, replaces_reply,
-    unique_file_names_keeping_dots, writable, write_data_file,
+    ARTBOARD_PARAMS, ArtboardPick, Format, LossySource, Note, ReplaceCheck, artboard_file_names_keeping_dots, check_files_not_lossy_overwrite,
+    check_replaceable, create_dir, distinct_names_by, lossy_source, merge, note_texts, replaced, replaces_reply, unique_file_names_keeping_dots,
+    writable, write_data_file,
 };
 
 mod covered;
@@ -2053,12 +2053,9 @@ pub(crate) fn export(s: &mut Session, p: &Value, asked: &Value) -> Result<Value>
         }
         (None, Some(asks)) => Ok(asks),
         (None, None) => {
-            let own = super::OwnFiles::of(s);
-            export.targets().iter().try_for_each(|path| own.check(path))?;
             let mut collision = None;
             let reply = export.write(&mut |path, bytes| {
-                let write = || super::access::write_export_file(path, bytes, s.replace_check.as_ref(), None);
-                if collision.is_none() && !own.replacing(path, bytes, write)? {
+                if collision.is_none() && !super::access::write_export_file(path, bytes, s.replace_check.as_ref(), None)? {
                     collision = Some(path.to_string());
                 }
                 Ok(())
@@ -2368,18 +2365,6 @@ fn zip_name(naming: &Naming) -> String {
 
 /// [`ScreenExport::write`].
 fn encode_and_write(export: ScreenExport, writer: &mut dyn FnMut(&str, &[u8]) -> Result<()>) -> Result<Value> {
-    let files = FileSet::default();
-    let writer = &mut |path: &str, bytes: &[u8]| files.write(path, bytes, || writer(path, bytes).map(|()| true)).map(drop);
-    encode_into(&files, export, writer).map_err(|e| {
-        if matches!(e, EngineError::Cancelled) {
-            files.keep_files();
-        }
-        files.give_up(e)
-    })
-}
-
-/// [`encode_and_write`] with the folders noted in `files`, where `writer` notes the files.
-fn encode_into(files: &FileSet, export: ScreenExport, writer: &mut dyn FnMut(&str, &[u8]) -> Result<()>) -> Result<Value> {
     let _output = vectorcraft_doc::placed_document::OutputReads::begin();
     let _layouts = vectorcraft_text::OutputLayouts::begin();
     let targets = export.targets();
@@ -2400,8 +2385,7 @@ fn encode_into(files: &FileSet, export: ScreenExport, writer: &mut dyn FnMut(&st
     let many_colors = share_pens(&mut rows, &items, base)?;
     let folder = o.folder.as_deref().filter(|f| !f.is_empty());
     if let Some(dir) = folder {
-        files.make_folder(dir)?;
-        files.prepare(&targets)?;
+        create_dir(dir)?;
     }
     let mut out = Output::sharing(o.zip);
     // The notes on the options, then the encoders' notes for every file, each once.
