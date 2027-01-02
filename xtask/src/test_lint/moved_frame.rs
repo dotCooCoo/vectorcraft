@@ -381,12 +381,12 @@ enum Step {
         pattern: Span,
         list: Span,
     },
-    /// Another value for a local. `branch` is the end of the outermost block around it that runs only at times and
-    /// that the local is from outside of.
+    /// Another value for a local. `branches` are the ends of the blocks around it that run only at times and that the
+    /// local is from outside of, the innermost first.
     Assign {
         name: String,
         value: Span,
-        branch: Option<usize>,
+        branches: Vec<usize>,
     },
     /// A call that can put an object into another one, with the start of its receiver if it is a method.
     Call(Option<usize>, Vec<Span>),
@@ -412,7 +412,7 @@ fn assertion(file: &File, all: &[Callable], rect: &str, holders: &[String], reac
         match step {
             Step::Let { at, value_end, end } => followed.read_let(at, value_end, end),
             Step::Bind { pattern, value, end } => followed.bind_value(at, pattern, value, end),
-            Step::Assign { name, value, branch } => followed.assign(at, &name, value, branch),
+            Step::Assign { name, value, branches } => followed.assign(at, &name, value, &branches),
             Step::Params { patterns, calls, end } => followed.read_params(&patterns, &calls, end),
             Step::For { at: start, pattern, list } => followed.read_for(start, at, pattern, list),
             Step::Call(receiver, args) => followed.read_call(receiver, &args),
