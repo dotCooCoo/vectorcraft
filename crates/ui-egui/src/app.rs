@@ -134,6 +134,7 @@ impl VectorcraftApp {
             services,
             host,
             canvas: Box::new(CanvasCache {
+                bars: Default::default(),
                 contour_fallback: false,
                 contour_reduced: false,
                 renderer: vectorcraft_render::Renderer::new(),
