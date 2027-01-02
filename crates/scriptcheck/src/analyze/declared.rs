@@ -179,6 +179,8 @@ struct Declarations<'s, 'a, 'l> {
     /// The parameters of each entry of [`Declared::bodies`], which are the body's own variables
     /// (ECMA-262 3rd edition, section 10.1.3).
     body_params: HashMap<usize, Vec<&'s str>>,
+    /// How far a statement that shares names between script engines was read.
+    engine: ModuleStart,
     out: Declared<'s>,
 }
 
@@ -238,14 +240,20 @@ pub(crate) fn declarations<'s>(src: &'s str, acc: &mut Acc) -> Declared<'s> {
         names_full: HashSet::new(),
         params: None,
         body_params: HashMap::new(),
+        engine: ModuleStart::None,
         out: Declared::default(),
     };
     let mut breaks = LineBreaks::default();
-    for t in lexer.by_ref() {
+    while let Some(t) = lexer.next() {
         match breaks.read(&t) {
             Read::Skip => {}
             Read::Directive => d.directive(&t),
-            Read::Token(sig) => d.token(sig),
+            Read::Token(sig) => {
+                d.token(sig);
+                if d.engine.complete() {
+                    lexer.restrict();
+                }
+            }
         }
     }
     // A body the file does not close keeps its names assigned in a loop as well.
