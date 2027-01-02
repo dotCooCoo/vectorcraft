@@ -200,7 +200,7 @@ fn sets(attrs: &Map<String, Value>, key: u32) -> bool {
 /// can't be read and a length the reader doesn't read aren't set: they are `base`'s. Auto
 /// alignment, which new type has, counts as held though it reads back as Left: only right-to-left
 /// type is set differently, and the paragraphs of such type are written with their direction set
-/// ([`super::story_type`]).
+/// ([`super::story_para`]).
 fn defined(base: &ParaStyle, attrs: &Map<String, Value>, scale: f64) -> (ParaStyle, Map<String, Value>, bool) {
     let all = base.style_attrs();
     let mut set: Map<String, Value> = attrs.iter().filter(|(k, _)| all.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect();

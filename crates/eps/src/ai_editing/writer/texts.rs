@@ -662,84 +662,59 @@ fn runs_held(t: &TextObject) -> bool {
     })
 }
 
-/// Counts the story's bytes with one byte per forced line break and one for the final terminator.
-fn story_bytes(t: &TextObject) -> usize {
-    t.runs.iter().flat_map(|r| r.text.chars()).map(|c| if c == '\u{2028}' { 1 } else { c.len_utf8() }).sum::<usize>() + 1
-}
-
-/// Type `t` as its story holds it: with the word spacing its layout sets it in ([`block_spaced`]), and
-/// with right to left as the set direction of each paragraph without one whose letters run right to
-/// left. The text document has no automatic direction: other apps set a paragraph without the key
-/// left to right. Vertical type on a path starts at its start bracket in either direction, so a
-/// right-to-left paragraph of it that is aligned to the start of its direction (Auto) is aligned left.
-fn story_type(t: &TextObject) -> Cow<'_, TextObject> {
-    if t.runs.iter().map(|r| r.text.len()).sum::<usize>() >= crate::import::MAX_STORY && story_bytes(t) > crate::import::MAX_STORY {
-        return Cow::Borrowed(t);
-    }
-    let t = block_spaced(t);
-    let text = t.plain_text();
-    let at_start = t.vertical && matches!(t.kind, TextKind::OnPath { .. });
-    let aligns_left = |style: &ParaStyle| at_start && style.justify == Justify::Auto;
-    let changes = |style: &ParaStyle, line: &str| {
-        (style.direction.is_none() || aligns_left(style)) && vectorcraft_text::paragraph_is_rtl(line, style.direction)
+/// The style that paragraph `i` of type `t`, whose text is `line`, is written with. The text document
+/// has no automatic direction: other apps set a paragraph without the key left to right. So a
+/// paragraph without a set direction whose letters run right to left is written with that direction set.
+/// Vertical type on a path starts at its start bracket in either direction, so a right-to-left
+/// paragraph of it that is aligned to the start of its direction (Auto) is written aligned left.
+/// `adjusted` holds the styles changed so far by their index in `t.paras`, each once for all the
+/// paragraphs that share it.
+fn story_para<'a>(t: &'a TextObject, adjusted: &'a mut HashMap<usize, ParaStyle>, i: usize, line: &str) -> &'a ParaStyle {
+    let index = i.min(t.paras.len().saturating_sub(1));
+    let style = t.para_at(i);
+    let align_left = t.vertical && matches!(t.kind, TextKind::OnPath { .. }) && style.justify == Justify::Auto;
+    let needs_adjustment = match style.direction {
+        None => vectorcraft_text::paragraph_is_rtl(line, None),
+        Some(direction) => align_left && direction == ParaDirection::RightToLeft,
     };
-    let apply = |style: &mut ParaStyle| {
+    if !needs_adjustment {
+        return style;
+    }
+    adjusted.entry(index).or_insert_with(|| {
+        let mut style = style.clone();
         style.direction = Some(ParaDirection::RightToLeft);
-        if aligns_left(style) {
+        if align_left {
             style.justify = Justify::Left;
         }
-    };
-    let mut paragraphs = text.split('\n').enumerate();
-    let Some((first, _)) = paragraphs.find(|&(i, line)| changes(t.para_at(i), line)) else {
-        return t;
-    };
-    if first == 0 && t.paras.len() <= 1 && paragraphs.all(|(_, line)| changes(t.para_at(0), line)) {
-        let mut set = t.into_owned();
-        if let Some(style) = set.paras.pop() {
-            set.para = style;
-        }
-        apply(&mut set.para);
-        return Cow::Owned(set);
-    }
-    let mut styles = t.paragraph_styles();
-    for (style, (i, line)) in styles.iter_mut().zip(text.split('\n').enumerate()).skip(first) {
-        if i == first || changes(style, line) {
-            apply(style);
-        }
-    }
-    let mut set = t.into_owned();
-    set.set_paragraph_styles(styles);
-    Cow::Owned(set)
+        style
+    })
 }
 
-/// The story of a thread whose frames `texts` (in order) each hold a slice of it: their runs one
-/// after another, and their paragraphs' attributes, a paragraph split between two frames once (a
-/// frame whose text before it doesn't end with a paragraph break continues that paragraph), and
-/// whether a paragraph split between two frames has other attributes in the second (left out:
-/// the story keeps the first's). A thread without characters is one empty paragraph with the
-/// attributes of its first frame, and those of another frame that differ are left out too. Each
-/// frame's text has the word spacing and the paragraph directions its layout sets it in
-/// ([`story_type`]), so a split paragraph whose parts run in different directions by their letters
-/// counts as one with other attributes. Patterns and gradients are placed in the document, each by
-/// its own frame's matrix.
+/// Joins the text and paragraph styles of the thread's frames in order and reports whether any
+/// paragraph attributes differ across a frame break within a paragraph. The story keeps the style
+/// of the first part of a split paragraph. Parts with automatic direction count as different if
+/// their letters run in different directions. A thread without characters keeps one empty paragraph
+/// with the first frame's attributes and reports differences from the other frames. Each frame
+/// keeps its layout's word spacing ([`block_spaced`]) and places its patterns and gradients in the
+/// document using its own matrix.
 fn joined(texts: &[&TextObject]) -> Option<(TextObject, bool)> {
-    let set: Vec<Cow<TextObject>> = texts.iter().map(|t| story_type(t)).collect();
+    let set: Vec<Cow<TextObject>> = texts.iter().copied().map(block_spaced).collect();
     let texts: &[&TextObject] = &set.iter().map(AsRef::as_ref).collect::<Vec<_>>();
     let mut whole = (*texts.first()?).clone();
     whole.dynamic_text = texts.iter().any(|t| t.dynamic_text);
     whole.runs.clear();
-    let mut last: Option<&ParaStyle> = None;
+    let mut last: Option<(&ParaStyle, bool)> = None;
     let mut differs = false;
-    // Whether the story so far has text, and ends with a paragraph break.
-    let (mut started, mut ended) = (false, false);
+    let by_letters = |part: &str| vectorcraft_text::paragraph_is_rtl(part, None);
     for t in texts.iter().filter(|t| has_characters(t)) {
-        let continues = started && !ended;
-        (started, ended) = (true, t.plain_text().ends_with('\n'));
-        let own = stored_paras(t);
-        if continues && own.first() != last {
-            differs = true;
+        let text = t.plain_text();
+        if let Some((previous, rtl)) = last {
+            let first = t.para_at(0);
+            let part = text.split_once('\n').map_or(text.as_str(), |(first, _)| first);
+            differs |= first != previous || (first.direction.is_none() && by_letters(part) != rtl);
         }
-        last = own.last();
+        let tail = text.rsplit_once('\n').map_or(text.as_str(), |(_, last)| last);
+        last = stored_paras(t).last().filter(|_| !tail.is_empty()).map(|style| (style, style.direction.is_none() && by_letters(tail)));
         whole.runs.extend(t.runs.iter().filter(|r| !r.text.is_empty()).map(|r| placed_run(r.clone(), t.xf)));
     }
     if whole.runs.is_empty() {
@@ -1755,9 +1730,9 @@ fn loses(
             || (p.direction.is_none() && (!on_path || i == 0) && turns_bidi_parts(text))
             || (p.korean_line_break_anywhere && text.chars().any(hangul))
     };
-    // Type on a path is laid out in its first paragraph's direction. Without one each paragraph goes
-    // by its own letters, and the right-to-left direction the first is written with ([`story_type`])
-    // turns those that run left to right.
+    // Type on a path is laid out in its first paragraph's direction. Without a set direction each
+    // paragraph follows its own letters. If the first paragraph is written with right-to-left
+    // direction ([`story_para`]), it turns later paragraphs that run left to right.
     let path_turned = |text: &str| {
         let mut lines = text.split('\n');
         on_path
@@ -2742,9 +2717,11 @@ impl TextDoc {
             sheet.sort_by_key(|(k, _)| *k);
             dict(vec![(0, dict(vec![(0, dict(sheet))])), (1, V::Int(n as i64))])
         };
+        let mut adjusted = HashMap::new();
         let para_run = |(i, p): (usize, &str)| {
             let tabs = tabs.as_ref().and_then(|tabs| tabs.get(i).or(tabs.last())?.as_deref());
-            let (features, sheet) = self.para_sheets.run(t.para_at(i), tabs, scale);
+            let style = story_para(t, &mut adjusted, i, p.trim_end_matches('\r'));
+            let (features, sheet) = self.para_sheets.run(style, tabs, scale);
             run((5, features), (6, sheet), p.chars().count())
         };
         let para_runs: Vec<V> = text.split_inclusive('\r').enumerate().map(para_run).collect();
@@ -2874,7 +2851,8 @@ impl TextDoc {
     /// in opacity masks and symbols the elements of the text object's path, which are counted
     /// wherever it is.
     fn bytes_with(&self, t: &TextObject, frames: &[&TextObject]) -> Option<usize> {
-        let len = story_bytes(t);
+        // A forced line break takes one byte as `\x03`, and the story ends with a final `\r`.
+        let len = t.runs.iter().flat_map(|r| r.text.chars()).map(|c| if c == '\u{2028}' { 1 } else { c.len_utf8() }).sum::<usize>() + 1;
         let (mut path_segments, mut elements) = (0usize, 0usize);
         for path in frames.iter().filter_map(|t| shape(t)) {
             path_segments = path_segments.saturating_add(segments(&path).map_or(0, |s| s.len()));
@@ -2894,7 +2872,7 @@ impl TextDoc {
     /// text document's lengths with the art. Type that is scaled has its scale taken out of its
     /// frame's matrix, or put into its frame or path, and put into its lengths.
     pub(in crate::ai_editing) fn add(&mut self, t: &TextObject, canvas: Affine) -> Option<usize> {
-        let mut whole = story_type(t);
+        let mut whole = block_spaced(t);
         if placed_paints(t) {
             whole.to_mut().runs = t.runs.iter().map(|r| placed_run(r.clone(), t.xf)).collect();
         }
