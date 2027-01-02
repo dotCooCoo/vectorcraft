@@ -354,6 +354,57 @@ fn a_moved_stroke_with_an_unstable_interior_tangent_is_measured_at_both_places()
     }
 }
 
+#[test]
+fn probe_moved_object_rounding() {
+    let opts = RenderOptions::default();
+    let black_on_white = |corner: &PathData, w: f64, bar: bool| {
+        let mut d = Document::new(110.0, 80.0);
+        d.color_mode = vectorcraft_doc::ColorMode::Cmyk;
+        let l = d.layers[0].id;
+        if bar {
+            let below = rect(&mut d, Rect::new(0.0, 30.0, 110.0, 50.0), Color::cmyk(1.0, 0.0, 0.0, 0.0));
+            d.insert(Some(l), 0, below).unwrap();
+        }
+        let mut look = Appearance::basic(Paint::None, Paint::solid(Color::BLACK), w);
+        long_miters(look.stroke_mut().unwrap());
+        let n = Node::path(d.alloc_id(), corner.clone(), look);
+        let id = d.insert(Some(l), usize::MAX, n).unwrap();
+        (d, id)
+    };
+    for (left, half, tip, mid) in [
+        (10.0, 2.0, 50.0, 40.0), (10.0, 2.0, 50.0, 40.5), (10.0, 2.0, 50.0, 41.0), (10.0, 2.0, 50.0, 39.0), (12.0, 2.0, 52.0, 40.0),
+        (14.0, 2.0, 54.0, 40.0), (15.0, 2.0, 55.0, 40.0), (20.0, 1.5, 50.0, 40.0), (30.0, 1.0, 50.0, 40.0), (11.0, 2.0, 51.0, 40.0),
+        (13.0, 2.0, 53.0, 40.0), (16.0, 2.0, 56.0, 40.0), (10.0, 2.0, 50.0, 42.0), (10.0, 2.0, 50.0, 38.0), (18.0, 2.0, 58.0, 41.0),
+    ] {
+        let corner = PathData::single(SubPath::polyline(&[Point::new(left, mid - half), Point::new(tip, mid), Point::new(left, mid + half)], false));
+        for bar in [false, true] {
+            let (old, id) = black_on_white(&corner, 0.2, bar);
+            let new = moved_by(&old, &[id], (-6.0, 7.0));
+            let mut r = Renderer::new();
+            r.render(&old, W, H, view(), &opts);
+            let a = area(r.changed_at(&old, &new, &opts, 1.0 / 1.37));
+            let [x0, y0, x1, y1] = view_pixels(a, view(), W, H).unwrap();
+            let whole = Renderer::new().render(&new, W, H, view(), &opts);
+            let from = Affine::translate((-f64::from(x0), -f64::from(y0))) * view();
+            let part = Renderer::new().render(&new, x1 - x0, y1 - y0, from, &opts);
+            let (mut counts, mut shown) = ([0usize; 6], vec![]);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let w = &whole.pixels[((y * W + x) * 4) as usize..][..4];
+                    let p = &part.pixels[(((y - y0) * (x1 - x0) + x - x0) * 4) as usize..][..4];
+                    let d = w.iter().zip(p).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                    counts[usize::from(d).min(5)] += 1;
+                    if d > 0 && shown.len() < 4 || (x, y) == (20, 68) {
+                        shown.push(format!("({x},{y}) {w:?} {p:?}"));
+                    }
+                }
+            }
+            eprintln!("PROBE {left} {half} {tip} {mid} bar {bar} origin {x0},{y0} levels {counts:?} {shown:?}");
+        }
+    }
+    panic!("probe");
+}
+
 /// Objects that paint past their paths are drawn again as far as they paint where they were and where they are, also
 /// with a stroke that the view draws wider than its weight.
 #[test]
