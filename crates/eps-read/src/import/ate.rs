@@ -40,6 +40,7 @@ use vectorcraft_doc::{
 };
 
 use super::ai::{MAX_AI_ART_COORD, PaintRoom, TypePaint};
+use super::typed::breaks_paragraph;
 
 pub mod mojikumi;
 mod names;
@@ -48,6 +49,12 @@ mod page_size;
 
 pub use open_type::{OpenType, held_features};
 pub use page_size::{holds_sized_type, recover_ai_page_sizes};
+
+/// Returns whether any part of `text` runs right to left by its letters.
+/// Bidirectional class B characters, including newlines, separate the parts.
+pub fn has_rtl_part(text: &str) -> bool {
+    text.split(breaks_paragraph).any(|part| vectorcraft_text::paragraph_is_rtl(part, None))
+}
 
 /// Unique sheet names. The first sheet is the built-in Normal.
 fn style_names(sheets: &[Val], normal: &str) -> Vec<Option<String>> {
@@ -3294,7 +3301,7 @@ impl Story {
         if !runs.is_empty() {
             t.runs = runs;
         }
-        let paras: Vec<ParaStyle> = self.paragraph_styles(&text, scale);
+        let paras = self.paragraph_styles(&text, scale, matches!(kind, TextKind::OnPath { .. }));
         t.para = paras.first().cloned().unwrap_or_default();
         if paras.len() > 1 && paras.iter().any(|p| *p != t.para) {
             t.paras = paras;
@@ -3585,16 +3592,18 @@ impl Story {
         true
     }
 
-    /// The style of each paragraph of `text` (paragraphs split at `\n`). One set left to right has that
-    /// direction where its letters run right to left; in others the direction changes nothing and
-    /// stays automatic.
-    fn paragraph_styles(&self, text: &str, scale: f64) -> Vec<ParaStyle> {
+    /// Returns the style of each newline-delimited paragraph of `text`.
+    /// An explicit left-to-right direction is kept if any bidi part of the paragraph runs right to
+    /// left by its letters. For the first paragraph of type on a path, this check covers the whole
+    /// text because that paragraph sets the direction for the whole path.
+    fn paragraph_styles(&self, text: &str, scale: f64, on_path: bool) -> Vec<ParaStyle> {
         let mut out = Vec::with_capacity(text.split('\n').count());
         let mut budget = MAX_STORY_TABS;
         for (line, run) in self.paragraph_runs(text.split('\n')) {
             let para = self.paras.get(run).map(|r| &r.1);
             let mut style = para.map_or_else(|| para_style(&Para::default(), scale), |p| para_style(p, scale));
-            if para.is_some_and(|p| p.ltr) && vectorcraft_text::paragraph_is_rtl(line, None) {
+            let direction_text = if on_path && out.is_empty() { text } else { line };
+            if para.is_some_and(|p| p.ltr) && has_rtl_part(direction_text) {
                 style.direction = Some(ParaDirection::LeftToRight);
             }
             if spend_tabs(&mut style.tabs, &mut budget) {
@@ -5362,7 +5371,7 @@ mod tests {
         let count = MAX_STORY_TABS / MAX_TABS + 2;
         let s = story(&"a\r".repeat(count), &[0.0], &para);
         assert!(!s.tabs_left_out());
-        let styles = s.paragraph_styles(&format!("{}a", "a\n".repeat(count - 1)), 1.0);
+        let styles = s.paragraph_styles(&format!("{}a", "a\n".repeat(count - 1)), 1.0, false);
         assert_eq!(styles.len(), count);
         assert!(s.tabs_left_out());
         assert_eq!(styles.iter().map(|p| p.tabs.len()).sum::<usize>(), MAX_STORY_TABS);
@@ -6398,7 +6407,7 @@ mod tests {
             let mut story = story("", &[], &Para::default());
             story.paras =
                 runs.iter().zip(&text).map(|(run, text)| (text.chars().count() + 1, texts.para(run.get("0").and_then(|r| r.get("0"))))).collect();
-            let read: Vec<_> = story.paragraph_styles(&text.join("\n"), 1.0).iter().map(|p| p.direction).collect();
+            let read: Vec<_> = story.paragraph_styles(&text.join("\n"), 1.0, false).iter().map(|p| p.direction).collect();
             assert_eq!(read, [first, None, None, None, None, rtl], "{creator} {mark}");
         }
     }

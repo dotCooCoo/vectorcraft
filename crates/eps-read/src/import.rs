@@ -170,8 +170,9 @@ pub use ate::mojikumi as mojikumi_file;
 pub use ate::{
     MAX_AREA_LENGTH, MAX_BYTES as MAX_TEXT_DOCUMENT, MAX_FRAMES, MAX_KERN_RUNS, MAX_PARA_STYLE_TABS, MAX_SEGMENTS, MAX_SHEETS as MAX_TEXT_SHEETS,
     MAX_SPACING_NUMBER, MAX_STORY, MAX_STORY_TABS, MAX_STYLE_NAME_BYTES, MAX_TAB_POSITION, MAX_TABS, MAX_VALUES as MAX_TEXT_VALUES,
-    NORMAL_CHAR_STYLE, NORMAL_PARA_STYLE, OpenType, STRAIGHT_TURN, dictionary_language_code, held_features, held_leader, holds_sized_type,
-    justification_percent, length_fraction, linked_own_scales, record_version, recover_ai_page_sizes, spacing_share, takes_line, turn_under,
+    NORMAL_CHAR_STYLE, NORMAL_PARA_STYLE, OpenType, STRAIGHT_TURN, dictionary_language_code, has_rtl_part, held_features, held_leader,
+    holds_sized_type, justification_percent, length_fraction, linked_own_scales, record_version, recover_ai_page_sizes, spacing_share, takes_line,
+    turn_under,
 };
 pub use file_fonts::PageFonts;
 pub use native::{
@@ -187,6 +188,7 @@ pub use predefined_cmap::{JAPANESE, composite_font, japanese_code, with_selector
 pub(crate) use text::document_font;
 pub use text::{document_font_kept, postscript_face, postscript_form, postscript_word};
 pub use text::{family_style, page_widths_note};
+pub use typed::breaks_paragraph;
 
 /// The page of a PostScript file without a bounding box (US Letter).
 const LETTER: [f64; 4] = [0.0, 0.0, 612.0, 792.0];

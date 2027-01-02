@@ -35,7 +35,7 @@ use vectorcraft_doc::{
 use super::paints::writable_gradient;
 use crate::ai_ops::{self, block_spaced};
 use crate::gradient_key::gradient_key;
-use crate::import::OpenType;
+use crate::import::{OpenType, breaks_paragraph, has_rtl_part};
 use crate::ps;
 
 mod char_sheets;
@@ -1672,13 +1672,11 @@ fn drawn(mut s: CharStyle) -> CharStyle {
 
 /// Reports whether using the first bidi part's right-to-left direction for the whole paragraph changes a later part.
 fn turns_bidi_parts(text: &str) -> bool {
-    // These bidi class B characters start a new part inside a newline-delimited paragraph.
-    const BREAKS: [char; 6] = ['\r', '\u{1c}', '\u{1d}', '\u{1e}', '\u{85}', '\u{2029}'];
-    let Some((first, rest)) = text.split_once(BREAKS) else {
+    let Some((first, rest)) = text.split_once(breaks_paragraph) else {
         return false;
     };
     let by_letters = |part: &str| vectorcraft_text::paragraph_is_rtl(part, None);
-    by_letters(first) && rest.split(BREAKS).any(|part| !part.is_empty() && !by_letters(part))
+    by_letters(first) && rest.split(breaks_paragraph).any(|part| !part.is_empty() && !by_letters(part))
 }
 
 /// Has type `t` attributes the text document leaves out ([`TYPE_ATTRIBUTES`])? `fonts` holds the
@@ -1720,15 +1718,17 @@ fn loses(
     let scale = story_scale(t);
     let by_letters = |text: &str| vectorcraft_text::paragraph_is_rtl(text, None);
     let on_path = matches!(t.kind, TextKind::OnPath { .. });
-    // What a paragraph loses by its text: a left-to-right direction reads back as none, except where
-    // its letters run right to left. The text document has no Korean Line Break Anywhere: it reads
-    // back off, which changes only the lines of a paragraph with Hangul in it.
-    let text_lost = |(i, text): (usize, &str)| {
+    let text = t.plain_text();
+    // A left-to-right direction reads back as automatic unless a bidi part it controls runs right
+    // to left by its letters. The first paragraph of type on a path controls the whole text.
+    // Korean Line Break Anywhere reads back as off, which only changes paragraphs with Hangul.
+    let text_lost = |(i, line): (usize, &str)| {
         let p = t.para_at(i);
+        let direction_text = if on_path && i == 0 { text.as_str() } else { line };
         let hangul = |c| matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}' | '\u{FFA0}'..='\u{FFDC}');
-        (p.direction == Some(ParaDirection::LeftToRight) && !by_letters(text))
-            || (p.direction.is_none() && (!on_path || i == 0) && turns_bidi_parts(text))
-            || (p.korean_line_break_anywhere && text.chars().any(hangul))
+        (p.direction == Some(ParaDirection::LeftToRight) && !has_rtl_part(direction_text))
+            || (p.direction.is_none() && (!on_path || i == 0) && turns_bidi_parts(line))
+            || (p.korean_line_break_anywhere && line.chars().any(hangul))
     };
     // Type on a path is laid out in its first paragraph's direction. Without a set direction each
     // paragraph follows its own letters. If the first paragraph is written with right-to-left
@@ -1743,12 +1743,11 @@ fn loses(
     // Does paragraph style `p`, whatever its text, differ from what the text document holds of it?
     let para_lost = |p: &ParaStyle| {
         let style_name = p.style_name.clone().filter(|name| para_styles.holds(name));
-        // Korean Line Break Anywhere is lost only by a paragraph with Hangul in it, and a left-to-right
-        // direction by its letters (`text_lost`).
+        // The text determines whether losing Korean Line Break Anywhere or left-to-right direction
+        // affects the paragraph.
         *p != ParaStyle { direction: p.direction, ..held_para(p, false, style_name, scale) }
     };
     let area = AreaOptions::default();
-    let text = t.plain_text();
     t.runs.iter().any(run_lost)
         || kerning_past_reader(&t.runs)
         || stored_paras(t).iter().any(para_lost)

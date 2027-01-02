@@ -158,8 +158,8 @@ impl<'a> Typed<'a> {
     }
 }
 
-/// Does `c` end a paragraph for the order of right-to-left text (bidirectional class B)?
-fn breaks_paragraph(c: char) -> bool {
+/// Returns whether `c` is a bidirectional class B paragraph separator.
+pub fn breaks_paragraph(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{1C}'..='\u{1E}' | '\u{85}' | '\u{2029}')
 }
 

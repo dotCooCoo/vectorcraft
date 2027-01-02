@@ -233,6 +233,30 @@ fn hebrew_set_left_to_right_stays_so() {
     }
 }
 
+/// A set left-to-right direction survives when a bidi part it controls runs right to left by its letters.
+#[test]
+fn left_to_right_direction_applies_to_later_bidi_parts() {
+    let on_path = |text: &str| {
+        let mut t = path_type(text);
+        t.set_paragraph_styles(vec![ParaStyle { direction: LTR, ..ParaStyle::default() }, ParaStyle::default()]);
+        t
+    };
+    for (t, direction) in [
+        (point_type(&format!("Latin\u{2029}{HEBREW}"), LTR, Justify::Auto), LTR),
+        (on_path(&format!("Latin\n123 {HEBREW}")), LTR),
+        (point_type("Latin", LTR, Justify::Auto), None),
+        (on_path("Latin"), None),
+    ] {
+        let text = t.plain_text();
+        let doc = one_text(t);
+        let warnings: &[&str] = if direction.is_some() { &[] } else { &[writer::TYPE_ATTRIBUTES] };
+        assert_eq!(export_ai_editing(&doc, &opts()).unwrap().warnings, warnings, "{text:?}");
+        let back = only_text(&read_back(&doc));
+        assert_eq!(back.plain_text(), text);
+        assert_eq!(back.para_at(0).direction, direction, "{text:?}");
+    }
+}
+
 /// Type on a path takes the direction of its first paragraph when one is set. Where the first runs right
 /// to left by its letters and a later one doesn't, the later one's new direction is reported.
 #[test]
