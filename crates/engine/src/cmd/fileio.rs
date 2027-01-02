@@ -239,10 +239,8 @@ mod file_set;
 mod formats;
 mod new_names;
 
-pub use data_file::write_data_file_with;
-pub(crate) use data_file::{DataFiles, OwnFiles, write_data_file};
-use file_set::FileSet;
-pub(crate) use file_set::ReadyFiles;
+pub use data_file::check_data_file;
+pub(crate) use data_file::{DataFiles, write_data_file};
 
 pub use new_names::{NewNames, asking_if_taken, asks_about_taken, expect_new, expects_new, settle_new};
 
