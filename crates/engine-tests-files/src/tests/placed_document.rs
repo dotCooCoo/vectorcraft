@@ -6815,6 +6815,42 @@ fn flattening_scales_the_symbols_in_a_placed_documents_opacity_masks() {
     }
 }
 
+/// Overlapping copies in an opacity mask of a placed file show in flattened art what they show on the canvas, also
+/// inside a group with an Offset Path.
+#[test]
+fn flattening_keeps_the_copies_in_a_placed_documents_opacity_masks() {
+    let _g = crate::tests_colormgmt::GLOBAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = Folder::new("flatten-placed-mask-copies");
+    let mut seen = vec![];
+    for (linked, offset) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut d = Document::new(100.0, 50.0);
+        let mut shown = Node::path(d.alloc_id(), shapes::rectangle(Rect::new(0.0, 0.0, 60.0, 50.0)), look([255; 3]));
+        if let NodeKind::Path { rule, .. } = &mut shown.kind {
+            *rule = craft_geom::FillRule::EvenOdd;
+        }
+        let copies = vectorcraft_doc::Effect { id: "distort.transform".into(), params: json!({"moveH": 30, "copies": 1}), visible: true };
+        shown.appearance.items[0].effects_mut().push(copies);
+        let mut art = Node::path(d.alloc_id(), shapes::rectangle(Rect::new(0.0, 0.0, 100.0, 50.0)), look(RED));
+        art.extras_mut().mask = Some(Box::new(vectorcraft_doc::OpacityMask { linked, ..vectorcraft_doc::OpacityMask::new(shown, true) }));
+        let src = dir.file(&format!("linked-{linked}-{offset}.vectorcraft"));
+        write_with_effect(&src, d, art, "path");
+        let mut s = session();
+        let id = place(&mut s, &src);
+        s.execute("select.set", &json!({"ids": [id.0]})).unwrap();
+        let group = s.execute("object.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+        if offset {
+            s.execute("effect.apply", &json!({"effect": "path.offsetPath", "params": {"offset": 2}, "ids": [group], "item": null})).unwrap();
+        }
+        let before = picture(&s);
+        s.execute("object.flattenTransparency", &json!({"ids": [id.0], "balance": 100, "preserveAlpha": false, "antiAlias": false})).unwrap();
+        let after = picture(&s);
+        assert!(!s.doc().unwrap().doc.has_placed());
+        let at = |picture: &[u8]| [165, 195, 225, 246].map(|x| picture_at(picture, x, 150));
+        seen.push((linked, offset, at(&before), at(&after), changed(&before, &after)));
+    }
+    panic!("{seen:#?}");
+}
+
 /// Expand, Embed and placing without Link keep the unlinked opacity masks of a file's art over the art.
 #[test]
 fn editable_copies_of_a_placed_document_keep_unlinked_opacity_masks_over_their_art() {
