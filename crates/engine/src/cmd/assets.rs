@@ -418,18 +418,13 @@ fn export_3d(s: &mut Session, p: &Value) -> Result<Value> {
     // The files belong together: a cancel stops the first one until it is put in place, and none
     // of the others.
     let token = cancel::CancelToken::new();
-    let mut started = false;
-    let files = ReadyFiles::new(paths.iter().zip(&made.files).map(|(path, (_, bytes))| (path.as_str(), bytes.as_slice(), ())));
-    let taken = files.write(&[dir], |path, bytes, ()| {
+    for (i, (path, (_, bytes))) in paths.iter().zip(&made.files).enumerate() {
         let write = || super::fileio::write_export_file(path, bytes, s.replace_check.as_ref(), lossy.as_ref().map(|source| (source, C)));
-        if started {
-            return cancel::scope(&token, None, write);
+        if !(if i == 0 { write() } else { cancel::scope(&token, None, write) })? {
+            return Ok(replaces_reply(std::slice::from_ref(path)));
         }
-        cancel::check()?;
-        started = write()?;
-        Ok(started)
-    })?;
-    Ok(taken.map_or_else(|| made.written(dir), |path| replaces_reply(&[path.to_string()])))
+    }
+    Ok(made.written(dir))
 }
 
 /// What a step of a [`MeshExport`] is called in its progress reports ([`cancel::progress`]): one
