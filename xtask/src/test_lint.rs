@@ -6346,7 +6346,7 @@ fn runs_with_assertion_uncached(b: &[u8], from: usize, to: usize, start: usize, 
 
 /// Finds the last non-whitespace byte of the closure body after the parameters opened at `pipe`.
 fn closure_body_end(b: &[u8], pipe: usize, to: usize) -> Option<usize> {
-    let body = skip_ws(b, closure_params_end(b, pipe, to)? + 1);
+    let body = closure_body_start(b, closure_params_end(b, pipe, to)?, to);
     let mut after = body;
     while after < to && !matches!(b[after], b',' | b';' | b')' | b']' | b'}') {
         let next = skip_turbofish(b, after);
@@ -14394,10 +14394,19 @@ fn arm_end(m: &[u8], from: usize) -> usize {
                 Some(close) => at = close + 1,
                 None => return m.len(),
             },
+            // The commas between the parameters of a closure, and in the type after them, end nothing.
+            b'|' if opens_closure(&m[from..at]) => at = closure_params_end(m, at, m.len()).map_or(at + 1, |end| closure_body_start(m, end, m.len())),
             _ => at += 1,
         }
     }
     m.len()
+}
+
+/// Whether a `|` after `before`, the start of an expression, opens the parameters of a closure and is no operator.
+fn opens_closure(before: &[u8]) -> bool {
+    let before = before.trim_ascii_end();
+    let word = before.iter().rposition(|&c| !name_byte(c)).map_or(0, |i| i + 1);
+    matches!(before.last(), None | Some(b'=' | b'&')) || matches!(&before[word..], b"move" | b"return" | b"async")
 }
 
 /// Sibling arms exclude definite overwrites even when a loop could execute both arms.

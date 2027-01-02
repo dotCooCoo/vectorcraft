@@ -11,8 +11,10 @@
 //! hit on a type that it leaves alone. The rule does not read the parameters of closures, and an `impl Trait`
 //! counts nothing.
 
+use super::flow::trait_end;
 use super::loaded::LintsOff;
-use super::types::{TYPE_COMPLEXITY, Type, declared, fields, name_len, turned_off, type_at};
+use super::shared_process::head_start;
+use super::types::{TYPE_COMPLEXITY, Type, declared, fields, name_len, plain_name, turned_off, type_at};
 use super::{File, Hit, Rule, angle_end, enclosing_open, matching, skip_ws, words};
 
 /// The highest score that Clippy accepts: the default of `type-complexity-threshold`.
@@ -36,13 +38,13 @@ pub(super) fn hits(file: &File, lints_off: &LintsOff) -> Vec<Hit> {
 fn of_functions(m: &[u8]) -> Vec<Type> {
     let mut found = vec![];
     for at in words(m, b"fn", 0, m.len()) {
-        let name = skip_ws(m, at + "fn".len());
-        let mut open = skip_ws(m, name + name_len(m, name));
+        let (name, name_end) = plain_name(m, skip_ws(m, at + "fn".len()));
+        let mut open = skip_ws(m, name_end);
         if m.get(open) == Some(&b'<') {
             open = skip_ws(m, angle_end(m, open));
         }
         // `fn(u8)` is a type.
-        if open == name || m.get(open) != Some(&b'(') {
+        if name == name_end || m.get(open) != Some(&b'(') {
             continue;
         }
         let Some(close) = matching(m, open) else { continue };
@@ -81,7 +83,7 @@ fn of_values(m: &[u8]) -> Vec<Type> {
             let colon = if is_pattern {
                 annotation(m, from, m.len())
             } else {
-                Some(skip_ws(m, from + name_len(m, from))).filter(|&colon| m.get(colon) == Some(&b':'))
+                Some(skip_ws(m, plain_name(m, from).1)).filter(|&colon| m.get(colon) == Some(&b':'))
             };
             let Some(ty) = colon.and_then(|colon| type_at(m, colon + 1)) else { continue };
             // In a trait's `impl`, the trait gives the type of the constant.
@@ -112,9 +114,8 @@ fn annotation(m: &[u8], from: usize, to: usize) -> Option<usize> {
 /// Whether the item at `at` is in the `impl` of a trait.
 fn in_trait_impl(m: &[u8], at: usize) -> bool {
     let Some(open) = enclosing_open(m, at) else { return false };
-    let start = m[..open].iter().rposition(|&c| matches!(c, b';' | b'{' | b'}')).map_or(0, |end| end + 1);
-    !words(m, b"impl", start, open).is_empty()
-        && words(m, b"for", start, open).into_iter().any(|at| m.get(skip_ws(m, at + "for".len())) != Some(&b'<'))
+    let start = head_start(m, open);
+    !words(m, b"impl", start, open).is_empty() && trait_end(m, (start, open)).is_some()
 }
 
 #[cfg(test)]
