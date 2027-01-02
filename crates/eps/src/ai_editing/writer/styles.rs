@@ -5395,6 +5395,8 @@ impl Writer<'_> {
             self.texts.paint_bytes = paint_bytes;
             return false;
         };
+        // The frames with a left-to-right direction that the story loses.
+        let turned: HashSet<NodeId> = typed.iter().zip(texts::left_to_right_lost(&texts)).filter_map(|((n, _), lost)| lost.then_some(n.id)).collect();
         let mut mark = self.definitions_mark();
         let mut styled = HashMap::new();
         for orig in thread.iter().filter_map(|id| own.get(id)) {
@@ -5402,7 +5404,8 @@ impl Writer<'_> {
             TYPE_STYLES_TRIED.set(TYPE_STYLES_TRIED.get() + 1);
             let baked = doc.node(orig.id).unwrap_or(orig);
             let before = self.definitions_mark();
-            if type_of(placed.get(&orig.id).unwrap_or(orig)).is_some_and(|t| !self.texts.loses_in_story(t))
+            if !turned.contains(&orig.id)
+                && type_of(placed.get(&orig.id).unwrap_or(orig)).is_some_and(|t| !self.texts.loses_in_story(t))
                 && self.art_reads(baked, orig)
                 && let Some(name) = self.object_style(baked, orig)
             {

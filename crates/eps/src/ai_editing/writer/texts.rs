@@ -1679,7 +1679,33 @@ fn turns_bidi_parts(text: &str) -> bool {
     by_letters(first) && rest.split(breaks_paragraph).any(|part| !part.is_empty() && !by_letters(part))
 }
 
-/// Has type `t` attributes the text document leaves out ([`TYPE_ATTRIBUTES`])? `fonts` holds the
+/// Is paragraph style `p` set left to right, and does that direction read back as automatic? The reader
+/// keeps it where a bidi part of `text`, the text that the direction applies to, runs right to left by
+/// its letters.
+fn reads_as_automatic(p: &ParaStyle, text: &str) -> bool {
+    p.direction == Some(ParaDirection::LeftToRight) && !has_rtl_part(text)
+}
+
+/// For each frame of the story `texts`: does a left-to-right direction set in it read back as automatic
+/// ([`reads_as_automatic`])? The reader looks at whole paragraphs of the story, so a paragraph split
+/// between frames gets one answer for all its parts.
+pub(super) fn left_to_right_lost(texts: &[&TextObject]) -> Vec<bool> {
+    let text: String = texts.iter().map(|t| t.plain_text()).collect();
+    let paras = vectorcraft_text::thread::story_paras(texts, &[]);
+    let lost: Vec<bool> = text.split('\n').zip(&paras).map(|(line, p)| reads_as_automatic(p, line)).collect();
+    // The story's paragraph that the frame's text starts in.
+    let mut first = 0;
+    let in_frame = |t: &&TextObject| {
+        let end = first + t.paragraph_count();
+        let any = lost.get(first..end).is_some_and(|paragraphs| paragraphs.contains(&true));
+        first = end - 1;
+        any
+    };
+    texts.iter().map(in_frame).collect()
+}
+
+/// Has type `t` attributes the text document leaves out ([`TYPE_ATTRIBUTES`]), apart from a
+/// left-to-right direction ([`reads_as_automatic`])? `fonts` holds the
 /// fonts already resolved; `scripts` are the proportions the text settings hold;
 /// `char_styles` and `para_styles` the styles written; `canvas_scale` is [`TextDoc::canvas_scale`].
 fn loses(
@@ -1719,18 +1745,17 @@ fn loses(
     let by_letters = |text: &str| vectorcraft_text::paragraph_is_rtl(text, None);
     let on_path = matches!(t.kind, TextKind::OnPath { .. });
     let text = t.plain_text();
-    // A left-to-right direction reads back as automatic unless a bidi part it controls runs right
-    // to left by its letters. The first paragraph of type on a path controls the whole text. An
-    // automatic direction that starts left to right is written as left to right where the
-    // paragraph's style is right to left, so there it reads back as set if such a part follows.
+    // An automatic direction that starts left to right is written as left to right where the
+    // paragraph's style is right to left or holds a direction itself. There it reads back as set if
+    // a bidi part it controls runs right to left by its letters. The first paragraph of type on a
+    // path controls the whole text.
     // Korean Line Break Anywhere reads back as off, which only changes paragraphs with Hangul.
     let text_lost = |(i, line): (usize, &str)| {
         let p = t.para_at(i);
         let direction_text = if on_path && i == 0 { text.as_str() } else { line };
         let hangul = |c| matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}' | '\u{FFA0}'..='\u{FFDC}');
-        let set_by_sheet = || !by_letters(line) && para_sheets::right_to_left_sheet(para_styles, p) && has_rtl_part(direction_text);
-        (p.direction == Some(ParaDirection::LeftToRight) && !has_rtl_part(direction_text))
-            || (p.direction.is_none() && (!on_path || i == 0) && (turns_bidi_parts(line) || set_by_sheet()))
+        let set_by_sheet = || !by_letters(line) && para_sheets::writes_left_to_right(para_styles, p) && has_rtl_part(direction_text);
+        (p.direction.is_none() && (!on_path || i == 0) && (turns_bidi_parts(line) || set_by_sheet()))
             || (p.korean_line_break_anywhere && line.chars().any(hangul))
     };
     // Type on a path is laid out in its first paragraph's direction. Without a set direction each
@@ -2278,15 +2303,20 @@ impl TextDoc {
         })
     }
 
-    /// Has type `t`, a story of its own, attributes the text document leaves out ([`loses`]), or
-    /// manual kerning and no character for key 8 of its text to hold it on?
+    /// Has type `t`, a story of its own, attributes the text document leaves out ([`loses`]), a
+    /// left-to-right direction that reads back as automatic ([`reads_as_automatic`]), or manual
+    /// kerning and no character for key 8 of its text to hold it on?
     pub(in crate::ai_editing) fn loses(&mut self, t: &TextObject) -> bool {
         let kerned = |r: &TextRun| held_kerning(&r.style).is_some();
-        (!has_characters(t) && t.runs.first().is_some_and(kerned)) || self.loses_in_story(t)
+        let text = t.plain_text();
+        // The first paragraph of type on a path sets the direction of the whole text.
+        let on_path = matches!(t.kind, TextKind::OnPath { .. });
+        let automatic = |(i, line): (usize, &str)| reads_as_automatic(t.para_at(i), if on_path && i == 0 { text.as_str() } else { line });
+        (!has_characters(t) && t.runs.first().is_some_and(kerned)) || text.split('\n').enumerate().any(automatic) || self.loses_in_story(t)
     }
 
     /// Has type `t`, one of the frames of a story, attributes the text document leaves out
-    /// ([`loses`])?
+    /// ([`loses`])? Its left-to-right directions depend on the whole story ([`left_to_right_lost`]).
     pub(in crate::ai_editing) fn loses_in_story(&mut self, t: &TextObject) -> bool {
         let styles = [&self.char_sheets.sheets, &self.para_sheets.0];
         loses(t, &mut self.resolved, &self.links, self.scripts, styles, self.canvas_scale)
@@ -3069,7 +3099,7 @@ impl TextDoc {
             }
             self.keep_options(story, before);
         }
-        let lost = joining || texts.iter().any(|t| self.loses_in_story(t));
+        let lost = joining || left_to_right_lost(&texts).contains(&true) || texts.iter().any(|t| self.loses_in_story(t));
         self.lost |= lost;
         for (k, i) in thread.iter().enumerate() {
             self.threaded.insert(*i, (story, k));

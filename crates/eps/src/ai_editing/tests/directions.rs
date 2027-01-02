@@ -257,26 +257,32 @@ fn left_to_right_direction_applies_to_later_bidi_parts() {
     }
 }
 
-/// Under a right-to-left Normal style, type without a set direction that starts left to right opens with
-/// that direction set where a later part runs right to left by its letters. Save reports it.
+/// Under a right-to-left Normal style, and in a named style that sets the direction to none, type without
+/// a set direction that starts left to right opens with that direction set where a later part runs right
+/// to left by its letters. Save reports it. Under the same style without a direction it stays automatic.
 #[test]
-fn an_automatic_direction_under_a_right_to_left_style_is_reported_where_it_is_lost() {
-    let normal = [(NORMAL_PARAGRAPH, serde_json::json!({"direction": ParaDirection::RightToLeft}))];
-    for (t, reported) in [
-        (path_type(&format!("Latin\n123 {HEBREW}")), true),
-        (point_type(&format!("Latin\u{2029}123 {HEBREW}"), None, Justify::Auto), true),
-        (path_type("Latin\nLatin"), false),
-        (point_type(&format!("Latin\n{HEBREW}"), None, Justify::Auto), false),
-    ] {
-        let text = t.plain_text();
-        let mut doc = one_text(t);
-        let automatic = export_ai_editing(&doc, &opts()).unwrap().warnings;
-        assert_eq!(automatic, Vec::<String>::new(), "{text:?} without the style");
-        doc.para_styles = in_paragraph_styles((300.0, 200.0), &normal, &[]).para_styles;
-        let want: &[&str] = if reported { &[writer::TYPE_ATTRIBUTES] } else { &[] };
-        assert_eq!(export_ai_editing(&doc, &opts()).unwrap().warnings, want, "{text:?}");
-        let direction = if reported { LTR } else { None };
-        assert_eq!(first_type(&read_back(&doc)).para_at(0).direction, direction, "{text:?}");
+fn an_automatic_direction_that_a_style_changes_is_reported_where_it_is_lost() {
+    let right_to_left = serde_json::json!({"space_after": 0.0, "direction": ParaDirection::RightToLeft});
+    let none = serde_json::json!({"space_after": 0.0, "direction": null});
+    for (style, attrs) in [(NORMAL_PARAGRAPH, right_to_left), ("Body", none)] {
+        for (mut t, reported) in [
+            (path_type(&format!("Latin\n123 {HEBREW}")), true),
+            (point_type(&format!("Latin\u{2029}123 {HEBREW}"), None, Justify::Auto), true),
+            (path_type("Latin\nLatin"), false),
+            (point_type(&format!("Latin\n{HEBREW}"), None, Justify::Auto), false),
+        ] {
+            let text = t.plain_text();
+            t.para.style_name = (style != NORMAL_PARAGRAPH).then(|| style.to_string());
+            let mut doc = one_text(t);
+            for (attrs, reported) in [(serde_json::json!({"space_after": 0.0}), false), (attrs.clone(), reported)] {
+                let what = format!("{text:?} in {style} with {attrs}");
+                doc.para_styles = in_paragraph_styles((300.0, 200.0), &[(style, attrs)], &[]).para_styles;
+                let want: &[&str] = if reported { &[writer::TYPE_ATTRIBUTES] } else { &[] };
+                assert_eq!(export_ai_editing(&doc, &opts()).unwrap().warnings, want, "{what}");
+                let direction = if reported { LTR } else { None };
+                assert_eq!(first_type(&read_back(&doc)).para_at(0).direction, direction, "{what}");
+            }
+        }
     }
 }
 
@@ -309,5 +315,35 @@ fn a_split_paragraph_whose_parts_run_both_ways_is_reported() {
         let want: &[&str] = if reported { &[writer::TYPE_ATTRIBUTES] } else { &[] };
         assert_eq!(export_ai_editing(&doc, &opts()).unwrap().warnings, want, "{second}");
         assert_eq!(sides(&first_type(&read_back(&doc))), [(RTL, Justify::Right)], "{second}");
+    }
+}
+
+/// A paragraph set left to right that is split between two threaded frames keeps its direction where any
+/// part of it has Hebrew letters that run right to left, also in a frame with an appearance of its own.
+/// Without such letters in the whole paragraph, save reports the direction.
+#[test]
+fn a_split_left_to_right_paragraph_is_judged_as_a_whole() {
+    let hebrew = format!("{HEBREW} ");
+    let after_latin = format!("Latin\n{HEBREW} ");
+    for (slices, directions) in [
+        ([hebrew.as_str(), "123"], vec![LTR]),
+        (["123 ", HEBREW], vec![LTR]),
+        (["Latin ", "123"], vec![None]),
+        ([after_latin.as_str(), "123"], vec![None, LTR]),
+        ([hebrew.as_str(), "123\nLatin"], vec![LTR, None]),
+    ] {
+        let (mut doc, ids) = threaded_slices(&slices);
+        for id in &ids {
+            let NodeKind::Text(t) = &mut doc.node_mut(*id).unwrap().kind else { panic!("type") };
+            t.set_all_paras(ParaStyle { direction: LTR, ..ParaStyle::default() });
+        }
+        let want: &[&str] = if directions.contains(&None) { &[writer::TYPE_ATTRIBUTES] } else { &[] };
+        assert_eq!(export_ai_editing(&doc, &opts()).unwrap().warnings, want, "{slices:?}");
+        let read: Vec<_> = sides(&first_type(&read_back(&doc))).iter().map(|(direction, _)| *direction).collect();
+        assert_eq!(read, directions, "{slices:?}");
+        if want.is_empty() {
+            doc.node_mut(ids[1]).unwrap().appearance = sky_over_type().into();
+            assert_thread_kept(&doc, &ids, &[], &format!("{slices:?} with an appearance"));
+        }
     }
 }

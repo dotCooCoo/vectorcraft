@@ -142,11 +142,13 @@ impl ParaSheets {
     }
 }
 
-/// Is a paragraph styled `p` right to left by its sheet of `sheets`, Normal's for one in no style that
-/// is written? The run of such a paragraph without a direction of its own has the left-to-right one
-/// ([`ParaSheets::run`]).
-pub(super) fn right_to_left_sheet(sheets: &Sheets, p: &ParaStyle) -> bool {
-    sheets.gives(sheets.place(p.style_name.as_deref()).unwrap_or(0), RIGHT_TO_LEFT, &V::Int(1))
+/// Is the left-to-right direction written for a paragraph styled `p` that has no direction of its own and
+/// starts left to right? Its sheet of `sheets`, Normal's for one in no style that is written, holds it
+/// where a named style sets the direction to left to right or to none. Where the sheet is right to left,
+/// the paragraph's run holds it ([`ParaSheets::run`]).
+pub(super) fn writes_left_to_right(sheets: &Sheets, p: &ParaStyle) -> bool {
+    let at = sheets.place(p.style_name.as_deref()).unwrap_or(0);
+    sheets.own(at, RIGHT_TO_LEFT).is_some() || sheets.gives(at, RIGHT_TO_LEFT, &V::Int(1))
 }
 
 /// Every paragraph attribute of `p` at `scale`, with the tab stops `tabs`, as the text document holds

@@ -3301,7 +3301,7 @@ impl Story {
         if !runs.is_empty() {
             t.runs = runs;
         }
-        let paras = self.paragraph_styles(&text, scale, matches!(kind, TextKind::OnPath { .. }));
+        let paras = self.paragraph_styles(&text, scale);
         t.para = paras.first().cloned().unwrap_or_default();
         if paras.len() > 1 && paras.iter().any(|p| *p != t.para) {
             t.paras = paras;
@@ -3594,16 +3594,25 @@ impl Story {
 
     /// Returns the style of each newline-delimited paragraph of `text`.
     /// An explicit left-to-right direction is kept if any bidi part of the paragraph runs right to
-    /// left by its letters. For the first paragraph of type on a path, this check covers the whole
-    /// text because that paragraph sets the direction for the whole path.
-    fn paragraph_styles(&self, text: &str, scale: f64, on_path: bool) -> Vec<ParaStyle> {
+    /// left by its letters. The first paragraph on a path sets the direction for the whole path, so
+    /// for a paragraph that can be the first on one, this check covers the text after it too. That is
+    /// the story's first paragraph when the first frame is a path, and every paragraph when a later
+    /// frame is a path, because the layout decides where the text of a later frame starts.
+    fn paragraph_styles(&self, text: &str, scale: f64) -> Vec<ParaStyle> {
+        let is_path = |f: &FrameKind| matches!(f, FrameKind::OnPath { .. });
+        let starts_on_path = self.frames.first().is_some_and(is_path);
+        let flows_onto_path = self.frames.iter().skip(1).any(is_path);
+        // Which paragraphs have a part that runs right to left, where a direction is set left to right.
+        let rtl: Vec<bool> = if self.paras.iter().any(|(_, p)| p.ltr) { text.split('\n').map(has_rtl_part).collect() } else { vec![] };
+        let last_rtl = rtl.iter().rposition(|r| *r);
         let mut out = Vec::with_capacity(text.split('\n').count());
         let mut budget = MAX_STORY_TABS;
-        for (line, run) in self.paragraph_runs(text.split('\n')) {
+        for (i, (_, run)) in self.paragraph_runs(text.split('\n')).enumerate() {
             let para = self.paras.get(run).map(|r| &r.1);
             let mut style = para.map_or_else(|| para_style(&Para::default(), scale), |p| para_style(p, scale));
-            let direction_text = if on_path && out.is_empty() { text } else { line };
-            if para.is_some_and(|p| p.ltr) && has_rtl_part(direction_text) {
+            let governs_path = flows_onto_path || (starts_on_path && i == 0);
+            let turns = if governs_path { last_rtl.is_some_and(|last| i <= last) } else { rtl.get(i) == Some(&true) };
+            if turns && para.is_some_and(|p| p.ltr) {
                 style.direction = Some(ParaDirection::LeftToRight);
             }
             if spend_tabs(&mut style.tabs, &mut budget) {
@@ -5371,7 +5380,7 @@ mod tests {
         let count = MAX_STORY_TABS / MAX_TABS + 2;
         let s = story(&"a\r".repeat(count), &[0.0], &para);
         assert!(!s.tabs_left_out());
-        let styles = s.paragraph_styles(&format!("{}a", "a\n".repeat(count - 1)), 1.0, false);
+        let styles = s.paragraph_styles(&format!("{}a", "a\n".repeat(count - 1)), 1.0);
         assert_eq!(styles.len(), count);
         assert!(s.tabs_left_out());
         assert_eq!(styles.iter().map(|p| p.tabs.len()).sum::<usize>(), MAX_STORY_TABS);
@@ -6407,8 +6416,32 @@ mod tests {
             let mut story = story("", &[], &Para::default());
             story.paras =
                 runs.iter().zip(&text).map(|(run, text)| (text.chars().count() + 1, texts.para(run.get("0").and_then(|r| r.get("0"))))).collect();
-            let read: Vec<_> = story.paragraph_styles(&text.join("\n"), 1.0, false).iter().map(|p| p.direction).collect();
+            let read: Vec<_> = story.paragraph_styles(&text.join("\n"), 1.0).iter().map(|p| p.direction).collect();
             assert_eq!(read, [first, None, None, None, None, rtl], "{creator} {mark}");
+        }
+    }
+
+    /// The first paragraph on a path sets the direction of the whole path. In a story that flows onto a
+    /// later path, each paragraph can be that one, so a left-to-right direction is kept where the text
+    /// after it has a part that runs right to left.
+    #[test]
+    fn paragraphs_that_can_start_a_path_keep_their_left_to_right_direction() {
+        let path = on_path_frame(&circle(), [0.0, 3.99]).unwrap();
+        let area = FrameKind::Area(circle(), AreaFrame::default(), NO_MATRIX);
+        let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+        let text = format!("Latin\nLatin\n123 {hebrew}\nLatin");
+        let ltr = Some(ParaDirection::LeftToRight);
+        for (what, frames, kept) in [
+            ("one path", vec![path.clone()], [ltr, None, ltr, None]),
+            ("two paths", vec![path.clone(), path.clone()], [ltr, ltr, ltr, None]),
+            ("an area and a path", vec![area.clone(), path.clone()], [ltr, ltr, ltr, None]),
+            ("a path and an area", vec![path, area.clone()], [ltr, None, ltr, None]),
+            ("two areas", vec![area.clone(), area], [None, None, ltr, None]),
+        ] {
+            let mut story = story(&text.replace('\n', "\r"), &[], &Para { ltr: true, ..Para::default() });
+            story.frames = frames;
+            let read: Vec<_> = story.paragraph_styles(&text, 1.0).iter().map(|p| p.direction).collect();
+            assert_eq!(read, kept, "{what}");
         }
     }
 
