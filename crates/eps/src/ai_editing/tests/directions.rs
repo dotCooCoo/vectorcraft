@@ -257,6 +257,29 @@ fn left_to_right_direction_applies_to_later_bidi_parts() {
     }
 }
 
+/// Under a right-to-left Normal style, type without a set direction that starts left to right opens with
+/// that direction set where a later part runs right to left by its letters. Save reports it.
+#[test]
+fn an_automatic_direction_under_a_right_to_left_style_is_reported_where_it_is_lost() {
+    let normal = [(NORMAL_PARAGRAPH, serde_json::json!({"direction": ParaDirection::RightToLeft}))];
+    for (t, reported) in [
+        (path_type(&format!("Latin\n123 {HEBREW}")), true),
+        (point_type(&format!("Latin\u{2029}123 {HEBREW}"), None, Justify::Auto), true),
+        (path_type("Latin\nLatin"), false),
+        (point_type(&format!("Latin\n{HEBREW}"), None, Justify::Auto), false),
+    ] {
+        let text = t.plain_text();
+        let mut doc = one_text(t);
+        let automatic = export_ai_editing(&doc, &opts()).unwrap().warnings;
+        assert_eq!(automatic, Vec::<String>::new(), "{text:?} without the style");
+        doc.para_styles = in_paragraph_styles((300.0, 200.0), &normal, &[]).para_styles;
+        let want: &[&str] = if reported { &[writer::TYPE_ATTRIBUTES] } else { &[] };
+        assert_eq!(export_ai_editing(&doc, &opts()).unwrap().warnings, want, "{text:?}");
+        let direction = if reported { LTR } else { None };
+        assert_eq!(first_type(&read_back(&doc)).para_at(0).direction, direction, "{text:?}");
+    }
+}
+
 /// Type on a path takes the direction of its first paragraph when one is set. Where the first runs right
 /// to left by its letters and a later one doesn't, the later one's new direction is reported.
 #[test]

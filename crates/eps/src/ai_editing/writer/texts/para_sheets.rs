@@ -142,6 +142,13 @@ impl ParaSheets {
     }
 }
 
+/// Is a paragraph styled `p` right to left by its sheet of `sheets`, Normal's for one in no style that
+/// is written? The run of such a paragraph without a direction of its own has the left-to-right one
+/// ([`ParaSheets::run`]).
+pub(super) fn right_to_left_sheet(sheets: &Sheets, p: &ParaStyle) -> bool {
+    sheets.gives(sheets.place(p.style_name.as_deref()).unwrap_or(0), RIGHT_TO_LEFT, &V::Int(1))
+}
+
 /// Every paragraph attribute of `p` at `scale`, with the tab stops `tabs`, as the text document holds
 /// it, its direction too when none is set: 0, which the reader takes as none in a paragraph whose
 /// letters don't run right to left.

@@ -1720,14 +1720,17 @@ fn loses(
     let on_path = matches!(t.kind, TextKind::OnPath { .. });
     let text = t.plain_text();
     // A left-to-right direction reads back as automatic unless a bidi part it controls runs right
-    // to left by its letters. The first paragraph of type on a path controls the whole text.
+    // to left by its letters. The first paragraph of type on a path controls the whole text. An
+    // automatic direction that starts left to right is written as left to right where the
+    // paragraph's style is right to left, so there it reads back as set if such a part follows.
     // Korean Line Break Anywhere reads back as off, which only changes paragraphs with Hangul.
     let text_lost = |(i, line): (usize, &str)| {
         let p = t.para_at(i);
         let direction_text = if on_path && i == 0 { text.as_str() } else { line };
         let hangul = |c| matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}' | '\u{FFA0}'..='\u{FFDC}');
+        let set_by_sheet = || !by_letters(line) && para_sheets::right_to_left_sheet(para_styles, p) && has_rtl_part(direction_text);
         (p.direction == Some(ParaDirection::LeftToRight) && !has_rtl_part(direction_text))
-            || (p.direction.is_none() && (!on_path || i == 0) && turns_bidi_parts(line))
+            || (p.direction.is_none() && (!on_path || i == 0) && (turns_bidi_parts(line) || set_by_sheet()))
             || (p.korean_line_break_anywhere && line.chars().any(hangul))
     };
     // Type on a path is laid out in its first paragraph's direction. Without a set direction each
