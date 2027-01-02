@@ -2022,6 +2022,32 @@ fn deinterlace_fills_the_lines_of_a_rasterized_image_without_anti_aliasing() {
     }
 }
 
+/// In a turned view each pixel takes the pixel of a Rasterize image at its middle, so the image of
+/// translucent art without anti-aliasing has hard edges there. De-Interlace copies their lines at the
+/// opacity of the art.
+#[test]
+fn deinterlace_keeps_the_opacity_of_a_hard_image_in_a_turned_view() {
+    let view = Affine::translate((35.0, 30.0)) * Affine::rotate(10f64.to_radians()) * Affine::translate((-35.0, -30.0));
+    let opts = RenderOptions { background: Some([255, 255, 255, 255]), anti_alias: crate::AntiAlias::None, ..Default::default() };
+    for resolution in [72, 36] {
+        let mut d = Document::new(100.0, 100.0);
+        let area = Rect::new(20.0, 20.0, 50.0, 40.0);
+        let mut child = Node::path(d.alloc_id(), shapes::rectangle(area), Appearance::basic(Paint::solid(Color::BLACK), Paint::None, 0.0));
+        child.opacity = 0.5;
+        let mut group = Node::group(d.alloc_id(), vec![Arc::new(child)]);
+        let image = json!({"useDocumentResolution": false, "resolution": resolution, "antiAlias": "none", "background": "transparent"});
+        group.appearance.effects = [("rasterize", image), ("video.deinterlace", json!({"eliminate": "even"}))]
+            .map(|(id, params)| Effect { id: id.into(), params, visible: true })
+            .to_vec();
+        d.insert(Some(d.layers[0].id), 0, group).unwrap();
+        let image = Renderer::new().render(&d, 100, 100, view, &opts);
+        let middle = lum(image.pixel(35, 30));
+        assert!((WHITE / 3..2 * WHITE / 3).contains(&middle), "{resolution} ppi: the art is half opaque: {middle}");
+        let darkest = (0..100 * 100).map(|i| lum(image.pixel(i % 100, i / 100))).min().unwrap();
+        assert!(darkest + 3 >= middle, "{resolution} ppi: a pixel is {darkest}, darker than the art at {middle}");
+    }
+}
+
 /// A blur of 1 pt shows at one pixel to the point, on the object and on its shadow: the pixels just
 /// outside the outline take some of the color and those just inside lose some.
 #[test]
@@ -10124,6 +10150,14 @@ fn places_of_type_share_a_grid_and_have_at_most_32() {
     assert_eq!(count(moved(33, 1.0)), Some((1, 33)));
     assert_eq!(count(vec![Affine::scale_non_uniform(1.0, 0.0), Affine::IDENTITY]), Some((1, 1)));
     assert_eq!(count(vec![Affine::scale(0.0)]), None);
+
+    // Each of two nested places draws its image, so the two together do, however small they make it.
+    let small = [Affine::scale(0.0005)];
+    let nested = effects::nested_places(&small, &small);
+    assert_eq!(count(nested.clone()), Some((1, 1)));
+    let square = shapes::rectangle(Rect::new(0.0, 0.0, 10.0, 10.0)).to_bezpath();
+    assert!(!effects::outline_in_places(&square, &nested).elements().is_empty());
+    assert!(effects::nested_places(&[Affine::scale(1e-7)], &small).is_empty(), "a place that flattens the image");
 }
 
 /// Output clips to the fill's image grid when the text paints a fill, and to the stroke's grid

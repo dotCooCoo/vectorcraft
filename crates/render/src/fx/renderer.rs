@@ -71,7 +71,7 @@ fn first_image(n: &Node, bounds: Rect, ppi: f64) -> Option<(effects::Rasterize, 
 pub(super) fn places_by_grid(stage: &Arc<Node>, maps: &[Affine], grid_of: impl Fn(Affine) -> LettersGrid) -> Option<PlacedGrids> {
     let mut grids = PlacedGrids::new();
     let mut slots = HashMap::new();
-    for map in maps.iter().filter(|map| places(**map)) {
+    for map in maps.iter().filter(|map| effects::has_area(**map)) {
         let grid = grid_of(*map);
         // Without Type anti-aliasing the letters stay in place on any pixels.
         let slot = *slots.entry((art_in_type_grid(stage, grid.0), grid.1 == crate::AntiAlias::Type)).or_insert(grids.len());
@@ -2255,7 +2255,7 @@ impl Renderer {
         let (stage, maps, _) = self.rasterize_stage_of(f, a, Some(a.clone()))?;
         Some(match self.placed_type(f, &stage) {
             Some((inner, within)) => (inner, effects::nested_places(&maps, &within).into()),
-            None => (stage, maps),
+            None => (stage, effects::drawn_places(&maps).into()),
         })
     }
 

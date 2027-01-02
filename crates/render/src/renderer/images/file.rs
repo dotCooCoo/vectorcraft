@@ -419,11 +419,14 @@ impl Renderer {
     }
 
     /// Whether the file's pixels of image `im` of a stack are black and white once colorized, with a
-    /// binary opacity too when it is `opaque` ([`images::bilevel`]). `None` when they can't be read now.
-    pub(super) fn stack_file_bilevel(&self, doc: &Document, im: &ImageObject, embedded: bool, opaque: bool) -> Option<bool> {
-        let file = self.file_image(doc, im, embedded)?;
+    /// binary opacity too when it is `opaque` ([`images::bilevel`]), and how many pixels were read to find
+    /// that. `None` when they can't be read now.
+    pub(super) fn stack_file_bilevel(&self, doc: &Document, im: &ImageObject, embedded: bool, opaque: bool) -> (Option<bool>, u64) {
+        let Some(file) = self.file_image(doc, im, embedded) else { return (None, 0) };
         let stencil = if opaque { crate::paint::Stencil::Binary } else { crate::paint::Stencil::Coverage };
-        crate::paint::rows_bilevel(&file.blob.bytes, &file.recolor, stencil, ink::key_lut(&file.key).as_deref())
+        let (lut, mut rows) = (ink::key_lut(&file.key), 0);
+        let bilevel = crate::paint::counted_rows_bilevel(&file.blob.bytes, &file.recolor, stencil, lut.as_deref(), &mut rows);
+        (bilevel, file.tiled(im).map_or(0, |sizes| rows * u64::from(sizes.size.0)))
     }
 
     /// Read the tiles in view of the files that `pieces`, the members of a group, show as pieces of
@@ -454,7 +457,7 @@ impl Renderer {
     /// Add the tiles in view that `piece`, a piece of a mesh-warped image, shows of its image's file to
     /// `wanted`: those under the piece, or with `clipped` off all of the image's. `None` when it shows none.
     fn want_tiles(&self, f: &Frame, piece: &Node, clipped: bool, wanted: &mut Vec<WantedTiles>) -> Option<()> {
-        let image = piece.warp_piece_image()?;
+        let image = piece.warp_piece_image().filter(|image| !crate::node_checks::left_out(f.opts, f.doc, image))?;
         let NodeKind::Image(im) = &image.kind else { return None };
         let im = f.doc.shown_image(image, im);
         let extras = image.extras();
@@ -538,7 +541,8 @@ impl Renderer {
     /// How `part`, colorized with `tint`, is drawn through `m` (unit square → device pixels) in its stack:
     /// from the tiles in view of the files of the stack's images where they are shrunk but larger than
     /// their copies of reduced size ([`Self::stacked_tiles`]), else from [`Self::stacked_pixmap`], or with
-    /// its own pixels where they are drawn `at_size` or larger.
+    /// its own pixels where they are drawn `at_size` or larger. Those are read in tiles only when those of
+    /// every image of the stack are ([`Self::stack_files`]).
     pub(super) fn stack_shown(&mut self, f: &Frame, part: &StackPart, tint: images::Tint, m: Affine, at_size: bool) -> StackShown {
         let tiled = self.stacked_tiles(f, part, &tint, m);
         if part.stack.at + 1 == part.stack.members.len() {
@@ -546,7 +550,9 @@ impl Renderer {
         }
         match tiled {
             Some(made) => StackShown { made, ..Default::default() },
-            None if at_size => StackShown { made: None, hard: self.stack_bilevel(f, part.stack), own: true },
+            None if at_size => {
+                StackShown { made: None, hard: self.stack_bilevel(f, part.stack), own: self.stack_files(f, part.stack, &tint).is_some() }
+            }
             None => StackShown { made: self.stacked_pixmap(f, part.stack, tint, m), ..Default::default() },
         }
     }
