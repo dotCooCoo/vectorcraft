@@ -503,28 +503,67 @@ fn ink_box(facts: &LineFacts) -> Option<OrientedBox> {
     drawn.into_iter().chain(upright(&facts.undrawn_ink)).reduce(box_round)
 }
 
-/// The box round what type `t`, which tells `facts`, draws: its ink, with its characters' strokes to half
-/// their width.
-fn drawn_box(t: &TextObject, facts: &LineFacts) -> Option<OrientedBox> {
-    let width = t.runs.iter().filter(|r| r.style.has_stroke()).map(|r| r.style.stroke_width).fold(0.0, f64::max);
-    let reach = width / 2.0 * t.xf.determinant().abs().sqrt();
-    ink_box(facts).map(|b| OrientedBox { rect: b.rect.inflate(reach, reach), ..b })
+/// Where type draws ([`drawn_box`]).
+#[derive(Clone, Copy)]
+enum Drawn {
+    /// It draws nothing.
+    Nothing,
+    /// In this box.
+    Within(OrientedBox),
+    /// Some of it is art that no box tells.
+    Unknown,
 }
 
-/// Is the stroked type `t`, which tells `facts`, over the box `drawn` round what a line draws
-/// ([`drawn_box`])?
-fn strokes_over(drawn: Option<OrientedBox>, t: &TextObject, facts: &LineFacts) -> bool {
-    let strokes = drawn_box(t, facts);
-    drawn.is_some() && strokes.is_some() && !clear(drawn, strokes)
+impl Drawn {
+    /// Where this type and the type `other` draw.
+    fn with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Nothing, drawn) | (drawn, Self::Nothing) => drawn,
+            (Self::Within(a), Self::Within(b)) => Self::Within(box_round(a, b)),
+            _ => Self::Unknown,
+        }
+    }
+
+    /// May this type and the type `other` draw over each other?
+    fn may_overlap(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Nothing, _) | (_, Self::Nothing) => false,
+            (Self::Within(a), Self::Within(b)) => !clear(Some(a), Some(b)),
+            _ => true,
+        }
+    }
 }
 
-/// Does the see-through stroked type `t`, which tells `above`, replace some of what the type `filled`,
+/// Half the width of the stroke `item`, 0 for a fill.
+fn half_width(item: &AppearanceItem) -> f64 {
+    if let AppearanceItem::Stroke(s) = item { s.width / 2.0 } else { 0.0 }
+}
+
+/// How far the strokes of `n`, whose type is `t`, reach past its ink by half their width. Those of its
+/// characters stretch with the type, and the object's own do not.
+fn stroke_reach(n: &Node, t: &TextObject) -> f64 {
+    let widths = t.runs.iter().filter(|r| r.style.has_stroke()).map(|r| r.style.stroke_width);
+    let characters = widths.fold(0.0, f64::max) / 2.0 * max_stretch(t.xf);
+    n.appearance.items.iter().map(half_width).fold(characters, f64::max)
+}
+
+/// Where the line `n`, which tells `facts`, draws: the box round its ink, with its strokes to half their
+/// width.
+fn drawn_box(n: &Node, facts: &LineFacts) -> Drawn {
+    if facts.has_type3 {
+        return Drawn::Unknown;
+    }
+    let reach = if let NodeKind::Text(t) = &n.kind { stroke_reach(n, t) } else { 0.0 };
+    ink_box(facts).map_or(Drawn::Nothing, |b| Drawn::Within(OrientedBox { rect: b.rect.inflate(reach, reach), ..b }))
+}
+
+/// Does the see-through stroked type `stroked`, which tells `above`, replace some of what the type `filled`,
 /// which tells `below` and is not the same type, draws? It does where it is over that line and both are of
 /// one text object with text knockout on, and where its operators filled its glyphs, which are among those
 /// of `below`.
-fn replaces_some_fills(filled: &TextObject, below: &LineFacts, t: &TextObject, above: &LineFacts) -> bool {
+fn replaces_some_fills(filled: &Node, below: &LineFacts, stroked: &Node, above: &LineFacts) -> bool {
     if same_knockout_object(below, above) {
-        return strokes_over(drawn_box(filled, below), t, above);
+        return drawn_box(stroked, above).may_overlap(drawn_box(filled, below));
     }
     let at_one_place = |a: &Rect, b: &Rect| [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1].iter().all(|d| d.abs() < 1e-3);
     // Both lines have their glyphs in the order drawn.
@@ -566,7 +605,7 @@ fn pair(below: &Node, above: &Node, stroke: Option<&StrokeLayer>, lines: &HashMa
     let stroked = bare_type(above)?;
     let whole = same_type(filled, stroked);
     let off_line = over.over == Some(below.id);
-    let replaces = if whole || off_line { stroke_replaces_fill(under, over, off_line) } else { replaces_some_fills(filled, under, stroked, over) };
+    let replaces = if whole || off_line { stroke_replaces_fill(under, over, off_line) } else { replaces_some_fills(below, under, above, over) };
     let shows_fill = replaces && !hides(above);
     if whole
         && below.blend == above.blend
@@ -639,8 +678,8 @@ fn overprints(n: &Node) -> bool {
 struct TypeGroup {
     /// The lowest filled line in it. The others, if any, are of its text object.
     fill: NodeId,
-    /// The box round what its lines draw ([`drawn_box`]).
-    drawn: Option<OrientedBox>,
+    /// Where its lines draw.
+    drawn: Drawn,
     /// What it holds, bottom first. Its node is empty until all lines are looked at.
     art: VecDeque<Arc<Node>>,
 }
@@ -663,17 +702,18 @@ struct Below {
 /// go below it. The lowest line of a group is filled type that `n` goes over. Lines above it that aren't
 /// clear of `n` go in the group too when they are strokes taken off the same line, or filled or stroked
 /// type of its text object with text knockout on, which is one such group in the file. `groups`: the
-/// groups made. `stroked`: the box round what each object made that has a stroke of its own draws.
+/// groups made. `stroked`: where each object made that has a stroke of its own draws.
 fn fill_below(
     kept: &[(Arc<Node>, Option<OrientedBox>)],
     n: &Node,
     area: Option<OrientedBox>,
     lines: &HashMap<NodeId, LineFacts>,
     groups: &TypeGroups,
-    stroked: &HashMap<NodeId, Option<OrientedBox>>,
+    stroked: &HashMap<NodeId, Drawn>,
 ) -> Option<Below> {
     let facts = lines.get(&n.id)?;
-    let t = bare_type(n).filter(|t| strokes(t))?;
+    bare_type(n).filter(|t| strokes(t))?;
+    let strokes_drawn = drawn_box(n, facts);
     let stroke = if facts.leaning_pen { None } else { stroked_only(n) };
     // The area of `n` and the lines that go with it.
     let mut area = area;
@@ -692,10 +732,10 @@ fn fill_below(
             // strokes before it too. With text knockout off, strokes of different glyphs that overlap
             // replace each other in the group as well: `Builder::overlaps_note` warns of such overlaps.
             Some(made) if facts.over == Some(made.fill) => line.is_some_and(|line| stroke_replaces_fill(line, facts, true)).then_some(Pair::Group),
-            Some(made) => (one_object && strokes_over(made.drawn, t, facts)).then_some(Pair::Group),
+            Some(made) => (one_object && strokes_drawn.may_overlap(made.drawn)).then_some(Pair::Group),
             None => match stroked.get(&below.id) {
                 // A line that has its own stroke is one element with `n` in the file all the same.
-                Some(&drawn) => (one_object && !hides(n) && strokes_over(drawn, t, facts)).then_some(Pair::Group),
+                Some(&drawn) => (one_object && !hides(n) && strokes_drawn.may_overlap(drawn)).then_some(Pair::Group),
                 // One object with both would be below the lines that go with `n`.
                 None => pair(below, n, stroke.as_ref().filter(|_| along.is_empty()), lines),
             },
