@@ -85,10 +85,11 @@ impl PlacedImage {
     /// ([`Document::reid_made`]).
     ///
     /// A path keeps the Transform effects live, each with the move that gives it the reference point it had
-    /// on the object. Other art is transformed once for each place the canvas draws, with the room and
-    /// pixel size of its Rasterize effects scaled by the mean scale. Returns `None` when no place draws
-    /// an image. If the transformed art exceeds the object limit or a Rasterize option falls outside
-    /// its range, reports an incomplete effect and returns `None`.
+    /// on the object. So does other art whose image they turn or shear ([`Self::with_transforms`]), and its
+    /// pixels are turned as they are on the canvas. The rest is transformed once for each place the canvas
+    /// draws, with the room and pixel size of its Rasterize effects scaled by the mean scale. Returns `None`
+    /// when no place draws an image. If the art exceeds the object limit or a Rasterize option falls
+    /// outside its range, reports an incomplete effect and returns `None`.
     pub fn placed(&self, d: &mut Document, mut art: Node, first: u64, limit: usize) -> Option<Node> {
         clear_image_marks(&mut art);
         let maps: Vec<_> = self
@@ -102,9 +103,13 @@ impl PlacedImage {
         if maps.is_empty() {
             return None;
         }
-        if let Some(mut path) = self.with_transforms(&art) {
-            path.appearance.effects.extend(self.around.iter().cloned());
-            return Some(path);
+        if let Some(mut live) = self.with_transforms(d, &art, &maps) {
+            if live.count_with_masks() > limit {
+                crate::note_incomplete_effect();
+                return None;
+            }
+            live.appearance.effects.extend(self.around.iter().cloned());
+            return Some(live);
         }
         let objects = art.count_with_masks().saturating_mul(maps.len()).saturating_add(usize::from(maps.len() > 1));
         if objects > limit.min(distort::max_copy_objects()) {
@@ -134,14 +139,22 @@ impl PlacedImage {
         Some(placed)
     }
 
-    /// `art` with the Transform effects at the end of its own, when it is a path that they place the image
-    /// of as [`Self::steps`] do.
-    fn with_transforms(&self, art: &Node) -> Option<Node> {
-        let path = matches!(art.kind, NodeKind::Path { guide: false, clipping: false, .. } | NodeKind::Compound { .. });
-        if !path || art.opacity < 1.0 || art.blend != BlendMode::Normal || art.extras().mask.is_some() {
+    /// `art` with the Transform effects at the end of its own, when they place the image of it as
+    /// [`Self::steps`] do. `maps` are the places that draw. `None` for art with an opacity mask or with
+    /// transparency of its own, and for art other than a path when every place is upright ([`turns`]). Art
+    /// that is no path and makes no image as a whole ([`reshape::images_as_whole`]) is the member of a group
+    /// with its effects.
+    fn with_transforms(&self, d: &mut Document, art: &Node, maps: &[&Affine]) -> Option<Node> {
+        if art.opacity < 1.0 || art.blend != BlendMode::Normal || art.extras().mask.is_some() {
             return None;
         }
-        let mut placed = art.clone();
+        let path = match art.kind {
+            NodeKind::Path { guide: false, clipping: false, .. } | NodeKind::Compound { .. } => true,
+            NodeKind::Path { .. } => return None,
+            _ if maps.iter().any(|map| turns(map)) => false,
+            _ => return None,
+        };
+        let mut placed = if path || reshape::images_as_whole(art) { art.clone() } else { grouped(d, art)? };
         let first = placed.appearance.effects.len();
         placed.appearance.effects.extend(self.transforms.iter().cloned());
         let at: Vec<usize> = (first..placed.appearance.effects.len()).collect();
@@ -151,12 +164,36 @@ impl PlacedImage {
             moves.push(by);
             distort::add_move(p, by)
         };
-        with_geometry(art, |geometry| raster::stage_maps_with(&placed, &at, geometry, &mut each))?;
+        if path {
+            with_geometry(art, |geometry| raster::stage_maps_with(&placed, &at, geometry, &mut each))?;
+        } else {
+            let doc: &Document = d;
+            raster::stage_maps_with(&placed, &at, &|fx| reshape::whole_geometry(Some(doc), &placed, fx), &mut each)?;
+        }
         for (e, by) in placed.appearance.effects.iter_mut().skip(first).zip(moves) {
             distort::add_move(&mut e.params, by)?;
         }
         reshape::places_own_image(&placed).then_some(placed)
     }
+}
+
+/// Does `map` turn or shear an image, so that its rows of pixels are not level or its columns not upright?
+fn turns(map: &Affine) -> bool {
+    let [_, b, c, _, _, _] = map.as_coeffs();
+    b.abs().max(c.abs()) > 1e-9
+}
+
+/// A group of `art` with its effects, without transparency. `None` when `art` has no visible Rasterize
+/// effect of its own.
+fn grouped(d: &mut Document, art: &Node) -> Option<Node> {
+    if !art.appearance.effects.iter().any(|e| e.visible && e.id == crate::RASTERIZE) {
+        return None;
+    }
+    let mut member = art.clone();
+    let mut group = Node::group(d.alloc_id(), vec![]);
+    group.appearance.effects = std::mem::take(&mut member.appearance.effects);
+    group.children_mut()?.push(Arc::new(member));
+    Some(group)
 }
 
 fn has_image_marks(n: &Node) -> bool {

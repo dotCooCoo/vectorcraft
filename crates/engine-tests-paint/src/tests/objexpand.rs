@@ -3470,6 +3470,146 @@ fn a_transform_places_the_image_of_the_stroke_or_fill_that_becomes_art() {
     }
 }
 
+/// The places of the Rasterize images in `n` that Transform effects put there: those of the image of `n`
+/// itself or of its one fill or stroke, or of each object in `n` that has such an image.
+fn image_places(s: &Session, n: &Node) -> Vec<craft_geom::Affine> {
+    let d = &s.doc().unwrap().doc;
+    let group = vectorcraft_render::effects::placed_image_group(n);
+    let image = group.as_ref().and_then(|g| g.children()?.first()).map_or(n, |c| &**c);
+    if let Some((_, maps)) = vectorcraft_render::rasterize_stage(d, image) {
+        return maps;
+    }
+    let mut maps = vec![];
+    n.walk(&mut |c| maps.extend(vectorcraft_render::rasterize_stage(d, c).map(|(_, maps)| maps).unwrap_or_default()));
+    maps
+}
+
+/// Expand of a gradient or pattern fill keeps the pixel grid of a Rasterize image that Transform effects
+/// turn: the image of the expanded art has the places that the image of the fill had, and each place is
+/// turned. The Transform effects are on the fill, on the object, or on the object with the Rasterize on the
+/// fill. They turn the image about its center or a corner, turn and scale it, turn it by a random angle,
+/// make a turned copy, or copy the turned image. The art of a freeform gradient is a mesh.
+#[test]
+fn an_expanded_fill_keeps_the_places_of_its_turned_image() {
+    use vectorcraft_render::effects::new_effect;
+    let transforms = [
+        json!([{"rotate": 30}]),
+        json!([{"rotate": 30, "reference": 0}]),
+        json!([{"rotate": 30, "scaleH": 50, "scaleV": 50, "reference": 0}]),
+        json!([{"rotate": 30, "scaleH": 50, "scaleV": 90}]),
+        json!([{"rotate": 30, "moveH": 50, "copies": 1, "reference": 8}]),
+        json!([{"rotate": 30}, {"moveH": 50, "scaleH": 80, "copies": 1, "reference": 2}]),
+        json!([{"rotate": 60, "moveH": 20, "random": true}]),
+    ];
+    for (painted, freeform) in [(Painted::Gradient, false), (Painted::Gradient, true), (Painted::Pattern, false)] {
+        for params in &transforms {
+            let placing: Vec<_> = params.as_array().unwrap().iter().map(|p| new_effect("distort.transform", p).unwrap()).collect();
+            let all: Vec<_> = std::iter::once(white_image()).chain(placing.iter().cloned()).collect();
+            for (own, object) in [(all.clone(), vec![]), (vec![], all.clone()), (vec![white_image()], placing.clone())] {
+                let what = format!("{painted:?}, freeform {freeform}, own effects {}, {params}", own.len());
+                let (mut s, id) = image_object(painted, &own, &object);
+                if freeform {
+                    run(&mut s, "paint.setFill", json!({"gradient": {"kind": "freeform"}, "ids": [id.0]}));
+                }
+                let (before, want) = (render(&s), image_places(&s, &node(&s, id)));
+                assert_eq!(want.len(), 1 + usize::from(params.to_string().contains("copies")), "{what}: the canvas places the image");
+                assert!(want.iter().any(|m| m.as_coeffs()[1].abs() > 1e-3), "{what}: the canvas turns the image, {want:?}");
+                run(&mut s, "object.expand", json!({"object": false, "steps": 64}));
+                assert_eq!(live_fills(&s), 0, "{what}: the fill is art");
+                let got = image_places(&s, &selected(&s));
+                assert_eq!(got.len(), want.len(), "{what}: {got:?}");
+                for (a, b) in got.iter().zip(&want) {
+                    let off = a.as_coeffs().iter().zip(&b.as_coeffs()).filter(|(a, b)| (*a - *b).abs() > 1e-6).count();
+                    assert_eq!(off, 0, "{what}: {a:?} {b:?}");
+                }
+                let off = differing(&before, &render(&s), 64);
+                assert!(off < 150, "{what}: {off} pixels off the canvas");
+            }
+        }
+    }
+}
+
+/// Expand Appearance and the image that a flattened file gets keep the pixel grid of a Rasterize image that a
+/// Transform effect turns when a shadow, a glow or a blur is listed before the Rasterize: one image with the
+/// pixels of its resolution, turned by 30 degrees, for a path, a group and type.
+#[test]
+fn art_with_a_shadow_glow_or_blur_in_its_turned_image_becomes_that_image() {
+    use vectorcraft_render::effects::new_effect;
+    let first = [
+        ("stylize.dropShadow", json!({"x": 8, "y": 6, "blur": 0, "opacity": 100, "mode": "normal", "color": "#00ff00"})),
+        ("stylize.outerGlow", json!({"blur": 6, "opacity": 100, "mode": "normal", "color": "#00ff00"})),
+        ("blur.gaussian", json!({"radius": 3})),
+    ];
+    for kind in ["path", "group", "type"] {
+        for (effect, params) in &first {
+            let what = format!("{kind}, {effect}");
+            let mut s = session();
+            run(&mut s, "shape.rectangle", json!({"x": 0, "y": 0, "width": 200, "height": 200}));
+            run(&mut s, "paint.setFill", json!({"color": "#000000"}));
+            run(&mut s, "paint.setStroke", json!({"none": true}));
+            let made = if kind == "type" {
+                run(&mut s, "text.create", json!({"x": 80, "y": 120, "text": "R", "size": 48}))
+            } else {
+                let square = run(&mut s, "shape.rectangle", json!({"x": 80, "y": 80, "width": 40, "height": 30}));
+                run(&mut s, "paint.setFill", json!({"color": "#ff0000"}));
+                if kind == "group" { run(&mut s, "object.group", json!({})) } else { square }
+            };
+            let id = NodeId(made["id"].as_u64().unwrap());
+            s.edit("Effects", |d, _| {
+                let turn = new_effect("distort.transform", &json!({"rotate": 30})).unwrap();
+                d.node_mut(id).unwrap().appearance.effects = vec![new_effect(effect, params).unwrap(), white_image(), turn];
+                Ok(())
+            })
+            .unwrap();
+            run(&mut s, "select.set", json!({"ids": [id.0]}));
+            let before = render(&s);
+            let white = before.pixels.as_chunks::<4>().0.iter().filter(|p| p[..3] == [255; 3]).count();
+            assert!(white > 300, "{what}: the image is white around the art");
+            let check = |n: &Node, how: &str| {
+                let mut places = vec![];
+                n.walk(&mut |c| {
+                    if let NodeKind::Image(image) = &c.kind {
+                        places.push(image.xf.as_coeffs());
+                    }
+                });
+                let [[a, b, c, d, ..]] = places[..] else { panic!("{what}, {how}: one image, {places:?}") };
+                assert!((b.atan2(a).to_degrees() + 30.0).abs() < 1e-6, "{what}, {how}: turned, {places:?}");
+                assert!((a.hypot(b) - 1.0).abs() < 1e-6 && (c.hypot(d) - 1.0).abs() < 1e-6, "{what}, {how}: 72 ppi, {places:?}");
+            };
+            let flat = crate::flatten_raster_effects(&s.doc().unwrap().doc).expect("the effects become an image");
+            check(flat.node(id).unwrap(), "flattened");
+            run(&mut s, "effect.expandAppearance", json!({"ids": [id.0]}));
+            check(&selected(&s), "expanded");
+            let off = differing(&before, &render(&s), 64);
+            assert!(off < 100, "{what}: {off} pixels off the canvas");
+        }
+    }
+}
+
+/// The canvas draws the last 16 Rasterize effects of a list. Expand Appearance of an object with 17 before a
+/// Transform effect that turns the image leaves out the white background of the first one, as the canvas does.
+#[test]
+fn an_expanded_turned_image_leaves_out_a_rasterize_past_the_limit() {
+    use vectorcraft_render::effects::new_effect;
+    let clear = json!({"background": "transparent", "addAround": 0, "useDocumentResolution": false, "resolution": 72});
+    let (mut s, id) = image_object(Painted::Stroke, &[], &[]);
+    s.edit("Effects", |d, _| {
+        let mut effects = vec![new_effect("rasterize", &clear).unwrap(); vectorcraft_doc::appearance::MAX_RASTERIZE];
+        effects.insert(0, white_image());
+        effects.push(new_effect("distort.transform", &json!({"rotate": 30})).unwrap());
+        d.node_mut(id).unwrap().appearance.effects = effects;
+        Ok(())
+    })
+    .unwrap();
+    let white = |s: &Session| render(s).pixels.as_chunks::<4>().0.iter().filter(|p| p[..3] == [255; 3]).count();
+    assert_eq!(white(&s), 0, "the canvas leaves out the first Rasterize");
+    run(&mut s, "effect.expandAppearance", json!({"ids": [id.0]}));
+    let mut images = 0;
+    selected(&s).walk(&mut |n| images += usize::from(matches!(n.kind, NodeKind::Image(_))));
+    assert_eq!(images, 1, "the object is an image");
+    assert_eq!(white(&s), 0, "the image leaves it out too");
+}
+
 /// Expand keeps a gradient fill when placing its expanded art would exceed the Rasterize room limit.
 #[test]
 fn expand_keeps_a_gradient_whose_placed_image_needs_too_much_room() {

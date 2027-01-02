@@ -5,6 +5,7 @@
 //! applied wherever an instance is drawn or exported ([`dynamic_art`]), and an instance's fill
 //! stains the art after them ([`instance_art`]).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
@@ -1050,8 +1051,8 @@ pub fn scales_art_strokes(inst: &Node) -> bool {
 /// Symbol art `art` with `overrides` on it and its strokes then scaled by `k`, as an instance with
 /// those overrides and that [`Node::art_stroke_scale`] shows it, to measure how far its effects
 /// reach. The art itself without overrides at a scale of 1.
-pub fn art_to_measure<'a>(art: &'a Node, overrides: &[SymbolOverride], k: f64) -> std::borrow::Cow<'a, Node> {
-    let mut shown = std::borrow::Cow::Borrowed(art);
+pub fn art_to_measure<'a>(art: &'a Node, overrides: &[SymbolOverride], k: f64) -> Cow<'a, Node> {
+    let mut shown = Cow::Borrowed(art);
     if !overrides.is_empty() {
         apply(shown.to_mut(), overrides);
     }
@@ -1370,16 +1371,28 @@ pub fn drop_instance_pathfinder(n: &Node, effects: &mut Vec<Effect>) {
     }
 }
 
-/// The effects of `n` that the group of art standing in for it keeps: not its visible Pathfinder effects
-/// ([`drop_instance_pathfinder`]), and for a symbol instance not its visible Vector Bevel effects, which
-/// make no facets of an instance and would make them of that group.
+/// Is `e` a visible effect that does nothing on `n`: a Pathfinder or Vector Bevel effect of a symbol
+/// instance? The first combines the objects of a group or layer, and the second makes no facets of an
+/// instance.
+pub fn idle_on_instance(n: &Node, e: &Effect) -> bool {
+    matches!(n.kind, NodeKind::SymbolInstance { .. }) && e.visible && (e.id.starts_with("pathfinder.") || e.id == "stylize.vectorBevel")
+}
+
+/// The effects of `n` that the group of art standing in for it keeps: not those that do nothing on a
+/// symbol instance ([`idle_on_instance`]), which would change that group.
 pub fn art_effects(n: &Node) -> Vec<Effect> {
-    let mut effects = n.appearance.effects.clone();
-    drop_instance_pathfinder(n, &mut effects);
-    if matches!(n.kind, NodeKind::SymbolInstance { .. }) {
-        effects.retain(|e| !(e.visible && e.id == "stylize.vectorBevel"));
+    n.appearance.effects.iter().filter(|e| !idle_on_instance(n, e)).cloned().collect()
+}
+
+/// The effects of `n`, each at its place in the list, with those that do nothing on a symbol instance
+/// ([`idle_on_instance`]) hidden.
+pub fn effects_in_place(n: &Node) -> Cow<'_, [Effect]> {
+    let effects = &n.appearance.effects;
+    if !effects.iter().any(|e| idle_on_instance(n, e)) {
+        return Cow::Borrowed(effects);
     }
-    effects
+    let shown = |e: &Effect| Effect { visible: e.visible && !idle_on_instance(n, e), ..e.clone() };
+    Cow::Owned(effects.iter().map(shown).collect())
 }
 
 /// Whether one of `overrides` makes an object of symbol art `art` blend with the art below the
@@ -1453,7 +1466,8 @@ mod tests {
     }
 
     /// The art of a symbol instance takes its effects without its visible Pathfinder and Vector Bevel
-    /// effects, and the art of any other object takes all of them.
+    /// effects, which are hidden in the list that keeps every effect at its place. Any other object has
+    /// all of its effects in both.
     #[test]
     fn the_art_of_an_instance_leaves_out_its_visible_pathfinder_and_bevel_effects() {
         let fx = |id: &str, visible| Effect { id: id.into(), params: serde_json::json!({}), visible };
@@ -1467,9 +1481,13 @@ mod tests {
         let mut instance = Node::new(NodeId(1), NodeKind::SymbolInstance { symbol: "S".into(), xf: craft_geom::Affine::IDENTITY });
         instance.appearance.effects = effects.clone();
         assert_eq!(art_effects(&instance), effects[2..]);
+        let shown = effects_in_place(&instance);
+        assert_eq!(shown.iter().map(|e| e.visible).collect::<Vec<_>>(), [false, false, true, false, false]);
+        assert_eq!(shown.iter().map(|e| &e.id).collect::<Vec<_>>(), effects.iter().map(|e| &e.id).collect::<Vec<_>>());
         let mut group = Node::group(NodeId(2), vec![]);
         group.appearance.effects = effects.clone();
         assert_eq!(art_effects(&group), effects);
+        assert_eq!(effects_in_place(&group)[..], effects);
     }
 
     #[test]

@@ -185,8 +185,8 @@ pub use raster::{
     GAUSSIAN_BLUR_MAX_RADIUS, MAX_IMAGE_DRAWS, OutlinePlacements, PixelGrid, RASTERIZE, RasterFx, Rasterize, SHADOW_MAX_OFFSET, below_only_from,
     blend_mode, changes_pixels, color_param, drawn_rasterize, effect_mode, follow_items, has_raster_effects, item_effects_in,
     item_paints_without_input, members_outline, nested_places, outline_in_places, outset, over_art_without_frame, paints_with_mode,
-    paints_without_art, paints_without_input, pin_transforms, pixels_blend, placed_outline, raster_effects, raster_effects_draw, raster_effects_of,
-    raster_fx_below, rasterize_stage, stage_maps, staged, valid_stored_raster_effects, white_image_outline, without_geometry,
+    paints_without_art, paints_without_input, pin_transforms, pixels_blend, placed_image_end, placed_outline, raster_effects, raster_effects_draw,
+    raster_effects_of, raster_fx_below, rasterize_stage, stage_maps, staged, valid_stored_raster_effects, white_image_outline, without_geometry,
 };
 pub use reshape::FittedGradients;
 pub use reshape::PendingRowEffects;

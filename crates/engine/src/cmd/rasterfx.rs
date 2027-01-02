@@ -8,9 +8,10 @@
 //! Effects that change the object itself (inner glow, feather, Gaussian blur) replace it
 //! with the image. An object whose only raster effect of its own is a Rasterize is replaced with the
 //! process-color image Object › Rasterize makes with that effect's options, or a group of images
-//! keeping its spot inks when Preserve Spot Colors applies ([`spots`]). That image holds what the
-//! raster effects of its fills and strokes paint. Expand Appearance makes its images with the same
-//! helpers.
+//! keeping its spot inks when Preserve Spot Colors applies ([`spots`]). So is one with other raster
+//! effects before its last Rasterize, when Transform effects place the image. That image holds what
+//! those effects and the raster effects of its fills and strokes paint. Expand Appearance makes its
+//! images with the same helpers.
 //!
 //! In a CMYK document, images in the document's color model hold the ink amounts of the art, with
 //! its coverage in an opacity mask ([`inks`]). SVG files and Windows metafiles hold RGB images.
@@ -907,9 +908,10 @@ fn below_images(d: &mut Document, n: &Node, stored: Stored, cache: Option<&mut S
 
 /// The raster effects of `n` (its own, its fills' and strokes') as an embedded image of `d`
 /// rendered at the document's raster effects resolution, or at a Rasterize effect's finer one (an
-/// object whose only raster effect of its own is a Rasterize gets [`rasterize_effect_image`]'s image),
-/// without `n`'s transparency (that stays on the object). With `below` (they all paint below it:
-/// shadows and outer glows) the image holds just them; with `members` too, a group's or layer's
+/// object whose only raster effect of its own is a Rasterize, or whose last one is a Rasterize with an
+/// image that Transform effects place, gets [`rasterize_effect_image`]'s image), without `n`'s
+/// transparency (that stays on the object). With `below` (they all paint below it: shadows and outer
+/// glows) the image holds just them; with `members` too, a group's or layer's
 /// image leaves out its members' raster effects (they get images of their own), though its shadows
 /// and glows fall from what those effects paint too, as on the canvas ([`effect_art`]).
 pub(crate) fn raster_image(d: &mut Document, n: &Node, below: bool, members: bool) -> Option<Node> {
@@ -1325,8 +1327,10 @@ fn rasterize_in_spots(d: &mut Document, whole: &Node, p: &Value, ink_amounts: bo
 /// that paints, with an image that Transform effects move ([`one_item_image`]). One that makes its image
 /// of what Transform effects place of an earlier one's, or of copies that carry raster effects, keeps
 /// those effects in the art. Those of the fills and strokes of `n` paint before its own, so the art
-/// keeps them too. `None` when `n` has other raster effects of its own, when the last of its own is not
-/// such a Rasterize effect, or when those Transform effects flatten every placement.
+/// keeps them too, and so it does the other raster effects of `n` listed before that Rasterize effect
+/// when Transform effects place the image. `None` when `n` has such effects and no Transform effect
+/// places an image of it, when the last raster effect of its own is not such a Rasterize effect, or when
+/// those Transform effects flatten every placement.
 fn rasterize_effect_art(d: &Document, n: &Node) -> Option<(Node, effects::Rasterize, Option<Vec<Affine>>)> {
     let item = one_item_image(n);
     let n = item.as_ref().unwrap_or(n);
@@ -1355,9 +1359,10 @@ fn rasterize_effect_art(d: &Document, n: &Node) -> Option<(Node, effects::Raster
     if !before.is_empty() {
         // The limits on placed images count this effect, so they apply before it is taken out.
         whole = effects::staged(&whole, &[]);
+        hide_undrawn_rasterizes(&mut whole, at);
     }
     whole.appearance.effects.remove(at);
-    if !before.is_empty() && !images_copies && vectorcraft_render::rasterize_stage(d, &whole).is_none() {
+    if maps.is_none() && !before.is_empty() && vectorcraft_render::rasterize_stage(d, &whole).is_none() {
         return None;
     }
     if rows && matches!(whole.kind, NodeKind::Path { .. } | NodeKind::Compound { .. }) {
@@ -1373,6 +1378,18 @@ fn rasterize_effect_art(d: &Document, n: &Node) -> Option<(Node, effects::Raster
         whole = effects::reshape(Some(d), &whole, None)?;
     }
     Some((whole, r, maps))
+}
+
+/// Hide the Rasterize effects of `n` that the canvas does not draw: those before the last
+/// [`MAX_RASTERIZE`](vectorcraft_doc::appearance::MAX_RASTERIZE) up to the last one, at `at`. The effects
+/// inside a placed image ([`effects::placed_image_end`]) have a limit of their own.
+fn hide_undrawn_rasterizes(n: &mut Node, at: usize) {
+    let from = effects::placed_image_end(n).unwrap_or(0);
+    let Some(before) = n.appearance.effects.get_mut(from..at) else { return };
+    let rasterizes = before.iter_mut().rev().filter(|e| e.visible && e.id == effects::RASTERIZE);
+    for e in rasterizes.skip(vectorcraft_doc::appearance::MAX_RASTERIZE - 1) {
+        e.visible = false;
+    }
 }
 
 /// The one fill or stroke of path or compound path `n` that paints, as a path of its own, when

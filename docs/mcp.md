@@ -23759,6 +23759,10 @@ in the object's own list with it, or its own grid exceeds the size limits, Expan
 finishes the resulting image with Document Raster Effects Settings. A coarser grid can retain partial alpha in
 dark pixels before the document's color model and background are applied. The one fill or stroke that a path paints
 uses its Rasterize effect's own options when a Transform effect moves the image, as described below.
+When only Transform effects follow the last Rasterize in the object's own list and they move its image, raster effects
+listed before that Rasterize, such as Drop Shadow, Outer Glow or a blur, are part of the image. Expand Appearance, PDF
+export and SVG export then use that Rasterize effect's own options, and the image keeps its turned pixel grid. Pathfinder
+and Vector Bevel do nothing on a symbol instance, and its image is moved in the same way with one of them in its list.
 When only Transform effects follow Rasterize in the object's effects of a path, a compound path, type, an image, a
 symbol instance, a group, a layer or a live object such as a blend, they move the image that Rasterize makes of the art
 before them. When they make copies, with Random
@@ -23800,8 +23804,7 @@ an earlier Rasterize in the stroke's effects, and all three are visible, no imag
 effects apply to the moved art. A fill's or stroke's own Rasterize on type, an image, a symbol instance, a group or a layer makes its image of the
 moved art.
 Where each copy carries the image, Expand Appearance makes a group with the image in each place if Rasterize is the
-only visible raster effect in the object's own list, other than those that the copies in the image carry, and the image
-is within the size limits above.
+last visible raster effect in the object's own list and the image is within the size limits above.
 The group leaves out a copy that a Transform flattens to a line or a point, such as with `scaleH: 0`; when one place
 is left, the result is that place's image, without a group around it. With `clippingMask`, the image in each place is in a clip group of its own
 with the art's outline, also when one place is left. An image that keeps spot inks is a group of images in each

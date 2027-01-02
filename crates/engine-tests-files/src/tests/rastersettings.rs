@@ -1978,6 +1978,38 @@ fn breaking_the_link_of_an_instance_with_a_rasterized_fill_or_stroke_keeps_its_i
     }
 }
 
+/// PDF export gives a symbol instance with a Pathfinder or Vector Bevel effect, which do nothing on it, the
+/// turned image that the group of its art has after Break Link to Symbol, wherever that effect is listed.
+#[test]
+fn breaking_the_link_of_an_instance_with_an_idle_effect_keeps_its_image_turned() {
+    let effect = |id: &str, params: Value| vectorcraft_doc::Effect { id: id.into(), params, visible: true };
+    let image = |s: &Session| {
+        let flat = crate::flatten_raster_effects(&s.doc().unwrap().doc).unwrap();
+        let (w, h, xf, ..) = rasterized(&flat, &flat.layers[0].children().unwrap()[0]);
+        (w, h, xf.as_coeffs())
+    };
+    for id in ["pathfinder.add", "stylize.vectorBevel"] {
+        for at in 0..=2 {
+            let (mut s, n) = red_with_fill_effects("instance", &[]);
+            s.edit("Effects", |d, _| {
+                let raster = json!({"useDocumentResolution": false, "resolution": 72, "background": "white", "addAround": 4});
+                let mut effects = vec![effect("rasterize", raster), effect("distort.transform", json!({"rotate": 30}))];
+                effects.insert(at, effect(id, json!({})));
+                d.node_mut(n).unwrap().appearance.effects = effects;
+                Ok(())
+            })
+            .unwrap();
+            let instance = image(&s);
+            s.execute("symbol.breakLink", &json!({"ids": [n.0]})).unwrap();
+            let group = image(&s);
+            assert!(instance.2[1].abs() > 0.1, "{id} at {at}: the image of the instance is turned, {instance:?}");
+            assert_eq!((instance.0, instance.1), (group.0, group.1), "{id} at {at}");
+            let off = instance.2.iter().zip(&group.2).filter(|(a, b)| (*a - *b).abs() > 1e-6).count();
+            assert_eq!(off, 0, "{id} at {at}: {instance:?} {group:?}");
+        }
+    }
+}
+
 /// Object › Rasterize and Expand Appearance make the image the canvas draws: for an object with a
 /// Drop Shadow after the Transform effect that places its Rasterize image, the image they make of a
 /// group with that Drop Shadow around the object without it.

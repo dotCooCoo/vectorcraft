@@ -12,6 +12,7 @@ use craft_geom::{BezPath, FillRule, PathData, Point, Vec2};
 use craft_pathops::{BoolOp, Join};
 use serde_json::{Value, json};
 use vectorcraft_doc::color::{BlendMode, Color, Paint};
+use vectorcraft_doc::symbol_overrides::idle_on_instance;
 use vectorcraft_doc::{Appearance, AppearanceItem, Document, Effect, FillLayer, Node, NodeId, NodeKind};
 
 use crate::reshape::ArtOf;
@@ -133,9 +134,10 @@ impl VectorBevel {
     }
 }
 
-/// Does `n` have a visible `stylize.vectorBevel` effect?
+/// Does `n` have a visible `stylize.vectorBevel` effect? Not a symbol instance, on which the effect does
+/// nothing ([`idle_on_instance`]).
 pub fn has_vector_bevel(n: &Node) -> bool {
-    n.appearance.effects.iter().any(|e| e.visible && e.id == VECTOR_BEVEL)
+    n.appearance.effects.iter().any(|e| e.visible && e.id == VECTOR_BEVEL && !idle_on_instance(n, e))
 }
 
 /// Extra reach past `n`'s bounds required by `stylize.vectorBevel` (`size * 4.0` for outside miter

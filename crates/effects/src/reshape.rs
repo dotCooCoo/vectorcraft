@@ -30,7 +30,7 @@ use vectorcraft_doc::open_fills;
 use vectorcraft_doc::overprint::{DiscardWhite, image_rows_overprint};
 use vectorcraft_doc::pattern::MaskScope;
 use vectorcraft_doc::placed_document::FileArt;
-use vectorcraft_doc::symbol_overrides::{add_instance_image_marks, count_image_passes, count_images_around};
+use vectorcraft_doc::symbol_overrides::{add_instance_image_marks, count_image_passes, count_images_around, effects_in_place, idle_on_instance};
 use vectorcraft_doc::{
     Appearance, AppearanceItem, BlendSpec, Document, Effect, ImageMarks, ImageObject, InlineBounds, InlinePlacement, Node, NodeId, NodeKind,
     ObjectAttributes, PerspectiveAttachment, RepeatKind, RepeatSpec, StrokeLayer, SymbolBoxes, TextKind, TextObject,
@@ -332,8 +332,8 @@ fn copied_row_raster_at(fx: &[Effect]) -> Option<usize> {
 /// the raster effects of a fill or stroke that type or a symbol instance draws them for
 /// ([`has_followed_rows`], [`crate::raster::carried_by_copies`]). A color adjustment before it
 /// recolors all the copies ([`with_adjustments`]). The Pathfinder effects of a symbol instance or
-/// live object do not count, as they do nothing on it, nor do those that combine the letters of type
-/// before copying ([`Node::combines_letters`]). `None` otherwise, and for an object with a linked
+/// live object and the Vector Bevel effects of an instance do not count, as they do nothing on it, nor do
+/// the Pathfinder effects that combine the letters of type before copying ([`Node::combines_letters`]). `None` otherwise, and for an object with a linked
 /// opacity mask and Crop Marks ([`marks_outside_mask`]), a 3D effect, Vector Halftone, a fill or stroke
 /// with geometry effects of its own that holds the raster effects around all the copies
 /// ([`rows_hold_copies`]), or a perspective with Crop Marks before the copies: marks go around what is
@@ -369,8 +369,8 @@ pub(crate) fn copied_raster_at(n: &Node) -> Option<usize> {
     })?;
     let before = effects.get(..t)?;
     let combines_letters = n.combines_letters();
-    let does_nothing = live || matches!(n.kind, NodeKind::SymbolInstance { .. });
-    let unused = |e: &Effect| (combines_letters && !e.goes_on_art()) || e.leaves_members() || (does_nothing && crate::is_pathfinder(&e.id));
+    let unused =
+        |e: &Effect| (combines_letters && !e.goes_on_art()) || e.leaves_members() || (live && crate::is_pathfinder(&e.id)) || idle_on_instance(n, e);
     let carried = crate::raster::carried_by_copies(before.iter().filter(|e| !unused(e)), rows);
     let excluded = marks_outside_mask(n)
         || crate::has_solid(n)
@@ -9620,12 +9620,16 @@ pub(crate) fn art_stage_maps_within(
         }
         _ => None,
     };
-    let measured = |fx: &[Effect]| measured_art(doc, stage, shown.as_ref(), fx);
     if images_as_whole(stage) {
-        // The art is made to be measured, and again to be drawn.
-        return crate::raster::stage_maps_within_reporting(n, at, &|fx| crate::group::probing_art(|| measured(fx)), most, omitted);
+        return crate::raster::stage_maps_within_reporting(n, at, &|fx| whole_geometry(doc, stage, fx), most, omitted);
     }
-    crate::raster::stage_maps_within_reporting(n, at, &measured, most, omitted)
+    crate::raster::stage_maps_within_reporting(n, at, &|fx| measured_art(doc, stage, shown.as_ref(), fx), most, omitted)
+}
+
+/// What the effects `fx` make of the art of `n`, an object that [`images_as_whole`] finds, to measure it
+/// ([`measured_art`]). The art is made to be measured, and again to be drawn.
+pub(crate) fn whole_geometry(doc: Option<&Document>, n: &Node, fx: &[Effect]) -> (PathData, crate::Carry) {
+    crate::group::probing_art(|| measured_art(doc, n, None, fx))
 }
 
 /// The group that draws `n`, a path, a compound path or an object that [`places_art_images`] finds, with
@@ -10070,7 +10074,7 @@ pub(crate) fn own_image_group(n: &Node) -> Option<Node> {
     let mut marks = crate::raster::image_marks_within(n);
     // Transform effects that go into the member keep the reference point that the raster effects
     // before them give them.
-    let later = crate::raster::pinned_in_image(effects, &marks.moves_art, end, n.id.0);
+    let later = crate::raster::pinned_in_image(&effects_in_place(n), &marks.moves_art, end, n.id.0);
     let (around, on_the_art): (Vec<Effect>, Vec<Effect>) = later.into_iter().filter(|e| e.visible).partition(|e| crate::is_raster(&e.id));
     // The raster effects around the image draw what is in it once more each.
     let passes = around.len().saturating_add(1);

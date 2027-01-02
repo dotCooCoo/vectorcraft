@@ -148,6 +148,32 @@ fn shadows_and_glows_of_an_instance_show_as_those_of_its_art_on_a_layer() {
     }
 }
 
+/// A Pathfinder or Vector Bevel effect does nothing on a symbol instance. Wherever the list holds one, the
+/// Transform effect after Rasterize turns the image of the instance, with pixels of 6 points.
+#[test]
+fn an_instances_image_turns_beside_an_effect_that_does_nothing_on_it() {
+    let image = fx("rasterize", json!({"background": "white", "useDocumentResolution": false, "resolution": 12, "addAround": 6}));
+    let turn = fx("distort.transform", json!({"rotate": 30}));
+    let shown = |effects: &[Effect]| {
+        picture(&page(|d| {
+            let art = squares(d, &[]);
+            let mut instance = in_symbol(d, art);
+            instance.appearance.effects = effects.to_vec();
+            instance
+        }))
+    };
+    let turned = shown(&[image.clone(), turn.clone()]);
+    assert!(worst(&turned, &shown(&[turn.clone(), image.clone()])) > 40, "the pixels of the turned image are not those of turned art");
+    for id in ["pathfinder.add", "pathfinder.subtract", "stylize.vectorBevel"] {
+        for at in 0..=2 {
+            let mut effects = vec![image.clone(), turn.clone()];
+            effects.insert(at, fx(id, json!({})));
+            let off = worst(&shown(&effects), &turned);
+            assert!(off <= 1, "{id} at {at}: a channel is {off} off the instance without it");
+        }
+    }
+}
+
 #[test]
 fn a_pathfinder_result_in_kept_art_stays_between_frames() {
     let _fonts = fonts_steady();

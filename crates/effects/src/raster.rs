@@ -8,7 +8,7 @@ use vectorcraft_doc::appearance::{MAX_RASTERIZE, effects_paint_without_input};
 use vectorcraft_doc::color::{BlendMode, Color};
 use vectorcraft_doc::random_transform::RASTER_BEFORE;
 use vectorcraft_doc::rastersettings::MAX_ADD_AROUND;
-use vectorcraft_doc::symbol_overrides::shared_art_in_images;
+use vectorcraft_doc::symbol_overrides::{effects_in_place, shared_art_in_images};
 use vectorcraft_doc::{AppearanceItem, Document, Effect, ImageMarks, Node, NodeKind, RasterColorModel};
 
 use craft_geom::{Affine, BezPath, FillRule, PathData, Point, Rect, Shape, Vec2};
@@ -1214,7 +1214,7 @@ pub(crate) fn moves_art(n: &Node) -> &[usize] {
 /// [`crate::placed_image_group`] count on from its draws.
 pub(crate) fn image_marks_within(n: &Node) -> ImageMarks {
     let mut marks = n.extras().image_marks.as_deref().cloned().unwrap_or_default();
-    marks.moves_art = within_image_limits(&n.appearance.effects, &marks.moves_art, n.id.0, &ImageRoom::in_symbols(n));
+    marks.moves_art = within_image_limits(&effects_in_place(n), &marks.moves_art, n.id.0, &ImageRoom::in_symbols(n));
     marks
 }
 
@@ -1380,9 +1380,10 @@ pub fn rasterize_stage(n: &Node) -> Option<Vec<usize>> {
 
 /// The last run of Transform effects of `n` that moves an image ([`last_image_run`]), within the limits
 /// with the images around the symbol instances and inline graphics whose art `n` is in
-/// ([`ImageRoom::in_symbols`]).
+/// ([`ImageRoom::in_symbols`]). The effects that do nothing on a symbol instance do not count
+/// ([`effects_in_place`]).
 fn last_run_of(n: &Node) -> Option<ImageRun> {
-    last_image_run(&n.appearance.effects, moves_art(n), n.id.0, &ImageRoom::in_symbols(n))
+    last_image_run(&effects_in_place(n), moves_art(n), n.id.0, &ImageRoom::in_symbols(n))
 }
 
 /// Where the effects of `n` split when raster effects are listed after the Transform effects that move
@@ -1393,7 +1394,7 @@ fn last_run_of(n: &Node) -> Option<ImageRun> {
 /// `n` is in counted. Also `None` when any other effect is: a geometry effect
 /// listed there reshapes the art, not its pixels, so the image is made of the reshaped art, as when
 /// no Transform effect is listed between the Rasterize effect and that one.
-pub(crate) fn placed_image_end(n: &Node) -> Option<usize> {
+pub fn placed_image_end(n: &Node) -> Option<usize> {
     let ImageRun { at, tail, .. } = last_run_of(n)?;
     let paints = !tail.is_empty() && tail.iter().all(|s| matches!(s, ImageStep::Paint | ImageStep::Image));
     paints.then(|| at.last().map(|i| i + 1)).flatten()
@@ -1670,7 +1671,7 @@ pub(crate) fn stage_maps_within_reporting(
     omitted: impl FnMut(),
 ) -> Option<Vec<Affine>> {
     let moves_art = image_marks_within(n).moves_art;
-    let (maps, _) = placed_art((&n.appearance.effects, &moves_art), at, geometry, n.id.0, (most, &mut |_, _| Some(())), omitted)?;
+    let (maps, _) = placed_art((&effects_in_place(n), &moves_art), at, geometry, n.id.0, (most, &mut |_, _| Some(())), omitted)?;
     lowest_first(maps)
 }
 
@@ -1681,7 +1682,7 @@ type EachStep<'a> = &'a mut dyn FnMut(&mut Value, Affine) -> Option<()>;
 /// [`stage_maps`] that calls `each` for each of the Transform effects, in order.
 pub(crate) fn stage_maps_with(n: &Node, at: &[usize], geometry: &dyn Fn(&[Effect]) -> (PathData, Carry), each: EachStep<'_>) -> Option<Vec<Affine>> {
     let moves_art = image_marks_within(n).moves_art;
-    let (maps, _) = placed_art((&n.appearance.effects, &moves_art), at, geometry, n.id.0, (usize::MAX, each), crate::note_incomplete_effect)?;
+    let (maps, _) = placed_art((&effects_in_place(n), &moves_art), at, geometry, n.id.0, (usize::MAX, each), crate::note_incomplete_effect)?;
     lowest_first(maps)
 }
 
