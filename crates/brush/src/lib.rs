@@ -2564,16 +2564,29 @@ fn random_reach_measured(
     left: Option<&mut usize>,
     art_box: impl FnOnce(&Node) -> Option<Rect>,
 ) -> Option<f64> {
+    random_reach_parts(brush, bp, stroke, doc, left, art_box).map(|(outlines, effects)| outlines + effects)
+}
+
+/// [`random_reach`] as how far the outlines of the brush art reach and how far effects reach past them. A
+/// placement scales the outlines and keeps the distances of the effects.
+fn random_reach_parts(
+    brush: &Brush,
+    bp: &BezPath,
+    stroke: &StrokeLayer,
+    doc: Option<&Document>,
+    left: Option<&mut usize>,
+    art_box: impl FnOnce(&Node) -> Option<Rect>,
+) -> Option<(f64, f64)> {
     if let Some((stroke, placed)) = file_stroke(stroke) {
-        let reach = random_reach_measured(brush, &(placed.inverse() * bp), &stroke, doc, left, art_box)?;
-        return Some(reach * vectorcraft_doc::image_quad::max_stretch(placed));
+        let (outlines, effects) = random_reach_parts(brush, &(placed.inverse() * bp), &stroke, doc, left, art_box)?;
+        return Some((outlines * vectorcraft_doc::image_quad::max_stretch(placed), effects));
     }
     let brush = with_stroke_settings(brush, stroke);
     let w = stroke_weight(stroke);
     let drawn = || !track::tracks(bp, tolerance(w)).is_empty();
     match &brush.kind {
-        BrushKind::Calligraphic(c) => calli::random_reach(c, w, stroke).filter(|_| drawn()),
-        BrushKind::Bristle(b) => drawn().then(|| calli::bristle_reach(b, w, stroke)),
+        BrushKind::Calligraphic(c) => calli::random_reach(c, w, stroke).filter(|_| drawn()).map(|reach| (reach, 0.0)),
+        BrushKind::Bristle(b) => drawn().then(|| (calli::bristle_reach(b, w, stroke), 0.0)),
         BrushKind::Scatter(s) => warp::random_reach(s, bp, w, stroke, doc, left, art_box),
         BrushKind::Art(_) | BrushKind::Pattern(_) => None,
     }
