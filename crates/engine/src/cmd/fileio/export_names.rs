@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use super::access::write_file;
-use super::{Encoded, EngineError, ReadyFiles, Result, Session, Value, json};
+use super::{Encoded, EngineError, Result, Session, Value, json};
 
 /// File-name parts for artboards `boards` of `doc`: the artboard's name with unsafe characters as
 /// `-`, `Artboard-N` when unnamed, and `-2`, `-3`… after a name already used (compared without
@@ -208,18 +208,17 @@ fn planned_writes<'a>(
 /// Write only the planned files, checking for a changed destination at each write.
 fn commit_writes(writes: Vec<PlannedWrite<'_>>, lossy: Option<(&super::LossySource, &str)>) -> Result<()> {
     let by_name = lossy.map(|(source, cmd)| (source.clone().writing(None), cmd));
-    let files = ReadyFiles::new(writes.into_iter().map(|(path, bytes, linked, main)| (path, bytes, (linked, main))));
-    let write = |path: &str, bytes: &[u8], (linked, main): (bool, bool)| {
+    for (path, bytes, linked, main) in writes {
         let lossy = if main { lossy } else { by_name.as_ref().map(|(source, cmd)| (source, *cmd)) };
         let write = || super::access::write_export_file(path, bytes, None, lossy);
-        if !linked {
-            return write();
+        if linked {
+            write_image_again(path, bytes, write)?;
+            note_image(path, bytes);
+        } else {
+            write()?;
         }
-        let written = write_image_again(path, bytes, write)?;
-        note_image(path, bytes);
-        Ok(written)
-    };
-    files.write(&[], write).map(drop)
+    }
+    Ok(())
 }
 
 /// Whether the file at `path` holds `bytes` already: a plain file of their size that is not

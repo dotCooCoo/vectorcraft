@@ -868,7 +868,7 @@ fn confirm(app: &mut VectorcraftApp, catalog: &Arc<Catalog>, fields: &DialogFiel
             let write = move |app: &mut VectorcraftApp, picked: String, (bytes, reply, recorded): (Vec<u8>, Value, Option<_>), source| {
                 let write = move |app: &mut VectorcraftApp, path: &str| {
                     let step = io::export::written_step(app, recorded.as_ref(), path)?;
-                    io::export::write_made(app, made_from, path, &bytes)?;
+                    io::save::write_reporting(app, path, &bytes)?;
                     Ok(step)
                 };
                 io::save::write_asking_for_source(app, picked, source, write, move |app, path, step| {
