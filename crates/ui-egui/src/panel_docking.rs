@@ -2639,7 +2639,24 @@ pub(crate) fn show(app: &mut VectorcraftApp, ui: &mut egui::Ui, shell: Option<&S
     if std::mem::take(&mut app.dock_rt.release_keys) {
         focus::release_keyboard(&ctx);
     }
+    let trace_before = app.dock_rt.raise.clone();
     let raise = take_raise(app, shell);
+    let trace_layers: Vec<String> = ctx.memory(|m| {
+        m.layer_ids()
+            .filter(|l| l.order == egui::Order::Middle)
+            .map(|l| {
+                let id = format!("{:?}", l.id);
+                let tail: String = id.chars().rev().take(110).collect::<Vec<_>>().into_iter().rev().collect();
+                format!("{tail} last={}", m.areas().visible_last_frame(&l))
+            })
+            .collect()
+    });
+    eprintln!(
+        "TRACE show pass={} idx={} asked={trace_before:?} taken={raise:?} floating={:?} hidden={keeps_tools} layers={trace_layers:#?}",
+        ctx.cumulative_pass_nr(),
+        ctx.current_pass_index(),
+        shell.map(|shell| shell.floating_visible())
+    );
     // A tab let go outside the window floats in the pass after its session ended.
     let drag_now = dock_drag(&ctx);
     let dragging = std::mem::replace(&mut app.dock_rt.dragged, drag_now) || drag_now;
