@@ -1092,12 +1092,45 @@ fn a_members_offset_path_applies_before_its_painted_groups_copies() {
     assert_eq!(diff, 0, "{diff} pixels differ");
 }
 
+fn probe_shadow_pixels(ppi: u32) {
+    let mut s = session();
+    run(&mut s, "document.rasterEffectsSettings", json!({"resolution": ppi}));
+    let t = run(&mut s, "text.create", json!({"x": 20, "y": 60, "text": "I", "size": 40}))["id"].as_u64().unwrap();
+    run(&mut s, "select.set", json!({"ids": [t]}));
+    run(&mut s, "paint.setFill", json!({"color": "#ff0000"}));
+    let shadow = json!({"x": 20, "y": 0, "blur": 0, "opacity": 100, "mode": "normal", "color": "#00ff00"});
+    run(&mut s, "effect.apply", json!({"effect": "stylize.dropShadow", "params": shadow}));
+    run(&mut s, "effect.apply", json!({"effect": "distort.transform", "params": {"scaleH": 200, "scaleV": 200, "moveV": 80, "copies": 1}}));
+    let before = render(&s);
+    run(&mut s, "effect.expandAppearance", json!({}));
+    let after = render(&s);
+    for y in 0..200u32 {
+        for x in 0..200u32 {
+            let (a, b) = (before.pixel(x, y), after.pixel(x, y));
+            if a.iter().zip(b).any(|(p, q)| p.abs_diff(q) > 40) {
+                eprintln!("PROBE {ppi} ppi at {x},{y}: {a:?} became {b:?}");
+            }
+        }
+    }
+    for l in &s.doc().unwrap().doc.layers {
+        l.walk(&mut |n| {
+            eprintln!("PROBE {ppi} ppi {:?} at {:?}", n.id, n.visual_bounds());
+            if let NodeKind::Image(im) = &n.kind {
+                eprintln!("PROBE {ppi} ppi image {im:?}");
+            }
+        });
+    }
+}
+
 /// Each copy of type's Transform effect draws the drop shadow listed before the effect under
 /// itself, scaled with it, and Expand Appearance keeps those shadows: the type's copy, scaled 200 %
 /// and moved 80 pt down, has its shadow 40 pt to the right of its letters rather than the type's
 /// own 20 pt.
 #[test]
 fn each_copys_shadow_on_type_expands_as_the_canvas_draws_it() {
+    for ppi in [72, 144, 288] {
+        probe_shadow_pixels(ppi);
+    }
     let mut s = session();
     let t = run(&mut s, "text.create", json!({"x": 20, "y": 60, "text": "I", "size": 40}))["id"].as_u64().unwrap();
     run(&mut s, "select.set", json!({"ids": [t]}));
