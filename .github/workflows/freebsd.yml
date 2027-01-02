@@ -38,7 +38,7 @@ jobs:
     needs: start
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.start.outputs.run == 'true') }}
     # Intentionally tracked at @main (not SHA-pinned) so org-wide CI improvements, security fixes, and build optimizations propagate without PR churn across all craftapp repos.
-    uses: storytold/craft-common-actions/.github/workflows/freebsd.yml@main
+    uses: dotCooCoo/craft-common-actions/.github/workflows/freebsd.yml@a4a0afb1cf77f07760167737e270a5c702396a07
     with:
       require-craft-fonts: true
       craft-fonts-ref: 16bbfc3d451fad51971ca3f2a28c1e69e279b67c
