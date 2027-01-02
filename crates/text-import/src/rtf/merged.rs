@@ -130,6 +130,8 @@ struct Scan {
     tables: Vec<Table>,
     /// The ends of the rows that keep the text of a deleted cell ([`Table::keeps_deleted`]), as places in `texts`.
     kept_deleted: Vec<usize>,
+    /// The ends of such rows without any cell, in order. Only the second reading tells whether they have text.
+    without_cells: Vec<usize>,
 }
 
 impl Scan {
