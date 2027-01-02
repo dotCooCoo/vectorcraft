@@ -566,7 +566,7 @@ fn actual_text_stays_on_one_line_after_a_nonempty_repeated_page_clip() {
 /// the inner artboard clip isn't empty. One drawn just as before adds nothing to it.
 #[test]
 fn a_type3_space_drawn_again_in_a_repeated_page_clip_counts_if_its_art_is_kept() {
-    for (color, want) in [("1 0 0 rg", &["A", "BC"][..]), ("0 g", &["A", "B", "C"])] {
+    for (color, want) in [("1 0 0 rg", &["A", "BC"][..]), ("0 g", &["A", "B", "C"][..])] {
         let content = format!(
             "0 g /Span << /ActualText (ABC) >> BDC q {ROUND_UPPER} BT /F1 20 Tf 10 80 Td (A) Tj ET Q \
              q {OPEN_PAGE_CLIP} q {OPEN_PAGE_CLIP} BT /T3 20 Tf 10 40 Td ( ) Tj 0 0 Td {color} ( ) Tj ET Q \

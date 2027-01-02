@@ -682,20 +682,33 @@ struct NestedClip {
     bounds: Option<Rect>,
     /// How many states are saved, those round the forms that are open included.
     saves: usize,
+    /// How many clips are set, the boxes of those forms included.
+    clips: usize,
+    /// The state may hold dashes or a text clip, whose size isn't followed.
+    unmeasured: bool,
 }
 
 impl NestedClip {
-    /// A form with `matrix` is drawn: its content begins in a saved state.
-    fn enter_form(&mut self, matrix: Affine) {
-        self.ctm *= matrix;
+    /// The state is saved. `false`: the interpreter may skip that.
+    fn save(&mut self) -> bool {
         self.saves += 1;
+        !self.unmeasured && !may_skip_save(self.saves, self.clips)
     }
 
-    /// The clips leave no area: the interpreter skips the forms drawn there. Not told past the states that
-    /// it keeps.
-    fn skips_forms(&self) -> bool {
-        self.saves + 1 < MAX_INTERPRETER_SAVED_STATES && self.bounds.is_some_and(is_without_area)
+    /// A form with `matrix` is drawn: its content begins in a saved state, in the box of the form.
+    fn enter_form(&mut self, matrix: Affine) -> bool {
+        let kept = self.save();
+        self.ctm *= matrix;
+        self.clips += 1;
+        kept
     }
+}
+
+/// May the interpreter skip a save that makes the number of saved states `saves`, with up to `clips` clips in
+/// each? What is set after such a save then stays set after its `Q`.
+fn may_skip_save(saves: usize, clips: usize) -> bool {
+    let bytes = MOST_STATE_BYTES.saturating_add(clips.saturating_mul(CLIP_BYTES)).saturating_mul(saves);
+    saves >= MAX_INTERPRETER_SAVED_STATES || bytes > MAX_INTERPRETER_SAVED_BYTES
 }
 
 /// The path that a pattern cell, a soft mask or a glyph builds.
@@ -712,7 +725,12 @@ impl NestedPath {
         self.built.follow(op, false);
         match op {
             TypedInstruction::Transform(t) => clip.ctm *= cm_matrix(t),
-            TypedInstruction::ClipNonZero(_) | TypedInstruction::ClipEvenOdd(_) => self.clips = true,
+            TypedInstruction::ClipNonZero(_) | TypedInstruction::ClipEvenOdd(_) => {
+                self.clips = true;
+                clip.clips += 1;
+            }
+            TypedInstruction::DashPattern(_) => clip.unmeasured = true,
+            TypedInstruction::TextRenderingMode(mode) => clip.unmeasured |= mode.0.as_f32() >= 4.0,
             _ => {}
         }
         let Some(sides) = path_paint(op, &mut self.built.begun) else { return [false; 2] };
