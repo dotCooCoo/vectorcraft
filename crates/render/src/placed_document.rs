@@ -49,7 +49,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
@@ -449,7 +449,8 @@ pub fn generation() -> u64 {
 
 /// The visible file keys affected by bitmap or file reads after [`generation`] `from`, up to `to`.
 /// A canvas drawn at `from` draws again where they show ([`crate::placed_area`]).
-/// None when they are no longer known (the generation changed more than [`MADE_KEPT`] times since).
+/// None when they are not known (the generation changed more than [`MADE_KEPT`] times since, or for files
+/// without a key, [`made_unnamed`]).
 pub fn made_between(from: u64, to: u64) -> Option<HashSet<String>> {
     let made = lock(&MADE);
     let oldest = made.front().map_or(u64::MAX, |(g, _)| *g);
@@ -481,6 +482,14 @@ fn made(key: &str) {
     while made.len() > MADE_KEPT {
         made.pop_front();
     }
+}
+
+/// Files that are not known by key are ready: the generation changes, and [`made_between`] gives `None` for
+/// the time around it, so that a screen draws all of them again.
+fn made_unnamed() {
+    let mut made = lock(&MADE);
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+    made.clear();
 }
 
 /// Are bitmaps being made, or files read, in the background?
@@ -893,9 +902,18 @@ struct NestedReads {
     pauses: VecDeque<u64>,
     /// [`pauses_ended`].
     ended: u64,
-    /// The files of the document drawn that show the preview of a file whose read failed, each with
-    /// when the first of the pauses after those reads ends. Up to [`MAX_NESTED_FILES`].
-    waiting: HashMap<String, u64>,
+    /// The files of the document drawn that show the preview of a file whose read failed.
+    waiting: Waiting,
+}
+
+/// The files that draw again once a pause ends.
+#[derive(Default)]
+struct Waiting {
+    /// Up to [`MAX_NESTED_FILES`] of them, each with when the first of the pauses it waits for ends.
+    hosts: HashMap<String, u64>,
+    /// When the pauses end that the files past those wait for, each rounded up to a multiple of
+    /// [`PAUSES_TOGETHER`], which bounds how many there are. All files draw again then.
+    others: BTreeSet<u64>,
 }
 
 impl NestedReads {
@@ -906,21 +924,27 @@ impl NestedReads {
         let over = self.pauses.partition_point(|end| *end <= now);
         self.pauses.drain(..over);
         self.ended = self.ended.wrapping_add(over as u64);
-        self.waiting.retain(|host, end| {
+        self.waiting.hosts.retain(|host, end| {
             let waits = *end > now;
             if !waits {
                 made(host);
             }
             waits
         });
+        let later = self.waiting.others.split_off(&now.saturating_add(1));
+        if !std::mem::replace(&mut self.waiting.others, later).is_empty() {
+            made_unnamed();
+        }
     }
 }
 
 /// Have `host`, a file of the document drawn, drawn again at `end`, or before, when a pause it waits for
 /// already ends earlier ([`NestedReads::waiting`]).
-fn wait_for_pause(waiting: &mut HashMap<String, u64>, host: String, end: u64) {
-    if waiting.len() < MAX_NESTED_FILES || waiting.contains_key(&host) {
-        waiting.entry(host).and_modify(|first| *first = end.min(*first)).or_insert(end);
+fn wait_for_pause(waiting: &mut Waiting, host: String, end: u64) {
+    if waiting.hosts.len() < MAX_NESTED_FILES || waiting.hosts.contains_key(&host) {
+        waiting.hosts.entry(host).and_modify(|first| *first = end.min(*first)).or_insert(end);
+    } else {
+        waiting.others.insert(end.div_ceil(PAUSES_TOGETHER).saturating_mul(PAUSES_TOGETHER));
     }
 }
 
@@ -937,18 +961,29 @@ fn wait_for_file(host: String, key: &NestedKey) {
 /// `inputs`, shows a file whose read is paused: the bitmap is out of date then ([`pauses_ended`]), and is
 /// made again. The pauses that end within [`PAUSES_TOGETHER`] of the first count as one. When none is
 /// left, a pause begins here: a bitmap that stays because its own file can't be parsed, or may not be
-/// read, begins none itself ([`Bitmaps::keep_drawn`]).
+/// read, begins none itself ([`Bitmaps::keep_drawn`]). A bitmap that is out of date already, since a pause
+/// ended while it was made, is drawn again now, or with the pauses that end within that time from now.
 fn wait_for_pauses(host: &str, inputs: Option<Inputs>) {
     let Some(shown) = inputs.and_then(|inputs| inputs.ended_pauses) else { return };
     let mut nested = lock(&NESTED);
     let NestedReads { pauses, waiting, ended, .. } = &mut *nested;
-    if pauses.is_empty() && shown == *ended {
-        pauses.push_back(crate::clock::now().saturating_add(NESTED_READS_PAUSE));
-    }
-    let Some(first) = pauses.front().copied() else { return };
+    let now = crate::clock::now();
+    let first = if shown != *ended {
+        now
+    } else if let Some(first) = pauses.front() {
+        *first
+    } else {
+        let end = now.saturating_add(NESTED_READS_PAUSE);
+        pauses.push_back(end);
+        end
+    };
     let together = first.saturating_add(PAUSES_TOGETHER);
     let end = pauses.iter().copied().take_while(|end| *end <= together).last().unwrap_or(first);
-    wait_for_pause(waiting, host.to_owned(), end);
+    if end <= now {
+        made(host);
+    } else {
+        wait_for_pause(waiting, host.to_owned(), end);
+    }
 }
 
 /// The file of the document drawn that shows `p` where this thread draws: the outermost file it draws
@@ -969,7 +1004,10 @@ pub fn next_pause_end() -> Option<std::time::Duration> {
     if cfg!(target_arch = "wasm32") {
         return None;
     }
-    let first = lock(&NESTED).waiting.values().min().copied()?;
+    let first = {
+        let nested = lock(&NESTED);
+        nested.waiting.hosts.values().chain(nested.waiting.others.first()).min().copied()?
+    };
     let left = first.saturating_sub(crate::clock::now()).min(NESTED_READS_PAUSE);
     Some(std::time::Duration::from_micros(left))
 }
@@ -1103,7 +1141,8 @@ pub(crate) fn end_pauses() {
         file.reshaped_pause = 0;
     });
     nested.pauses.iter_mut().for_each(|end| *end = 0);
-    nested.waiting.values_mut().for_each(|end| *end = 0);
+    nested.waiting.hosts.values_mut().for_each(|end| *end = 0);
+    nested.waiting.others = std::mem::take(&mut nested.waiting.others).into_iter().map(|_| 0).collect();
 }
 
 /// [`wait_for_pauses`] for a bitmap of `host` made now that shows a file whose read is paused.
@@ -1155,6 +1194,9 @@ fn read_nested(mut job: NestedJob) {
     // A file whose reading panics keeps its preview.
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vectorcraft_color::cms::with_active(job.cms.clone(), read_it))).is_ok();
     let done = ended && found;
+    // When the read that a frame has done again after the pause ended. Its one pause counts from then, for
+    // the files that show it too: they would draw with what they have if they drew again before it ends.
+    let mut paused_from = None;
     loop {
         let hosts = {
             let mut nested = lock(&NESTED);
@@ -1162,19 +1204,24 @@ fn read_nested(mut job: NestedJob) {
             let NestedReads { files, reading, pauses, waiting, .. } = &mut *nested;
             let Some(file) = files.get_mut(&key) else { return };
             let hosts = std::mem::take(&mut file.hosts);
+            let now = paused_from.unwrap_or_else(crate::clock::now);
+            let pause_end = now.saturating_add(NESTED_READS_PAUSE);
+            if again && paused_from.replace(now).is_none() {
+                pauses.push_back(pause_end);
+            }
             if !done || hosts.is_empty() {
                 file.reading = false;
                 file.failed = !done;
                 file.reads = file.reads.saturating_add(u8::from(done));
-                file.last_read = crate::clock::now();
+                file.last_read = now;
                 if again {
-                    file.reshaped_pause = file.last_read.saturating_add(NESTED_READS_PAUSE);
+                    file.reshaped_pause = pause_end;
                 }
                 for host in hosts {
-                    wait_for_pause(waiting, host, file.last_read.saturating_add(NESTED_READS_PAUSE));
+                    wait_for_pause(waiting, host, pause_end);
                 }
-                if !done || again || file.reads >= MAX_NESTED_READS {
-                    pauses.push_back(file.last_read.saturating_add(NESTED_READS_PAUSE));
+                if !again && (!done || file.reads >= MAX_NESTED_READS) {
+                    pauses.push_back(pause_end);
                 }
                 *reading -= 1;
                 #[cfg(test)]
