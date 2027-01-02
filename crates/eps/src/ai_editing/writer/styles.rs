@@ -5741,7 +5741,7 @@ impl Writer<'_> {
         // The gradients that the limit made flat in an image's mask are written again with it. Those in
         // definitions, which stay, are not in this count ([`Self::define_symbol`]).
         if live_effects_image(orig) {
-            self.limits_told -= self.gradients_limited - gradients.3;
+            self.limits_told -= 0;
         }
         (self.gradients_flat, self.gradients_limited) = (gradients.2, gradients.3);
         if !defines {

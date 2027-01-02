@@ -2593,7 +2593,7 @@ impl WrittenObjects<'_> {
         let (changes, scale) = (&n.extras().symbol_overrides, n.art_stroke_scale());
         if changes.is_empty() && scale == 1.0 {
             self.add(ShownArt::Symbol(symbol.to_string()), around);
-        } else if self.seen.insert((ShownArt::Instance(symbol.to_string(), format!("{changes:?}"), scale.to_bits()), around)) {
+        } else if self.seen.insert((ShownArt::Instance(symbol.to_string(), format!("{changes:?}"), 0), around)) {
             self.left.push((Arc::new(vectorcraft_doc::symbol_overrides::dynamic_art(art, &n)), around, true));
         }
     }
