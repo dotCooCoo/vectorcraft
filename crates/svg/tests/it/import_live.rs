@@ -1042,6 +1042,23 @@ fn an_inner_glow_after_a_cut_blur_follows_the_blurred_alpha() {
     let (d, warnings) = open(&body);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(effect_ids(&d), ["blur.gaussian", "svg.filter"]);
+    {
+        let (a, b) = (render_artboard(&d), resvg_render(&svg(&body), 200, 120));
+        for x in (40..130).step_by(3) {
+            eprintln!("DBG x{x} {:?} {:?}", a.over_white(x, 60), b.over_white(x, 60));
+        }
+        for y in (12..110).step_by(3) {
+            eprintln!("DBG y{y} {:?} {:?}", a.over_white(90, y), b.over_white(90, y));
+        }
+        for n in art(&d) {
+            let kind = match &n.kind {
+                NodeKind::Group { clip, children } => format!("group clip {clip} {}", children.len()),
+                NodeKind::Path { path, clipping, .. } => format!("path {clipping} {:?}", kurbo::Shape::bounding_box(path)),
+                _ => "other".into(),
+            };
+            eprintln!("DBG node {kind} {:?}", n.appearance.effects);
+        }
+    }
     assert_similar(&render_artboard(&d), &resvg_render(&svg(&body), 200, 120), 40.0, 0.02);
     // In an SVG image, whose filters aren't kept, the glow stays live, with a warning.
     let (d, warnings) = open(&as_image(&svg(&body)));
