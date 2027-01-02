@@ -35,7 +35,7 @@ mod strokes;
 
 use outline::Boundary;
 pub use outline::{BrushPieces, art_outline, holds_area, inline_outward_contour};
-pub use strokes::{Rules, Unstroked, paint_bounds, without_white_strokes};
+pub use strokes::{Rules, Unstroked, draws_whole, paint_bounds, without_white_strokes};
 
 /// Vector Halftone, the live effect.
 pub const HALFTONE: &str = "addon.color.halftone";
@@ -1841,7 +1841,8 @@ pub fn reach(n: &Node) -> f64 {
 
 /// How far the dots of `n`'s halftone, drawn in `doc`, can reach past the art: 0 when Clip to Art has an
 /// outline to clip them to ([`art_outline`]) and when the art is nothing but white strokes, which make
-/// no dots. Brushed strokes count as plain ones.
+/// no dots. A brushed stroke counts as white only when its brush draws all of itself in the paint of the
+/// stroke ([`draws_whole`]).
 pub fn drawn_reach(doc: &Document, n: &Node) -> f64 {
     Halftone::of(n).filter(|h| leaves_dots_free(doc, n, h)).map_or(0.0, |h| h.unclipped_dot_reach())
 }
@@ -1854,22 +1855,23 @@ pub fn most_reach(n: &Node) -> f64 {
 
 /// Does `h`, the halftone of `n`, make dots that nothing clips: those without Clip to Art, and those of
 /// art that has no outline, such as a symbol instance? The white strokes, which are drawn beside the dots,
-/// do not count, except brushed ones.
+/// do not count. Brush art with live effects is not measured here and counts as reaching everything.
 fn leaves_dots_free(doc: &Document, n: &Node, h: &Halftone) -> bool {
     use vectorcraft_doc::{AppearanceItem, StrokeLayer};
 
     if holds_area(n) {
         return !h.clip;
     }
+    let brushes = vectorcraft_brush::BrushLookup::default();
     let rules = Rules {
         below: h.clip || !h.invert,
         fills_clips: h.invert,
         dot_reach: h.dot_reach(),
         shadows: !h.clip,
-        whole: &|s| s.brush.is_none(),
-        brush_reach: &|_, _| 0.0,
-        symbol_brush_reach: |_, _, _, _, _| 0.0,
-        live_brush_reach: &|_, _| 0.0,
+        whole: &|s| draws_whole(doc, &brushes, s),
+        brush_reach: &vectorcraft_brush::reach,
+        symbol_brush_reach: vectorcraft_brush::instance_reach,
+        live_brush_reach: &|symbols, n| if crate::draws_live_brush_art(symbols, &brushes, n) { vectorcraft_doc::MAX_COORD } else { 0.0 },
     };
     // Measures a brushed path as a solid stroke because pattern brushes ignore dashes.
     let solid_brush = |path: &PathData, stroke: &StrokeLayer, _: &mut usize| {

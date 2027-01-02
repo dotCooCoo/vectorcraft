@@ -409,7 +409,7 @@ fn a_placed_image_of_an_instance_takes_the_adjustment_beside_a_reshaped_one() {
 /// makes a Rendered image, and when a 3D effect shades a member and no member makes a Rendered image. An
 /// instance that stays one, as it does when its Transform effect places at most 64 Rasterize images of it or
 /// when the boundary of a Repeater only moves its copies, does not count, and neither does a live object
-/// without instances.
+/// without instances or a hidden member.
 #[test]
 fn a_moving_groups_adjustment_waits_for_the_instances_that_become_paths() {
     let mark = instance(52, "Mark", craft_geom::Affine::IDENTITY);
@@ -443,6 +443,15 @@ fn a_moving_groups_adjustment_waits_for_the_instances_that_become_paths() {
         let image = with_effects(blue_square(55, 100.0), std::slice::from_ref(&rendered));
         Node::group(NodeId(51), vec![Arc::new(image), Arc::new(n)])
     };
+    let hidden = |mut n: Node| {
+        n.visible = false;
+        n
+    };
+    let reshaped_group = || with_effects(Node::group(NodeId(56), vec![Arc::new(blue_square(53, 10.0))]), std::slice::from_ref(&offset));
+    let solid_beside_hidden = |n: Node| {
+        let members = vec![Arc::new(blue_square(53, 10.0)), Arc::new(hidden(n))];
+        with_effects(Node::group(NodeId(56), members), std::slice::from_ref(&extrude))
+    };
     let cases = [
         ("a plain instance", mark.clone(), false),
         ("a Repeater of an instance with a reshaping boundary", repeater(mark.clone(), &offset), true),
@@ -461,6 +470,10 @@ fn a_moving_groups_adjustment_waits_for_the_instances_that_become_paths() {
         ("a rendered solid beside type with an inline graphic", beside_rendered(graphic_type(52)), true),
         ("a rendered solid beside a reshaped instance", beside_rendered(with_effects(mark.clone(), std::slice::from_ref(&offset))), true),
         ("a shaded solid beside a plain path", beside_shaded(blue_square(53, 10.0)), true),
+        ("a rendered solid beside a hidden reshaped group", beside_rendered(hidden(reshaped_group())), false),
+        ("a rendered solid beside a visible reshaped group", beside_rendered(reshaped_group()), true),
+        ("a rendered solid beside a solid whose instance is hidden", beside_rendered(solid_beside_hidden(mark.clone())), false),
+        ("a shaded solid beside a hidden rendered solid", beside_shaded(hidden(with_effects(blue_square(53, 10.0), std::slice::from_ref(&rendered)))), true),
         ("a beveled path", with_effects(blue_square(53, 10.0), &[(crate::VECTOR_BEVEL, json!({}))]), false),
         ("type", type_node(52), false),
         ("type with an inline graphic", graphic_type(52), true),
