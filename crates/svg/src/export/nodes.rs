@@ -557,6 +557,24 @@ fn item_shows(i: &AppearanceItem) -> bool {
     item_paints(i) && i.opacity() > 0.0
 }
 
+/// Whether the canvas shows what `i` paints. A brush can draw its art on a stroke whose paint is clear.
+fn item_shows_on_canvas(i: &AppearanceItem) -> bool {
+    let brushed = matches!(i, AppearanceItem::Stroke(s) if s.brush.is_some());
+    item_shows(i) && (brushed || vectorcraft_doc::coverage::draws_color(i.paint()))
+}
+
+/// Whether the canvas shows the characters, the inline art, or the frame or path of `n`, when `n` is type.
+fn type_shows_on_canvas(n: &Node) -> bool {
+    use vectorcraft_doc::coverage::draws_color;
+
+    let NodeKind::Text(t) = &n.kind else { return false };
+    let characters_show = |s: &vectorcraft_doc::CharStyle| {
+        (s.fill_opacity > 0.0 && draws_color(&s.fill)) || (s.has_stroke() && s.stroke_opacity > 0.0 && draws_color(&s.stroke))
+    };
+    t.runs.iter().any(|r| r.inline.is_some() || (!r.text.is_empty() && characters_show(&r.style)))
+        || node_appearances(n).skip(1).any(|ap| ap.items.iter().any(item_shows_on_canvas))
+}
+
 /// Whether `n` is type that shows something below the lowest of its own fills and strokes: its frame or
 /// path, or its characters and inline art.
 fn type_shows_below_items(n: &Node) -> bool {
@@ -586,13 +604,12 @@ fn node_shows_art(n: &Node, members_show: impl FnOnce() -> bool) -> bool {
     let has_paint_or_effects = |n: &Node| {
         n.extras().shaper.is_some()
             || effects_can_show_art(&n.appearance.effects)
-            || n.appearance.items.iter().any(|i| item_shows(i) || effects_can_show_art(i.effects()))
-            || brushed(n)
+            || n.appearance.items.iter().any(|i| item_shows_on_canvas(i) || effects_can_show_art(i.effects()))
     };
     match &n.kind {
         NodeKind::Path { live, .. } => live.is_some() || has_paint_or_effects(n),
         NodeKind::Compound { children, .. } => has_paint_or_effects(n) || visible_compound_paths(children).any(|(c, _)| has_paint_or_effects(c)),
-        NodeKind::Text(_) => has_paint_or_effects(n) || type_shows_below_items(n),
+        NodeKind::Text(_) => has_paint_or_effects(n) || type_shows_on_canvas(n),
         NodeKind::Layer { template: true, .. } => false,
         NodeKind::Group { .. } | NodeKind::Layer { .. } => has_paint_or_effects(n) || members_show(),
         _ => true,
@@ -2204,7 +2221,7 @@ impl Writer<'_> {
             let (own, own_written) = (blends(item_shows), blends(item_paints));
             let shown = self.blends_shown(n);
             let sole = if own && !shown.written { self.sole_blend(n) } else { None };
-            let on_canvas = (own || shown.on_canvas) && shown.shows_art;
+            let on_canvas = (blends(item_shows_on_canvas) || shown.on_canvas) && shown.shows_art;
             return BlendsInside { any: own || shown.any, on_canvas, written: own_written || shown.written, sole, ..shown };
         };
         let live = !matches!(n.kind, NodeKind::Group { .. } | NodeKind::Layer { .. });

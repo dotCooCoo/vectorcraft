@@ -2348,6 +2348,68 @@ fn transparent_paint_does_not_blend_with_its_groups_shadow() {
     }
 }
 
+/// A Multiply member, or a Multiply fill of one, blends with the shadow of the group only when its paint shows on
+/// the canvas. A gradient that is clear at every stop shows nothing, as the fill of a path or of characters, and
+/// neither does a brushed stroke at 0% opacity. A brush draws its own art on a stroke with a clear gradient.
+#[test]
+fn a_member_with_clear_paint_does_not_blend_with_its_groups_shadow() {
+    use vectorcraft_brush::{Brush, BrushKind, Scatter, store};
+    use vectorcraft_color::{Gradient, GradientKind, GradientPaint, GradientStop};
+    use vectorcraft_doc::{AppearanceItem, FillLayer};
+
+    let gradient = |opacity: f32| {
+        let stops = [0.0, 1.0].map(|at| GradientStop { opacity, ..GradientStop::new(at, Color::rgb8(0, 255, 255)) });
+        Paint::Gradient(Box::new(GradientPaint::new(Gradient::new(GradientKind::Linear, stops.to_vec()))))
+    };
+    let filled = |paint: Paint| Appearance::basic(paint, Paint::None, 0.0);
+    let with_multiply_fill = |paint: Paint| {
+        let mut look = filled(Paint::solid(Color::rgb8(0, 255, 255)));
+        look.items.push(AppearanceItem::Fill(FillLayer { blend: BlendMode::Multiply, ..FillLayer::new(paint) }));
+        look
+    };
+    let brushed = |paint: Paint, opacity: f32| {
+        let mut look = Appearance::basic(Paint::None, paint, 1.0);
+        let stroke = look.stroke_mut().unwrap();
+        (stroke.brush, stroke.opacity) = (Some("Dots".into()), opacity);
+        look
+    };
+    let typed = |fill: Paint| {
+        let style = CharStyle { size: 20.0, fill, ..CharStyle::default() };
+        NodeKind::Text(Box::new(TextObject::point(Point::new(5.0, 25.0), "HH", style)))
+    };
+    let (black, plain) = (Paint::solid(Color::BLACK), Appearance::default());
+    // The member's kind when it is no path, its fills and strokes, its own blend mode, and whether it blends with the shadow.
+    let cases = [
+        ("a gradient", None, filled(gradient(1.0)), BlendMode::Multiply, true),
+        ("a clear gradient", None, filled(gradient(0.0)), BlendMode::Multiply, false),
+        ("a fill with a gradient", None, with_multiply_fill(gradient(1.0)), BlendMode::Normal, true),
+        ("a fill with a clear gradient", None, with_multiply_fill(gradient(0.0)), BlendMode::Normal, false),
+        ("type with a gradient", Some(typed(gradient(1.0))), plain.clone(), BlendMode::Multiply, true),
+        ("type with a clear gradient", Some(typed(gradient(0.0))), plain, BlendMode::Multiply, false),
+        ("a brushed stroke", None, brushed(black.clone(), 1.0), BlendMode::Multiply, true),
+        ("a brushed stroke at 0%", None, brushed(black, 0.0), BlendMode::Multiply, false),
+        ("a brushed stroke with a clear gradient", None, brushed(gradient(0.0), 1.0), BlendMode::Multiply, true),
+    ];
+    for (case, kind, look, blend, on_shadow) in cases {
+        let mut d = group_with_effects("isolated", "Normal", &[drop_shadow()]);
+        let art = rect(&mut d, Rect::new(0.0, 0.0, 4.0, 4.0), [0, 255, 255]);
+        store(&mut d, &[Brush { name: "Dots".into(), kind: BrushKind::Scatter(Scatter { art, ..Default::default() }) }]);
+        let cyan = d.layers[0].children().unwrap().last().unwrap().children().unwrap().last().unwrap().id;
+        let cyan = d.node_mut(cyan).unwrap();
+        if let Some(kind) = kind {
+            cyan.kind = kind;
+        }
+        cyan.appearance = look.into();
+        cyan.blend = blend;
+        let (warnings, svg) = all_lost_blends(&d, &ExportOptions::default());
+        assert_eq!(warnings.iter().filter(|w| *w == LOST_ON_SHADOW).count(), usize::from(on_shadow), "{case}: {warnings:?}\n{svg}");
+        if !on_shadow {
+            let (canvas, file) = (render_artboard(&d).over_white(22, 22), resvg_render(&svg, 40, 40).over_white(22, 22));
+            assert!(within(canvas, file, 60), "{case}: canvas {canvas:?}, file {file:?}\n{svg}");
+        }
+    }
+}
+
 #[test]
 fn an_empty_clipping_region_hides_blending_with_the_groups_shadow() {
     use craft_geom::{BezPath, PathData};
