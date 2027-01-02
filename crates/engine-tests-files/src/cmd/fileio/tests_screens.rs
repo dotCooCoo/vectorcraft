@@ -435,6 +435,13 @@ fn a_raster_row_too_large_with_a_relative_placed_file_leaves_no_files() {
     let id = d.alloc_id();
     d.insert(Some(d.layers[0].id), 0, Node::new(id, NodeKind::PlacedDocument(Box::new(placed)))).unwrap();
 
+    for scale in [1, 4] {
+        let r = s.execute("document.serialize", &json!({"format": "png", "scale": scale, "useArtboards": false})).unwrap();
+        let png = vectorcraft_format::base64_decode(r["dataBase64"].as_str().unwrap()).unwrap();
+        let im = image::load_from_memory(&png).unwrap().into_rgba8();
+        let row: Vec<[u8; 4]> = (0..im.width()).step_by(20).map(|x| im.get_pixel(x, im.height() / 2).0).collect();
+        eprintln!("PROBE scale {scale}: {:?} warnings {} row {row:?}", im.dimensions(), r["warnings"]);
+    }
     let folder = dir.join("out");
     let rows = json!([{"format": "png"}, {"format": "webp", "scale": 40, "useArtboards": false}]);
     let e = s.execute("document.exportForScreens", &json!({"folder": folder, "formats": rows})).unwrap_err().to_string();
