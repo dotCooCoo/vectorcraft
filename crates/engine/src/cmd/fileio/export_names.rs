@@ -212,14 +212,14 @@ fn commit_writes(writes: Vec<PlannedWrite<'_>>, lossy: Option<(&super::LossySour
     let write = |path: &str, bytes: &[u8], (linked, main): (bool, bool)| {
         let lossy = if main { lossy } else { by_name.as_ref().map(|(source, cmd)| (source, *cmd)) };
         let write = || super::access::write_export_file(path, bytes, None, lossy);
-        if !linked {
-            return write();
+        if linked {
+            write_image_again(path, bytes, write)?;
+            note_image(path, bytes);
+        } else {
+            write()?;
         }
-        let written = write_image_again(path, bytes, write)?;
-        note_image(path, bytes);
-        Ok(written)
-    };
-    files.write(&[], write).map(drop)
+    }
+    Ok(())
 }
 
 /// Whether the file at `path` holds `bytes` already: a plain file of their size that is not
