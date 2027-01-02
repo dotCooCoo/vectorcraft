@@ -665,18 +665,27 @@ fn runs_held(t: &TextObject) -> bool {
 /// Type `t` as its story holds it: with the word spacing its layout sets it in ([`block_spaced`]), and
 /// with right to left as the set direction of each paragraph without one whose letters run right to
 /// left. The text document has no automatic direction: other apps set a paragraph without the key
-/// left to right.
+/// left to right. Vertical type on a path starts at its start bracket in either direction, so a
+/// right-to-left paragraph of it that is aligned to the start of its direction (Auto) is aligned left.
 fn story_type(t: &TextObject) -> Cow<'_, TextObject> {
     let t = block_spaced(t);
     let text = t.plain_text();
-    let by_letters: Vec<bool> =
-        text.split('\n').enumerate().map(|(i, line)| t.para_at(i).direction.is_none() && vectorcraft_text::paragraph_is_rtl(line, None)).collect();
-    if !by_letters.contains(&true) {
-        return t;
-    }
+    let at_start = t.vertical && matches!(t.kind, TextKind::OnPath { .. });
     let mut styles = t.paragraph_styles();
-    for (style, _) in styles.iter_mut().zip(&by_letters).filter(|(_, rtl)| **rtl) {
+    let mut changed = false;
+    for (style, line) in styles.iter_mut().zip(text.split('\n')) {
+        let aligned = at_start && style.justify == Justify::Auto;
+        if (style.direction.is_some() && !aligned) || !vectorcraft_text::paragraph_is_rtl(line, style.direction) {
+            continue;
+        }
         style.direction = Some(ParaDirection::RightToLeft);
+        if aligned {
+            style.justify = Justify::Left;
+        }
+        changed = true;
+    }
+    if !changed {
+        return t;
     }
     let mut set = t.into_owned();
     set.set_paragraph_styles(styles);

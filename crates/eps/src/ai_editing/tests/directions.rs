@@ -94,6 +94,13 @@ fn type_that_runs_by_its_letters_keeps_its_place() {
         assert_keeps_its_places(down, &family, &format!("vertical type {text}"));
     }
     assert_keeps_its_places(path_type(HEBREW), &family, "type on a path");
+    // Vertical type on a path starts at its start bracket in either direction.
+    for direction in [None, RTL] {
+        let mut down = path_type(HEBREW);
+        down.vertical = true;
+        down.para.direction = direction;
+        assert_keeps_its_places(down, &family, &format!("vertical type on a path, {direction:?}"));
+    }
 }
 
 /// Each alignment keeps the lines of wrapped type where they were, in each direction, set or by the
