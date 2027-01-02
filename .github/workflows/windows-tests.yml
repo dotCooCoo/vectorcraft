@@ -1,8 +1,7 @@
 name: Windows tests
 
-# Measuring branch, not for main. One computer runs the same 940 tests of the EPS reader with and without
-# VECTORCRAFT_TEST_FONT_LISTS, in turns, with the test programs that two earlier runs built: run 53206234564
-# (without the font list from DirectWrite) and run 53236348637 (with it).
+# Measuring branch, not for main. It times single tests of the EPS reader, which run 53236348637 built, and records the file
+# and registry accesses and the processor time of one test that looks up fonts.
 on:
   workflow_dispatch:
 
@@ -12,13 +11,9 @@ permissions:
 
 jobs:
   measure:
-    name: font lists on and off, computer ${{ matrix.computer }}
+    name: what a font test does
     runs-on: windows-latest
-    timeout-minutes: 100
-    strategy:
-      fail-fast: false
-      matrix:
-        computer: [1, 2]
+    timeout-minutes: 40
     env:
       CARGO_TERM_COLOR: never
       RUST_BACKTRACE: 1
@@ -40,44 +35,81 @@ jobs:
           tools: cargo-nextest@0.9.150
           cache-job: gate
           rust-cache: "false"
-      - name: Download the tests without the list from DirectWrite
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          name: tests-6
-          path: ${{ runner.temp }}/before
-          run-id: 53206234564
-          github-token: ${{ github.token }}
-      - name: Download the tests with the list from DirectWrite
+      - name: Download the tests
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: tests-6
           path: ${{ runner.temp }}/after
           run-id: 53236348637
           github-token: ${{ github.token }}
-      - name: Run the tests in turns
-        shell: bash
+      - name: Time single tests
+        shell: pwsh
         run: |
-          mkdir -p "$RUNNER_TEMP/logs"
-          only='package(vectorcraft-eps-read) & test(/^import::tests_(native|cid|page_fonts|type1|type42|fontnames|generators|glyph_data)/)'
-          one() {
-            local round=$1 build=$2 mode=$3 log lists="$RUNNER_TEMP/font-lists-$2-$1"
-            log="$RUNNER_TEMP/logs/$round-$build-$mode.log"
-            if [ "$mode" = on ]; then export VECTORCRAFT_TEST_FONT_LISTS="$lists"; else unset VECTORCRAFT_TEST_FONT_LISTS; fi
-            cargo nextest run --archive-file "$RUNNER_TEMP/$build/nextest-archive.tar.zst" --workspace-remap "$(cygpath -w "$PWD")" \
-              --no-fail-fast --status-level all --final-status-level none -E "$only" > "$log" 2>&1 || echo "round $round $build $mode: exit $?"
-            echo "round $round | $build | lists $mode | $(grep -a 'Summary \[' "$log" | tail -1)"
-            if [ "$mode" = on ]; then find "$lists" -type f -printf '    %TT %s %p\n' | cut -c1-200; fi
+          $out = "$env:RUNNER_TEMP\logs"; New-Item -ItemType Directory -Force $out | Out-Null
+          $x = "$env:RUNNER_TEMP\x"; New-Item -ItemType Directory -Force $x | Out-Null
+          cargo nextest run --archive-file "$env:RUNNER_TEMP\after\nextest-archive.tar.zst" --workspace-remap "$PWD" --extract-to $x -E 'package(vectorcraft-eps-read) & test(/^import::tests_glyph_data/)' 2>&1 | Select-Object -Last 3
+          $font = 'import::tests_native::warped_type_with_an_opacity_mask_stays_live_type'
+          $exe = Get-ChildItem "$x\target" -Recurse -Filter 'vectorcraft_eps_read-*.exe' | Where-Object { (& $_.FullName --list) -match [regex]::Escape($font) } | Select-Object -First 1 -ExpandProperty FullName
+          "program $exe, $([math]::Round((Get-Item $exe).Length / 1MB)) MB"
+          "exe=$exe" >> $env:GITHUB_ENV
+          "font=$font" >> $env:GITHUB_ENV
+          "fonts in the folder: $((Get-ChildItem C:\Windows\Fonts -Force).Count)"
+          "processors: $env:NUMBER_OF_PROCESSORS"
+          try { "antivirus while reading: $((Get-MpComputerStatus).RealTimeProtectionEnabled)" } catch { "antivirus: $_" }
+          Set-Location crates\eps-read
+          function Show-Times($name, $test) {
+            $ms = @(); for ($i = 0; $i -lt 12; $i++) { $ms += (Measure-Command { & $exe $test --exact 2>&1 | Out-Null }).TotalMilliseconds }
+            $s = $ms | Sort-Object
+            "{0,-46} first {1,6:n0} ms, median {2,6:n0} ms, least {3,6:n0} ms" -f $name, $ms[0], $s[6], $s[0]
           }
-          for round in 1 2 3; do
-            for build in before after; do
-              if [ $((round % 2)) = 1 ]; then one "$round" "$build" off; one "$round" "$build" on; else one "$round" "$build" on; one "$round" "$build" off; fi
-            done
-          done
-          date +%T
+          foreach ($mode in 'off', 'on') {
+            if ($mode -eq 'on') { $env:VECTORCRAFT_TEST_FONT_LISTS = "$env:RUNNER_TEMP\lists" } else { Remove-Item Env:VECTORCRAFT_TEST_FONT_LISTS -ErrorAction SilentlyContinue }
+            Show-Times "lists $mode, no test at all" 'there_is_no_such_test'
+            Show-Times "lists $mode, a test without fonts" 'import::tests_glyph_data::a_glyph_counts_its_components_and_points'
+            Show-Times "lists $mode, warped type" $font
+            Show-Times "lists $mode, a font with too many tables" 'import::tests_glyph_data::a_font_that_lists_too_many_tables_is_not_read'
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\lists" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { "list: $($_.Length) bytes, $($_.LastWriteTime.ToString('HH:mm:ss'))" }
+      - name: Record the accesses of one test
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\logs"
+          Invoke-WebRequest https://download.sysinternals.com/files/ProcessMonitor.zip -OutFile "$env:RUNNER_TEMP\pm.zip"
+          Expand-Archive "$env:RUNNER_TEMP\pm.zip" "$env:RUNNER_TEMP\pm" -Force
+          $pm = "$env:RUNNER_TEMP\pm\Procmon64.exe"
+          Set-Location crates\eps-read
+          foreach ($mode in 'off', 'on') {
+            if ($mode -eq 'on') { $env:VECTORCRAFT_TEST_FONT_LISTS = "$env:RUNNER_TEMP\lists" } else { Remove-Item Env:VECTORCRAFT_TEST_FONT_LISTS -ErrorAction SilentlyContinue }
+            $log = "$env:RUNNER_TEMP\$mode.pml"
+            Start-Process $pm -ArgumentList '/AcceptEula', '/Quiet', '/Minimized', '/BackingFile', $log
+            Start-Process $pm -ArgumentList '/AcceptEula', '/WaitForIdle' -Wait
+            $t = (Measure-Command { & $env:exe $env:font --exact 2>&1 | Out-Null }).TotalMilliseconds
+            Start-Process $pm -ArgumentList '/AcceptEula', '/Terminate' -Wait
+            while (Get-Process Procmon64 -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 300 }
+            Start-Process $pm -ArgumentList '/AcceptEula', '/Quiet', '/OpenLog', $log, '/SaveAs', "$env:RUNNER_TEMP\$mode.csv" -Wait
+            $rows = Get-Content "$env:RUNNER_TEMP\$mode.csv" | Where-Object { $_ -match '"vectorcraft_eps_read' }
+            $rows | Set-Content "$out\accesses-$mode.csv"
+            "lists $mode`: $([math]::Round($t)) ms under the recorder, $($rows.Count) accesses"
+          }
+      - name: Record the processor time of one test
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\logs"
+          $kit = 'C:\Program Files (x86)\Windows Kits\10\Windows Performance Toolkit'
+          "xperf there: $(Test-Path "$kit\xperf.exe")"
+          Get-Command wpr.exe, wpa.exe, wpaexporter.exe, tracerpt.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }
+          if (Test-Path "$kit\xperf.exe") {
+            Set-Location crates\eps-read
+            & "$kit\xperf.exe" -on PROC_THREAD+LOADER+PROFILE+CSWITCH -stackwalk Profile -f "$env:RUNNER_TEMP\cpu.etl"
+            for ($i = 0; $i -lt 10; $i++) { & $env:exe $env:font --exact 2>&1 | Out-Null }
+            & "$kit\xperf.exe" -stop | Out-Null
+            & "$kit\xperf.exe" -i "$env:RUNNER_TEMP\cpu.etl" -o "$out\cpu-modules.txt" -a profile -detail
+            & "$kit\xperf.exe" -i "$env:RUNNER_TEMP\cpu.etl" -o "$out\cpu-stack.html" -a stack -process 'vectorcraft_eps_read*'
+          }
       - name: Upload the logs
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: logs-${{ matrix.computer }}
+          name: accesses
           path: ${{ runner.temp }}/logs
           retention-days: 7
