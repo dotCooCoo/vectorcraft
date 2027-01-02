@@ -96,26 +96,15 @@ pub(crate) fn write_data_file(s: &Session, path: &str, bytes: &[u8], cmd: &str) 
     DataFiles::of(s, cmd).write(path, bytes)
 }
 
-/// Runs `write`, the app's own writer of the data file `bytes` to `path`, unless that replaces the file of a
-/// document open in `s`: a link to it, a file that reading into the document left something out of, or a
-/// version of its file that another program wrote since the app read or wrote it. A refused path that the file
-/// access in force does not let the app write gets the refusal of the access. The writer checks the access of
-/// every other path. With a writer of this module the document then knows the version written.
-pub fn write_data_file_with(
-    s: &Session,
-    path: &str,
-    bytes: &[u8],
-    write: impl FnOnce() -> std::result::Result<(), String>,
-) -> std::result::Result<(), String> {
-    if let Some(refusal) = refusal(&kept_files(s), path) {
-        #[cfg(not(target_arch = "wasm32"))]
-        super::may_write(path).map_err(|e| e.to_string())?;
-        return Err(refusal);
-    }
-    let own = OwnFiles::of(s);
-    // The writer of an app can be one that does not compare the file itself.
-    own.check(path).map_err(|e| e.to_string())?;
-    own.replacing(path, bytes, write)
+/// Refuses `path` for a data file that the app writes itself when that replaces the file of a document
+/// open in `s`: a link to it, or a file that reading into the document left something out of. A refused
+/// path that the file access in force does not let the app write gets the refusal of the access. The
+/// writer checks the access of every other path.
+pub fn check_data_file(s: &Session, path: &str) -> std::result::Result<(), String> {
+    let Some(refusal) = refusal(&kept_files(s), path) else { return Ok(()) };
+    #[cfg(not(target_arch = "wasm32"))]
+    super::may_write(path).map_err(|e| e.to_string())?;
+    Err(refusal)
 }
 
 fn kept_files(s: &Session) -> Vec<LossySource> {
