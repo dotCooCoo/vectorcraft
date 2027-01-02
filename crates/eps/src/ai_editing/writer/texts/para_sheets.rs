@@ -4,7 +4,7 @@
 //! character sheet's: `Texts::para_characters` reads them.
 
 use serde_json::{Map, Value, json};
-use vectorcraft_doc::{HyphenationOptions, JustificationOptions, Kinsoku, ParaStyle, TabStop, TextStyleDef};
+use vectorcraft_doc::{HyphenationOptions, JustificationOptions, Kinsoku, ParaDirection, ParaStyle, TabStop, TextStyleDef};
 
 use super::sheets::{Attributes, Sheets, copy, overlaid, resource};
 use super::{MAX_LENGTH, MOJIKUMI, SINGLE_WORD, TextDoc, V, dict, held_para, hyphenation_entries, justification_entries, tab_entry};
@@ -23,7 +23,8 @@ const TABS: u32 = 30;
 /// The key of the character attributes a style gives type ([`TextDoc::set_para_characters`]).
 pub(super) const CHARACTERS: u32 = 32;
 
-/// The key of right-to-left direction, which a paragraph's attributes hold only when it is on.
+/// The key of the direction: 1 for right to left, 0 for left to right. A paragraph's attributes hold
+/// it when its direction is set.
 const RIGHT_TO_LEFT: u32 = 33;
 
 /// The paragraph styles of a document as the text document's sheets.
@@ -109,13 +110,16 @@ impl ParaSheets {
     /// lengths, so its paragraphs keep the lengths their style sets as their own, and the style stays
     /// at the size it is defined at. An attribute at the value of a paragraph without its key
     /// ([`unset`]) is written where the paragraph's sheet, Normal's for one in no style, sets another
-    /// value. `None` for the tab stops leaves a paragraph with stops those of its sheet.
+    /// value. A left-to-right direction is always written: type whose letters run right to left keeps
+    /// it only then. `None` for the tab stops leaves a paragraph with stops those of its sheet.
     pub(super) fn run(&self, p: &ParaStyle, tabs: Option<&[TabStop]>, scale: f64) -> (V, usize) {
         let place = self.0.place(p.style_name.as_deref());
         let at = place.unwrap_or(0);
         let mut own = attributes(p, tabs.unwrap_or_default(), scale);
         let without_key = unset(&own);
-        own.retain(|(k, v)| (place.is_none() && *k != RIGHT_TO_LEFT) || !self.0.gives(at, *k, v));
+        let left_to_right = p.direction == Some(ParaDirection::LeftToRight);
+        let always = |k: u32| if k == RIGHT_TO_LEFT { left_to_right } else { place.is_none() };
+        own.retain(|(k, v)| always(*k) || !self.0.gives(at, *k, v));
         own.extend(without_key.into_iter().filter(|(k, v)| self.0.sets(at, *k) && !self.0.gives(at, *k, v)));
         own.retain(|(k, _)| tabs.is_some() || p.tabs.is_empty() || *k != TABS);
         own.sort_by_key(|(k, _)| *k);
@@ -139,7 +143,8 @@ impl ParaSheets {
 }
 
 /// Every paragraph attribute of `p` at `scale`, with the tab stops `tabs`, as the text document holds
-/// it, its direction too when it is left-to-right (which the reader takes from any value but 1).
+/// it, its direction too when none is set: 0, which the reader takes as none in a paragraph whose
+/// letters don't run right to left.
 fn attributes(p: &ParaStyle, tabs: &[TabStop], scale: f64) -> Attributes {
     let V::Dict(mut d) = TextDoc::para_features(p, tabs, scale) else { return vec![] };
     if !d.iter().any(|(k, _)| *k == RIGHT_TO_LEFT) {
@@ -194,8 +199,8 @@ fn sets(attrs: &Map<String, Value>, key: u32) -> bool {
 /// them, those of `attrs` its sheet sets, and whether it holds all of them. An attribute whose value
 /// can't be read and a length the reader doesn't read aren't set: they are `base`'s. Auto
 /// alignment, which new type has, counts as held though it reads back as Left: only right-to-left
-/// type is set differently, and the save reports the paragraphs of such type themselves
-/// ([`super::loses`]).
+/// type is set differently, and the paragraphs of such type are written with their direction set
+/// ([`super::story_type`]).
 fn defined(base: &ParaStyle, attrs: &Map<String, Value>, scale: f64) -> (ParaStyle, Map<String, Value>, bool) {
     let all = base.style_attrs();
     let mut set: Map<String, Value> = attrs.iter().filter(|(k, _)| all.contains_key(*k)).map(|(k, v)| (k.clone(), v.clone())).collect();

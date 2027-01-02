@@ -662,17 +662,40 @@ fn runs_held(t: &TextObject) -> bool {
     })
 }
 
+/// Type `t` as its story holds it: with the word spacing its layout sets it in ([`block_spaced`]), and
+/// with right to left as the set direction of each paragraph without one whose letters run right to
+/// left. The text document has no automatic direction: other apps set a paragraph without the key
+/// left to right.
+fn story_type(t: &TextObject) -> Cow<'_, TextObject> {
+    let t = block_spaced(t);
+    let text = t.plain_text();
+    let by_letters: Vec<bool> =
+        text.split('\n').enumerate().map(|(i, line)| t.para_at(i).direction.is_none() && vectorcraft_text::paragraph_is_rtl(line, None)).collect();
+    if !by_letters.contains(&true) {
+        return t;
+    }
+    let mut styles = t.paragraph_styles();
+    for (style, _) in styles.iter_mut().zip(&by_letters).filter(|(_, rtl)| **rtl) {
+        style.direction = Some(ParaDirection::RightToLeft);
+    }
+    let mut set = t.into_owned();
+    set.set_paragraph_styles(styles);
+    Cow::Owned(set)
+}
+
 /// The story of a thread whose frames `texts` (in order) each hold a slice of it: their runs one
 /// after another, and their paragraphs' attributes, a paragraph split between two frames once (a
 /// frame whose text before it doesn't end with a paragraph break continues that paragraph), and
 /// whether a paragraph split between two frames has other attributes in the second (left out:
 /// the story keeps the first's). A thread without characters is one empty paragraph with the
 /// attributes of its first frame, and those of another frame that differ are left out too. Each
-/// frame's text has the word spacing its layout sets it in ([`block_spaced`]). Patterns and gradients
-/// are placed in the document, each by its own frame's matrix.
+/// frame's text has the word spacing and the paragraph directions its layout sets it in
+/// ([`story_type`]), so a split paragraph whose parts run in different directions by their letters
+/// counts as one with other attributes. Patterns and gradients are placed in the document, each by
+/// its own frame's matrix.
 fn joined(texts: &[&TextObject]) -> Option<(TextObject, bool)> {
-    let spaced: Vec<Cow<TextObject>> = texts.iter().map(|t| block_spaced(t)).collect();
-    let texts: &[&TextObject] = &spaced.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    let set: Vec<Cow<TextObject>> = texts.iter().map(|t| story_type(t)).collect();
+    let texts: &[&TextObject] = &set.iter().map(AsRef::as_ref).collect::<Vec<_>>();
     let mut whole = (*texts.first()?).clone();
     whole.dynamic_text = texts.iter().any(|t| t.dynamic_text);
     whole.runs.clear();
@@ -1352,6 +1375,7 @@ fn story_tabs(t: &TextObject, sheets: &ParaSheets, scale: f64, room: usize) -> O
 
 /// Paragraph attributes `p` as the text document holds them at `scale`, in the paragraph style
 /// `style_name`: every other attribute at its default. `hangul`: they are for type with Hangul in it.
+/// A left-to-right direction reads back only in a paragraph whose letters run right to left ([`loses`]).
 fn held_para(p: &ParaStyle, hangul: bool, style_name: Option<String>, scale: f64) -> ParaStyle {
     ParaStyle {
         justify: p.justify,
@@ -1679,21 +1703,31 @@ fn loses(
         s != held || lab(&s.fill) || lab(&s.stroke) || !fonts.kept(&s)
     };
     let scale = story_scale(t);
-    // What a paragraph loses by its text: aligned to the start of its direction (Auto) without a
-    // direction of its own, it comes back aligned left, which differs when its first strong letter
-    // is right-to-left. The text document has no Korean Line Break Anywhere: it reads back off,
-    // which changes only the lines of a paragraph with Hangul in it.
+    let by_letters = |text: &str| vectorcraft_text::paragraph_is_rtl(text, None);
+    // What a paragraph loses by its text: a left-to-right direction reads back as none, except where
+    // its letters run right to left. The text document has no Korean Line Break Anywhere: it reads
+    // back off, which changes only the lines of a paragraph with Hangul in it.
     let text_lost = |(i, text): (usize, &str)| {
         let p = t.para_at(i);
         let hangul = |c| matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}' | '\u{FFA0}'..='\u{FFDC}');
-        (p.justify == Justify::Auto && p.direction.is_none() && text.chars().find_map(strong_direction) == Some(true))
-            || (p.korean_line_break_anywhere && text.chars().any(hangul))
+        (p.direction == Some(ParaDirection::LeftToRight) && !by_letters(text)) || (p.korean_line_break_anywhere && text.chars().any(hangul))
+    };
+    // Type on a path is laid out in its first paragraph's direction. Without one each paragraph goes
+    // by its own letters, and the right-to-left direction the first is written with ([`story_type`])
+    // turns those that run left to right.
+    let path_turned = |text: &str| {
+        let mut lines = text.split('\n');
+        matches!(t.kind, TextKind::OnPath { .. })
+            && t.para_at(0).direction.is_none()
+            && lines.next().is_some_and(by_letters)
+            && lines.any(|line| !line.is_empty() && !by_letters(line))
     };
     // Does paragraph style `p`, whatever its text, differ from what the text document holds of it?
     let para_lost = |p: &ParaStyle| {
         let style_name = p.style_name.clone().filter(|name| para_styles.holds(name));
-        // Korean Line Break Anywhere is lost only by a paragraph with Hangul in it (`text_lost`).
-        *p != held_para(p, false, style_name, scale)
+        // Korean Line Break Anywhere is lost only by a paragraph with Hangul in it, and a left-to-right
+        // direction by its letters (`text_lost`).
+        *p != ParaStyle { direction: p.direction, ..held_para(p, false, style_name, scale) }
     };
     let area = AreaOptions::default();
     let text = t.plain_text();
@@ -1701,6 +1735,7 @@ fn loses(
         || kerning_past_reader(&t.runs)
         || stored_paras(t).iter().any(para_lost)
         || text.split('\n').enumerate().any(text_lost)
+        || path_turned(&text)
         || t.optical_margin
         || t.system_layout
         || !t.fractional_widths
@@ -1963,19 +1998,6 @@ impl ResolvedFonts {
     /// Whether the font of style `st` comes back as itself ([`font_kept`]).
     fn kept(&mut self, st: &CharStyle) -> bool {
         *self.get(st, |r| &mut r.kept, font_kept)
-    }
-}
-
-/// Whether `c` is a strong right-to-left letter (`Some(true)`: Hebrew, Arabic, Syriac, Thaana, NKo
-/// and their presentation forms) or a strong left-to-right one (`Some(false)`: any other letter).
-fn strong_direction(c: char) -> Option<bool> {
-    let rtl = matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}');
-    if rtl {
-        Some(true)
-    } else if c.is_alphabetic() {
-        Some(false)
-    } else {
-        None
     }
 }
 
@@ -2582,9 +2604,7 @@ impl TextDoc {
         if !tabs.is_empty() {
             d.push(tab_entry(tabs, scale));
         }
-        if rtl {
-            d.push((33, V::Int(1)));
-        }
+        d.extend(p.direction.map(|_| (33, V::Int(i64::from(rtl)))));
         d.sort_by_key(|(k, _)| *k);
         dict(d)
     }
@@ -2832,7 +2852,7 @@ impl TextDoc {
     /// text document's lengths with the art. Type that is scaled has its scale taken out of its
     /// frame's matrix, or put into its frame or path, and put into its lengths.
     pub(in crate::ai_editing) fn add(&mut self, t: &TextObject, canvas: Affine) -> Option<usize> {
-        let mut whole = block_spaced(t);
+        let mut whole = story_type(t);
         if placed_paints(t) {
             whole.to_mut().runs = t.runs.iter().map(|r| placed_run(r.clone(), t.xf)).collect();
         }

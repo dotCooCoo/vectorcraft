@@ -582,6 +582,9 @@ struct Para {
     /// A right-to-left paragraph: its left and right alignments are each other's (the line of
     /// "left"-aligned type ends at its anchor).
     rtl: bool,
+    /// A paragraph set left to right (key 33 is 0), which keeps type whose letters run right to left
+    /// that way.
+    ltr: bool,
     first_indent: f64,
     left_indent: f64,
     right_indent: f64,
@@ -1476,15 +1479,38 @@ impl Texts {
         };
         texts.bound_named_paragraph_tabs(MAX_PARA_STYLE_TABS);
         texts.leave_out_default_characters();
-        if crate::ai_editing::last_lines_by_page(data) {
+        if crate::ai_editing::own_without(data, crate::ai_editing::LAST_LINES_BY_DIRECTION) {
             texts.turn_last_lines();
+        }
+        if crate::ai_editing::own_without(data, crate::ai_editing::SET_DIRECTIONS) {
+            texts.unset_left_to_right();
         }
         Some(texts)
     }
 
+    /// The attributes and parent sheet of each paragraph run of `stories`.
+    fn paragraph_entries(stories: &mut [Val]) -> impl Iterator<Item = &mut Val> {
+        let runs = stories.iter_mut().filter_map(|story| match story.get_mut("0")?.get_mut("5")?.get_mut("0")? {
+            Val::List(runs) => Some(runs),
+            _ => None,
+        });
+        runs.flatten().filter_map(|run| run.get_mut("0")?.get_mut("0"))
+    }
+
+    /// Takes the left-to-right direction (key 33 at 0) of the paragraphs and paragraph sheets as none
+    /// set, in data where it can stand for that ([`crate::ai_editing::SET_DIRECTIONS`]). The key stays,
+    /// without a number: the sheet under it can be right to left.
+    fn unset_left_to_right(&mut self) {
+        for entry in Self::paragraph_entries(&mut self.stories).chain(&mut self.para_sheets) {
+            if let Some(direction) = entry.get_mut("5").and_then(|features| features.get_mut("33")).filter(|v| v.num() == Some(0.0)) {
+                *direction = Val::Bool(false);
+            }
+        }
+    }
+
     /// Gives the paragraphs and paragraph sheets of data with the sides of a justified paragraph's
-    /// last line by the page ([`crate::ai_editing::last_lines_by_page`]) the numbers of key 0 that
-    /// other files have: 3 and 4 are each other's in a right-to-left paragraph.
+    /// last line by the page ([`crate::ai_editing::LAST_LINES_BY_DIRECTION`]) the numbers of key 0
+    /// that other files have: 3 and 4 are each other's in a right-to-left paragraph.
     fn turn_last_lines(&mut self) {
         // The number of a run or sheet with one of the two, a run's own where its sheet changes.
         let turned = |texts: &Texts, run: &Val| {
@@ -1499,12 +1525,9 @@ impl Texts {
             }
         };
         let mut stories = std::mem::take(&mut self.stories);
-        for story in &mut stories {
-            let Some(Val::List(runs)) = story.get_mut("0").and_then(|s| s.get_mut("5")).and_then(|p| p.get_mut("0")) else { continue };
-            for entry in runs.iter_mut().filter_map(|run| run.get_mut("0")?.get_mut("0")) {
-                let justify = turned(self, entry);
-                set(entry, justify);
-            }
+        for entry in Self::paragraph_entries(&mut stories) {
+            let justify = turned(self, entry);
+            set(entry, justify);
         }
         self.stories = stories;
         // A sheet that sets neither its alignment nor its direction takes Normal's.
@@ -1685,6 +1708,7 @@ impl Texts {
         let chain = self.para_chain(run);
         let pick = |k: &str| chain.iter().find_map(|s| s.get(k)).or_else(|| self.para_defaults.get(k));
         let num = |k: &str| pick(k).and_then(Val::num).filter(|v| v.abs() < 1e5).unwrap_or(0.0);
+        let direction = pick("33").and_then(Val::num);
         // The East Asian settings: the first value along the chain that can be read, so one that
         // can't be read takes the paragraph style's.
         let levels = || chain.iter().copied().chain(std::iter::once(&self.para_defaults));
@@ -1733,7 +1757,8 @@ impl Texts {
             kurikaeshi: flag("26") == Some(true),
             every_line: flag("29"),
             justify: pick("0").and_then(Val::num).map_or(0, |v| v.clamp(0.0, 6.0) as u8),
-            rtl: pick("33").and_then(Val::num) == Some(1.0),
+            rtl: direction == Some(1.0),
+            ltr: direction == Some(0.0),
             first_indent: num("1"),
             left_indent: num("2"),
             right_indent: num("3"),
@@ -3560,12 +3585,18 @@ impl Story {
         true
     }
 
-    /// The style of each paragraph of `text` (paragraphs split at `\n`).
+    /// The style of each paragraph of `text` (paragraphs split at `\n`). One set left to right has that
+    /// direction where its letters run right to left; in others the direction changes nothing and
+    /// stays automatic.
     fn paragraph_styles(&self, text: &str, scale: f64) -> Vec<ParaStyle> {
         let mut out = Vec::with_capacity(text.split('\n').count());
         let mut budget = MAX_STORY_TABS;
-        for (_, run) in self.paragraph_runs(text.split('\n')) {
-            let mut style = self.paras.get(run).map_or_else(|| para_style(&Para::default(), scale), |r| para_style(&r.1, scale));
+        for (line, run) in self.paragraph_runs(text.split('\n')) {
+            let para = self.paras.get(run).map(|r| &r.1);
+            let mut style = para.map_or_else(|| para_style(&Para::default(), scale), |p| para_style(p, scale));
+            if para.is_some_and(|p| p.ltr) && vectorcraft_text::paragraph_is_rtl(line, None) {
+                style.direction = Some(ParaDirection::LeftToRight);
+            }
             if spend_tabs(&mut style.tabs, &mut budget) {
                 self.tabs_left_out.set(true);
             }
@@ -6335,6 +6366,41 @@ mod tests {
         assert_eq!(direction(b"/0 2 /33 0"), None, "the paragraph's own");
         let plain = Texts { para_defaults: Val::Dict(BTreeMap::new()), ..texts };
         assert_eq!(para_style(&plain.para(None), 1.0).direction, None);
+    }
+
+    /// A paragraph that data of another app sets left to right (key 33 at 0) keeps that direction where
+    /// its letters run right to left. One without the key, and one whose letters run left to right,
+    /// has no set direction. Data VectorCraft wrote without the header comment on directions has the
+    /// number for no set direction too.
+    #[test]
+    fn a_left_to_right_paragraph_of_right_to_left_letters_keeps_its_direction() {
+        let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+        let ltr = Some(ParaDirection::LeftToRight);
+        let rtl = Some(ParaDirection::RightToLeft);
+        let lines = [(hebrew, "/33 0"), (hebrew, ""), ("Word", "/33 0"), ("12", "/33 0"), ("", "/33 0"), (hebrew, "/33 1")];
+        let runs: Vec<String> =
+            lines.iter().map(|(text, own)| format!("<< /0 << /0 << /0 () /5 << {own} >> /6 0 >> >> /1 {} >>", text.chars().count() + 1)).collect();
+        let document = format!(
+            "/0 << /1 << /0 [ ] >> /6 << /0 [ << /0 << /0 (Normal) /5 << >> >> >> ] >> /8 << /0 [ ] >> >>\n\
+             /1 << /1 [ << /0 << /5 << /0 [ {} ] >> >> >> ] /2 << >> >>\n",
+            runs.join(" ")
+        );
+        let own = crate::ai_editing::CREATOR_TEXT;
+        let mark = format!("%{}\n", crate::ai_editing::SET_DIRECTIONS);
+        for (creator, mark, first) in [(own, "", None), (own, mark.as_str(), ltr), ("Some App 1.0", "", ltr)] {
+            let data = format!(
+                "%!PS-Adobe-3.0\n%%Creator: {creator}\n{mark}%%EndComments\n%AI11_BeginTextDocument\n/AI11TextDocument : /ASCII85Decode ,\n{}\n%AI11_EndTextDocument\n",
+                crate::ps::ascii85(document.as_bytes())
+            );
+            let texts = Texts::read(data.as_bytes()).unwrap();
+            let runs = texts.stories[0].get("0").and_then(|s| s.get("5")).and_then(|p| p.get("0")).unwrap().list();
+            let text: Vec<&str> = lines.iter().map(|(text, _)| *text).collect();
+            let mut story = story("", &[], &Para::default());
+            story.paras =
+                runs.iter().zip(&text).map(|(run, text)| (text.chars().count() + 1, texts.para(run.get("0").and_then(|r| r.get("0"))))).collect();
+            let read: Vec<_> = story.paragraph_styles(&text.join("\n"), 1.0).iter().map(|p| p.direction).collect();
+            assert_eq!(read, [first, None, None, None, None, rtl], "{creator} {mark}");
+        }
     }
 
     #[test]

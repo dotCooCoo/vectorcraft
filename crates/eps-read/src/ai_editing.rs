@@ -49,12 +49,17 @@ pub const IMAGES_IN_PROFILE: &str = "VectorCraftImagesInProfile";
 /// Data VectorCraft wrote without it has them the other way round.
 pub const LAST_LINES_BY_DIRECTION: &str = "%VectorCraftLastLines: Direction";
 
-/// Is the editing data `data` VectorCraft's without [`LAST_LINES_BY_DIRECTION`] in its header?
-pub(crate) fn last_lines_by_page(data: &[u8]) -> bool {
+/// The header comment (after its first `%`) that marks VectorCraft's data whose paragraphs are left
+/// to right where their direction (key 33) is 0. In data VectorCraft wrote without it, such a
+/// paragraph can also be one without a set direction, which runs as its letters do.
+pub const SET_DIRECTIONS: &str = "%VectorCraftParagraphDirections: Set";
+
+/// Is the editing data `data` VectorCraft's without the comment `mark` in its header?
+pub(crate) fn own_without(data: &[u8], mark: &str) -> bool {
     let mut own = false;
     for line in data.split(|b| matches!(b, b'\r' | b'\n')).map(<[u8]>::trim_ascii).filter(|line| !line.is_empty()) {
         let Some(comment) = line.strip_prefix(b"%").filter(|c| *c != b"%EndComments") else { break };
-        if comment == LAST_LINES_BY_DIRECTION.as_bytes() {
+        if comment == mark.as_bytes() {
             return false;
         }
         if let Some(creator) = comment.strip_prefix(b"%Creator:") {

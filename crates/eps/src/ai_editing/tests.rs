@@ -14,6 +14,7 @@ use super::*;
 
 mod brush_overprint;
 mod copies;
+mod directions;
 mod effect_pixels;
 mod expanded;
 mod on_path;
@@ -15522,8 +15523,7 @@ fn type_attributes_the_data_cant_hold_are_reported() {
     // Any other attribute the text document doesn't hold is reported too: No Break, a paragraph's
     // left-to-right direction set on it, Optical Margin Alignment, a font that isn't
     // installed whose name doesn't come back (a hyphen in its family), a Lab color,
-    // small capitals at another size, right-to-left letters aligned to the start of a paragraph
-    // without a direction of its own, tracking that isn't a whole number, the space before a line's
+    // small capitals at another size, tracking that isn't a whole number, the space before a line's
     // first character.
     for edit in [
         (|t: &mut vectorcraft_doc::TextObject| t.runs[0].style.no_break = true) as fn(&mut vectorcraft_doc::TextObject),
@@ -15534,10 +15534,6 @@ fn type_attributes_the_data_cant_hold_are_reported() {
         |t| t.runs[0].style.font_family = "my-missing font".into(),
         |t| t.runs[0].style.fill = Paint::solid(MINT),
         |t| t.runs[0].style.small_caps = Some(80.0),
-        |t| {
-            t.runs[0].text = "\u{645}\u{631}\u{62d}\u{628}\u{627}".into();
-            t.para.justify = vectorcraft_doc::Justify::Auto;
-        },
     ] {
         let with = |t: vectorcraft_doc::TextObject| {
             let mut d = Document::new(200.0, 100.0);
