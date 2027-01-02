@@ -5,7 +5,7 @@ use serde_json::json;
 use vectorcraft_color::{Color, Gradient, GradientKind, GradientPaint, GradientStop, Paint};
 use vectorcraft_doc::{Appearance, AppearanceItem, Arrowhead, Dash, Effect, Node, NodeId, NodeKind, StrokeAlign, StrokeLayer, WidthProfile};
 
-use super::{black_fill as fill, comb_with_teeth_of_many_heights, fx, paths_in as paths, square_with_small_loop, svg_path as path};
+use super::{black_fill as fill, fx, paths_in as paths, square_with_small_loop, svg_path as path};
 use crate::{GeomContext, apply_geometry_with, expand_outlined, has_transform_art};
 
 const SQUARE: &str = "M0 0h20v20h-20z";
@@ -170,116 +170,18 @@ fn the_first_of_outline_stroke_and_offset_path_decides_the_direction_of_mirrored
     }
 }
 
-/// The even-odd rule would leave holes where copies overlap, so an Offset Path takes the outline of all of them. An
-/// Outline Stroke that runs before it draws the stroke along each copy, also where the copies overlap. Along a path
-/// without a stroke it draws a plain one. A Transform with Scale Strokes & Effects earlier in the list of the fill or
-/// stroke changes nothing about that.
-#[test]
-fn strokes_of_copies_by_the_even_odd_rule_run_along_each_copy_before_an_offset() {
-    let (outline, grow) = (fx("path.outlineStroke", json!({})), fx("path.offsetPath", json!({"offset": 2})));
-    let still = fx("distort.transform", json!({"strokes": true}));
-    let square = path(SQUARE);
-    let dashed = stroke(|s| s.dash = Some(Dash { pattern: vec![3.0], ..Dash::default() }));
-    let rows = [("a plain stroke", stroke(|_| {})), ("a dashed stroke", dashed), ("a fill without a stroke", fill())];
-    for ((row, item), mirror) in rows.iter().flat_map(|row| [(row, false), (row, true)]) {
-        let mut n = painted(SQUARE, vec![item.clone()]);
-        let NodeKind::Path { rule, .. } = &mut n.kind else { panic!("a path") };
-        *rule = FillRule::EvenOdd;
-        let case = format!("{row}, mirrored {mirror}");
-        let copy = fx("distort.transform", json!({"moveV": 12, "reflectX": mirror, "copies": 1}));
-        let (map, _) = crate::distort::transform_map(square.bounds().unwrap(), &copy.params, 1);
-        let copies = PathData::new([square.clone(), square.transformed(map)].into_iter().flat_map(|copy| copy.subpaths).collect());
-        let drawn = |path: &PathData, effects: &[&Effect]| {
-            let mut n = n.clone();
-            let NodeKind::Path { path: own, .. } = &mut n.kind else { panic!("a path") };
-            *own = path.clone();
-            n.appearance.items[0].effects_mut().extend(effects.iter().copied().cloned());
-            paths(&expand_outlined(None, &n, None).unwrap())
-        };
-        let after_still = drawn(&square, &[&still, &copy, &outline, &grow]);
-        assert_eq!(after_still, drawn(&copies, &[&still, &outline, &grow]), "after another Transform, {case}");
-        for (what, later, apart) in [("Outline Stroke first", [&outline, &grow], true), ("Offset Path first", [&grow, &outline], false)] {
-            let what = format!("{what}, {case}");
-            let mut own = n.clone();
-            own.appearance.items[0].effects_mut().extend(later.map(Clone::clone));
-            assert_eq!(made(&own, copy.clone(), false).subpaths == copies.subpaths, apart, "{what}, on the fill or stroke");
-            let _group = crate::raster::LaterGroups::enter_listed(&later, 9);
-            assert_eq!(made(&n, copy.clone(), false).subpaths == copies.subpaths, apart, "{what}, on a group");
-        }
-        let ctx = GeomContext::of(&n).item(&n.appearance.items[0]);
-        let run = |effects: &[Effect], path: &PathData| apply_geometry_with(effects, path, path.bounds().unwrap(), &ctx);
-        let want = run(&[outline.clone(), grow.clone()], &copies);
-        assert!(!want.is_empty(), "the effects leave an outline");
-        let listed = run(&[copy, outline.clone(), grow.clone()], &square);
-        assert_eq!(listed.subpaths, want.subpaths, "in the list, {case}");
-    }
-}
-
-/// Where Outline Stroke and Offset Path are in different places, the one that runs first decides: one after the Transform
-/// effect in its list, then one on the stroke, then one on a group around the path.
-#[test]
-fn later_effects_decide_in_the_order_object_then_stroke_then_group() {
-    let (outline, grow) = (fx("path.outlineStroke", json!({})), fx("path.offsetPath", json!({"offset": 2})));
-    let copy = fx("distort.transform", json!({"moveV": 12, "reflectX": true, "copies": 1}));
-    let square = path(SQUARE);
-    let (map, _) = crate::distort::transform_map(square.bounds().unwrap(), &copy.params, 1);
-    let kept = square.transformed(map);
-    let mut turned = kept.clone();
-    turned.subpaths.iter_mut().for_each(SubPath::reverse);
-    for (what, on_stroke, on_group, mirrored) in [
-        ("Outline Stroke on the stroke, Offset Path on a group", &outline, &grow, &kept),
-        ("Offset Path on the stroke, Outline Stroke on a group", &grow, &outline, &turned),
-    ] {
-        let dashes = Dash { pattern: vec![3.0], ..Dash::default() };
-        let mut item = stroke(|s| s.dash = Some(dashes));
-        item.effects_mut().push(on_stroke.clone());
-        let n = painted(SQUARE, vec![item]);
-        let _group = crate::raster::LaterGroups::enter_listed(&[on_group], 9);
-        let want: Vec<SubPath> = square.subpaths.iter().chain(&mirrored.subpaths).cloned().collect();
-        assert_eq!(made(&n, copy.clone(), false).subpaths, want, "{what}");
-
-        // The same two effects, with the first one in the object's list and the other one on the stroke.
-        let mut other = n.clone();
-        other.appearance.items[0].effects_mut()[0] = on_group.clone();
-        let run = |effects: &[Effect], path: &PathData| apply_geometry_with(effects, path, path.bounds().unwrap(), &GeomContext::of(&other));
-        let listed = run(&[copy.clone(), on_stroke.clone()], &square).subpaths;
-        assert_eq!(listed, run(std::slice::from_ref(on_stroke), &PathData::new(want)).subpaths, "{what}, moved to the object and the stroke");
-    }
-}
-
-/// The search for parts that wind both ways gives no answer for this comb. The fill paints each copy as an object of its
-/// own. Where the copies stay on one path, the mirrored one keeps its direction.
-#[test]
-fn copies_of_a_path_that_is_not_looked_at_as_a_whole_are_separate_objects() {
-    let comb = comb_with_teeth_of_many_heights();
-    let mut n = Node::path(NodeId(1), comb.clone(), Appearance { items: vec![fill()], ..Appearance::default() });
-    for mirror in [false, true] {
-        let copies = fx("distort.transform", json!({"moveV": 12, "reflectX": mirror, "copies": 2}));
-        n.appearance.effects = vec![copies];
-        assert!(has_transform_art(&n), "mirrored {mirror}: each copy is an object");
-        let art = paths(&expand_outlined(None, &n, None).unwrap());
-        let parts: Vec<usize> = art.iter().map(|path| path.subpaths.len()).collect();
-        assert_eq!(parts, [1; 3], "mirrored {mirror}: the object and its two copies");
-    }
-    let copy = fx("distort.transform", json!({"moveV": 12, "reflectX": true, "copies": 1}));
-    let (map, _) = crate::distort::transform_map(comb.bounds().unwrap(), &copy.params, 1);
-    let want: Vec<SubPath> = [comb.clone(), comb.transformed(map)].into_iter().flat_map(|copy| copy.subpaths).collect();
-    assert!(made(&n, copy, true).subpaths == want, "the fill's own copies run as they are mirrored");
-}
-
 /// An Offset Path after the Transform effect, in the list or on a group around the path, takes the copies as one
 /// area, so they stay on one path. One before the Transform effect leaves each copy an object of its own, and so does
-/// a later effect that changes nothing. Expand Appearance offsets each copy of a plain fill by itself, which paints
-/// the same area.
+/// a later effect that changes nothing.
 #[test]
 fn copies_that_a_later_offset_path_takes_stay_on_one_path() {
     let (copy, grow) = (fx("distort.transform", json!({"moveV": 12, "copies": 2})), fx("path.offsetPath", json!({"offset": 2})));
     let aside = fx("distort.transform", json!({"moveH": 100, "copies": 1}));
     let idle = [fx("path.offsetPath", json!({"offset": 0})), fx("distort.tweak", json!({"h": 0, "v": 0}))];
-    for (what, d, item, expanded) in [
-        ("a figure eight", EIGHT, fill(), 6),
-        ("a stroke inside the path", SQUARE, inside(|_| {}), 2),
-        ("a stroke outside the path", SQUARE, stroke(|s| s.align = StrokeAlign::Outside), 2),
+    for (what, d, item) in [
+        ("a figure eight", EIGHT, fill()),
+        ("a stroke inside the path", SQUARE, inside(|_| {})),
+        ("a stroke outside the path", SQUARE, stroke(|s| s.align = StrokeAlign::Outside)),
     ] {
         let with = |effects: &[&Effect]| {
             let mut n = painted(d, vec![item.clone()]);
@@ -293,7 +195,7 @@ fn copies_that_a_later_offset_path_takes_stay_on_one_path() {
         }
         assert!(!has_transform_art(&with(&[&copy, &grow])), "{what}: an Offset Path after the copies");
         let art = paths(&expand_outlined(None, &with(&[&copy, &grow, &aside]), None).unwrap());
-        assert_eq!(art.len(), expanded, "{what}: objects with the offset copies and the copy of them");
+        assert_eq!(art.len(), 2, "{what}: the offset copies and the copy of them");
         let _group = crate::raster::LaterGroups::enter_listed(&[&grow], 9);
         assert!(!has_transform_art(&with(&[&copy])), "{what}: an Offset Path on a group");
     }

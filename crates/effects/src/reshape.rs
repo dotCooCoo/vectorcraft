@@ -116,8 +116,7 @@ fn splits_brushes(effects: &[Effect]) -> bool {
 /// likewise, the even-odd rule leaves holes where copies overlap, and a partly transparent or
 /// blended fill or stroke paints overlapping copies twice (#5920). The non-zero rule leaves a hole
 /// where a part of one copy overlaps a part of another that winds the other way
-/// ([`crate::winding::winds_both_ways`]). A path for which that is not known has separate copies
-/// too. A stroke inside or outside a closed path keeps to one side
+/// ([`crate::winding::winds_both_ways`]). A stroke inside or outside a closed path keeps to one side
 /// of all that the path fills, so one path of every copy has it at twice its weight, or not at all,
 /// where copies overlap. These two do not split a fill or stroke that reshapes all copies together
 /// ([`reshapes_copies`]), nor one whose copies a later Offset Path takes as one area (`joined`,
@@ -135,7 +134,7 @@ fn paints_copies_apart(a: &Appearance, path: &PathData, rule: FillRule, split_br
     one.opacity() < 1.0
         || one.blend() != Default::default()
         || match one {
-            AppearanceItem::Fill(_) => rule != FillRule::NonZero || (!together && crate::winding::winds_both_ways(path) != Some(false)),
+            AppearanceItem::Fill(_) => rule != FillRule::NonZero || (!together && crate::winding::winds_both_ways(path)),
             AppearanceItem::Stroke(s) => (split_brushes && s.brush.is_some()) || takes_heads(path, s) || (!together && paints_one_side(path, s)),
         }
 }
@@ -4640,8 +4639,7 @@ pub fn outline_art(doc: Option<&Document>, n: &Node, symbol_art: Option<&Node>) 
 /// symbol instance, blend, repeat or Intertwine group that does not reshape it, type whose own effects
 /// place an image of it ([`places_own_image`]), or whose inline graphics hold an object that does, stays
 /// live when its painted fills and strokes have no visible geometry or raster effects. The Transform
-/// effects then move that image, as in a group, and color adjustments around it recolor the type. Type that is
-/// to become one image with its painted frame ([`ImageMarks::with_frame`]) stays live too. Type
+/// effects then move that image, as in a group, and color adjustments around it recolor the type. Type
 /// with inline graphics in recolored art is outlined, and so are clipping paths and the type that an
 /// envelope bends or a Repeater's boundary distorts.
 pub fn canvas_art(doc: Option<&Document>, n: &Node, symbol_art: Option<&Node>) -> Option<Node> {
@@ -7571,7 +7569,7 @@ pub(crate) fn outline_nested_text_in(doc: Option<&Document>, n: &mut Node, clipp
     outline_type_in(doc, n, clipping, (KeepImages::None, frames));
 }
 
-/// The type that [`outline_type_in`] keeps live when an image shows it ([`shown_by_image`]).
+/// The type that [`outline_type_in`] keeps live when its own effects place an image of it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KeepImages {
     None,
@@ -7950,8 +7948,10 @@ impl Drop for CarriedFrames {
 
 /// [`outline_nested_text_in`], with the type frames that only Crop Marks draw as
 /// [`MarkedFrames::in_members_of`] says.
-/// With `keep_images`, type that an image shows ([`shown_by_image`]) stays live outside clipping paths. In
-/// art with color adjustments, type with inline graphics is outlined.
+/// With `keep_images`, type whose own effects place an image of it
+/// ([`places_own_image`]), or whose inline graphics hold an object that does ([`inlines_place_images`]),
+/// stays live outside clipping paths, provided its painted fills and strokes have no visible geometry or
+/// raster effects. In art with color adjustments, type with inline graphics is outlined.
 fn outline_type_in(doc: Option<&Document>, n: &mut Node, clipping: bool, (keep_images, frames): (KeepImages, MarkedFrames)) {
     if !clipping {
         frames.unmark_empty_clip(n);
@@ -7969,7 +7969,13 @@ fn outline_type_in(doc: Option<&Document>, n: &mut Node, clipping: bool, (keep_i
         let kept = keep_images.under(c);
         let art = match &c.kind {
             NodeKind::Text(_) if clipping => clipping_text_outline(c),
-            NodeKind::Text(_) if kept.keeps(c) && shown_by_image(doc, c) => continue,
+            NodeKind::Text(_)
+                if kept.keeps(c)
+                    && !c.appearance.items.iter().any(|i| crate::paints(i) && i.effects().iter().any(is_visible_row_effect))
+                    && (places_own_image(c) || inlines_place_images(doc, c)) =>
+            {
+                continue;
+            }
             NodeKind::Text(_) => framed_type_art(doc, c, frames).or_else(|| as_art(doc, c, None)),
             _ => None,
         };
@@ -7987,15 +7993,6 @@ fn outline_type_in(doc: Option<&Document>, n: &mut Node, clipping: bool, (keep_i
             (extras.intertwine, extras.intertwine_tiers) = (raised, tiers);
         }
     }
-}
-
-/// Does an image show type `n` as it is drawn on its own: with its painted frame ([`ImageMarks::with_frame`]), or one
-/// that its own effects place ([`places_own_image`]), or one of an object in its inline graphics
-/// ([`inlines_place_images`])? In the last two cases, its painted fills and strokes have no visible geometry or
-/// raster effects.
-fn shown_by_image(doc: Option<&Document>, n: &Node) -> bool {
-    let row_effects = || n.appearance.items.iter().any(|i| crate::paints(i) && i.effects().iter().any(is_visible_row_effect));
-    n.extras().image_marks.as_ref().is_some_and(|marks| marks.with_frame) || (!row_effects() && (places_own_image(n) || inlines_place_images(doc, n)))
 }
 
 /// When `n` is a clip group or clipping layer whose clipping path is type that paints
@@ -12253,9 +12250,9 @@ impl Step<'_> {
         offsets_copies(self.later.iter().copied())
     }
 
-    /// [`GeomContext::joined`] of this effect on a path with `stroke`, which `rule` fills.
-    fn joined(&self, stroke: Option<&StrokeLayer>, rule: FillRule) -> Option<bool> {
-        crate::geometry::joins_area(self.later.iter().copied(), stroke, rule)
+    /// [`GeomContext::joined`] of this effect on a path with `stroke`.
+    fn joined(&self, stroke: Option<&StrokeLayer>) -> Option<bool> {
+        crate::geometry::joins_area(self.later.iter().copied(), stroke).or_else(|| crate::raster::LaterGroups::joined(stroke))
     }
 }
 
@@ -12698,14 +12695,13 @@ impl Step<'_> {
                     return;
                 }
             }
-            let stage = self.effect.map(|effect| vectorcraft_plugins::deferred::Stage { object: seed, effect, item: None });
-            let ctx = GeomContext::of(leaf);
-            let ctx = GeomContext { seed, stage, joined: self.joined(ctx.stroke, rule), ..ctx };
-            let joins = self.offset_later() && !crate::geometry::outlines_copies(&ctx);
-            let map = transform.as_ref().filter(|(_, copies, ..)| *copies > 0 && joins).map(|(m, ..)| *m);
+            let map = transform.as_ref().filter(|(_, copies, ..)| *copies > 0 && self.offset_later()).map(|(m, ..)| *m);
             let copied = crate::geometry::Copied { map, rule };
             let whole = path;
             let path = copied.source(&whole);
+            let stage = self.effect.map(|effect| vectorcraft_plugins::deferred::Stage { object: seed, effect, item: None });
+            let ctx = GeomContext::of(leaf);
+            let ctx = GeomContext { seed, stage, joined: self.joined(ctx.stroke), ..ctx };
             let out = charging_members(|| apply_counted(&e.id, params, &path, bounds, &ctx, room, self.strict)).and_then(|out| {
                 // The subpaths that a fill of the path keeps ([`one_piece`]) take the effect with it.
                 let effect = (e.id.as_str(), params, bounds);
@@ -15308,6 +15304,10 @@ fn piece_stage(leaf: &mut Node, e: &Effect, at: &PieceStage, (appearance, index)
         AppearanceItem::Fill(_) => None,
     };
     let later = item.effects().get(at.j + 1..).unwrap_or_default();
+    // With an Offset Path on a group around it, the effect below unites the copies itself.
+    let copied = !crate::raster::LaterGroups::offsets() && crate::offset::offsets(later) && crate::geometry_makes_copies(std::slice::from_ref(e));
+    let outline = copied.then(|| crate::offset::to_copy(path.clone(), rule));
+    let source = outline.as_ref().unwrap_or(&path);
     let ctx = GeomContext {
         stroke,
         rule,
@@ -15316,16 +15316,9 @@ fn piece_stage(leaf: &mut Node, e: &Effect, at: &PieceStage, (appearance, index)
         item: Some(index),
         doc: at.doc,
         stage: Some(at.stage),
-        joined: crate::geometry::joins_area(later, stroke, rule),
+        joined: crate::geometry::joins_area(later, stroke),
         ..Default::default()
     };
-    // With an Offset Path on a group around it, the effect below unites the copies itself.
-    let copied = !crate::raster::LaterGroups::offsets()
-        && crate::offset::offsets(later)
-        && !crate::geometry::outlines_copies(&ctx)
-        && crate::geometry_makes_copies(std::slice::from_ref(e));
-    let outline = copied.then(|| crate::offset::to_copy(path.clone(), rule));
-    let source = outline.as_ref().unwrap_or(&path);
     let mut carry = crate::Carry::default();
     let out = charging_members(|| {
         let mut make = |path: &PathData| {

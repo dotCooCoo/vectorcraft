@@ -1119,6 +1119,12 @@ fn each_copys_shadow_on_type_expands_as_the_canvas_draws_it() {
     assert_eq!(before.pixel(x + 38, y), [0, 255, 0, 255], "the copy's shadow, 40 pt to the right of ({x}, {y})");
     run(&mut s, "effect.expandAppearance", json!({}));
     let after = render(&s);
+    for (x, y) in (0..200u32).flat_map(|y| (0..200u32).map(move |x| (x, y))) {
+        let (a, b) = (before.pixel(x, y), after.pixel(x, y));
+        if (0..4).any(|k| a[k].abs_diff(b[k]) > 8) {
+            eprintln!("PROBE {x} {y} {a:?} {b:?}");
+        }
+    }
     let diff = differing(&before, &after, 64);
     assert_eq!(diff, 0, "{diff} pixels differ");
 }
